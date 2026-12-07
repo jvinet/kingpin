@@ -1,0 +1,1181 @@
+# Design: kingpin architecture
+
+**Status:** v1 implemented, 2026-12-04: the code of [Build order](#build-order)
+steps 1 to 3. Proposed 2026-12-03; revised 2026-12-04, and again that day after a
+review that checked it against the harnesses and simplified the design
+([Deferred](#deferred) lists what was cut and why).
+**Scope:** All of kingpin: how roles bind to models, how harnesses are run, how a
+lead delegates to a sidekick, and the issue → PR → review → fix loop, whether the
+issue is on GitHub or written locally, and the same loop for an existing PR.
+**Code:** `cmd/kingpin/` and `internal/`; the layout is under
+[Components](#components).
+
+Read alongside:
+
+- `magellan/misc/ship_issue.py`
+  ([magellan PR 658](https://github.com/pinpredict/magellan/pull/658)): the Python
+  driver kingpin replaces. Its module docstring records why a review round is shaped
+  the way it is.
+- [Cognition, "Fusion"](https://cognition.com/blog/local-fusion): the lead and
+  sidekick design that kingpin's delegation follows.
+
+## Purpose
+
+kingpin runs a coding workflow in which any model can fill any role:
+
+- the **lead** plans, asks a person what it cannot decide, writes briefs, judges
+  what comes back, and decides when work is done, against the bar under
+  [What done means](#what-done-means);
+- the **sidekick** explores, implements and tests what a brief asks for;
+- the **reviewer** reviews the resulting pull request.
+
+Opus leading a DeepSeek sidekick and DeepSeek leading an Opus sidekick are equally
+valid runs. Each run chooses its bindings; nothing in the design assumes which model
+is stronger.
+
+kingpin is an orchestrator, not an agent loop. It runs existing coding agents
+(Claude Code, pi and hax in v1) as headless workers, and adds what none of them
+provides:
+
+1. role bindings across harnesses and providers;
+2. delegation from a lead in one harness to a sidekick in another;
+3. the implement → review → fix loop, written as code rather than as a prompt.
+
+## Current state
+
+Before kingpin, the workflow ran in two ways. By hand: an implement session, then a fresh
+review session, then a session that addresses the findings, repeated until no
+significant findings remain. Or through ship_issue.py, which drives the same loop
+headless and already binds the implement and review turns to any of claude,
+opencode and pi, with any model. It runs one harness process per turn, and kingpin
+keeps that. What ship_issue.py lacks, and kingpin v1 adds:
+
+- a lead role: the implementing session does everything itself;
+- delegation between agents;
+- hax;
+- a way to go on after a question: a turn that ends `BLOCKED` ends the run;
+- a way to steer a turn: its only control over a running turn is Ctrl-C, which
+  ends the run.
+
+## Goals and non-goals
+
+Goals:
+
+- Any model in any role, chosen per run.
+- Each model runs only through a harness that is allowed to run it.
+- One static binary and no daemon: a run's state is a directory of files.
+- A bounded review loop, ported from ship_issue.py.
+
+Non-goals for v1:
+
+- A native agent loop or a provider SDK layer. The harnesses already do this well,
+  and Claude-plan models cannot use one (see [Constraints](#constraints)).
+- A full-screen TUI. v1's interface is line-based: `kingpin ship` in the foreground
+  prints the run's events above an input line and takes steering input there (see
+  [Watching and steering a run](#watching-and-steering-a-run)). Whether a TUI is
+  worth adding is left until the console has been used for a while
+  ([open decision 8](#open-decisions)).
+- Merging. kingpin stops at a ready verdict; a person merges.
+- More than one worker running at a time in a run, and more than one sidekick.
+- Reaching a running turn without stopping it, and a lead that delegates from its
+  own shell (see [Deferred](#deferred)).
+- opencode as a harness (see [Harnesses in v1](#harnesses-in-v1)).
+
+## Constraints
+
+The sources in this section were read on 2026-12-03 and again on 2026-12-04, and
+each item names its source. Where an item says measured, it was measured on
+2026-12-04 on the dev VM, with claude 2.1.337, pi 1.8.0, hax 0.7.0 (a local build,
+`v0.7.0-8-g059d3ab+`) and opencode 2.4.3. Terms and harness flags change; re-check
+before relying on them.
+
+### Claude-plan models run only in the unmodified `claude` binary
+
+Anthropic's
+[legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance)
+says:
+
+> Moreover, developers may not collect, store, or intermediate Claude.ai
+> credentials or session tokens — sign-in to a Claude account must complete through
+> Anthropic's own flow.
+
+The same page says this does not prevent "an end user from signing in to the
+unmodified Claude Code binary with their own Claude subscription". The
+[support page on the Agent SDK](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
+(its 2026-10-07 update) says `claude -p` and the Agent SDK still draw on the plan's
+usage limits. So:
+
+- kingpin runs Claude-plan models by spawning the unmodified `claude`, signed in by
+  the user. It never reads, stores or forwards Claude credentials.
+- kingpin never passes `--bare` to a plan-backed worker. Claude Code 2.1.337's help
+  says `--bare` authenticates only with `ANTHROPIC_API_KEY` or an `apiKeyHelper`:
+  "OAuth and keychain are never read".
+- The legal page also says plan limits "assume ordinary, individual usage of Claude
+  Code and the Agent SDK". A run has one worker running at a time; keep the number
+  of runs that use `claude` at once small.
+
+### Other providers
+
+Non-Anthropic models are reached through each harness's own providers and logins;
+kingpin holds no provider credentials. On the dev VM, pi 1.8.0 and opencode 2.4.3
+both list `opencode/deepseek-v4-pro` and `opencode/gpt-6.2-sol`. hax has a ChatGPT
+`/login`, and OpenAI lets open-source apps ask to use a user's ChatGPT plan for
+eligible Responses API requests
+([Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source)).
+
+### What each harness offers headless
+
+From each binary's `--help`, pi's bundled docs and hax's man pages:
+
+| | claude 2.1.337 | pi 1.8.0 | hax 0.7.0 |
+|---|---|---|---|
+| One turn, no TTY | `-p` | `-p` | `-p` |
+| Event stream | `--output-format stream-json --verbose` | `--mode json` | `--json` |
+| First turn of a session | `--session-id <uuid>` | `--session-id <id>` | no flag: the ID is in the `session` record that opens the stream |
+| Later turns | `--resume <id>` | `--session <id>` | `--resume=<id>` |
+| Model | `--model`, `--effort` | `--model provider/id[:thinking]` | `--provider`, `--model`, `--effort`, `--preset` |
+| How a finished turn's stream ends | a `result` record with a `subtype` | an `agent_settled` record, after a `turn_end` whose message has a `stopReason` | a `result` record with an `outcome` |
+| Where a session can be resumed | any directory (measured) | only the directory it was made in (measured) | sessions are stored per directory (hax-sessions(5)) |
+| Approval prompts | none with `--permission-mode auto --permission-prompts none` | none for tool calls | none |
+| Repository instructions it loads | `CLAUDE.md` | `AGENTS.md` and `CLAUDE.md` | `AGENTS.md` |
+
+Each adapter runs one process per turn, as ship_issue.py does. Three notes on the
+table:
+
+- **pi's two session flags differ.** `--session-id` uses "the current directory's
+  existing session with the ID, creating it otherwise" (pi's help), so a wrong ID
+  starts an empty conversation with only a warning. `--session` exits 1 on an
+  unknown ID (measured: `No session found matching`). The adapter creates a session
+  with `--session-id` and resumes it with `--session`, as ship_issue.py does.
+- **pi and hax keep a session with its working directory.** Run from another
+  directory, `pi --session <id>` asks whether to fork the session, and with no
+  terminal it exits 0 having done nothing (measured). claude resumed a session from
+  another directory (measured). So a run's worktree keeps its path for as long as
+  its sessions are needed ([open decision 2](#open-decisions)).
+- **An exit status does not say how a turn ended.** See
+  [Stopping a turn](#stopping-a-turn).
+
+### Harnesses in v1
+
+v1 supports claude, pi and hax:
+
+- **claude** is the only harness allowed to run Claude-plan models (see
+  [above](#claude-plan-models-run-only-in-the-unmodified-claude-binary)).
+- **pi** reaches every other model this design names: every provider that hax 0.7.0
+  lists in hax-providers(7), ChatGPT sign-in, OpenRouter and local servers included
+  (pi 1.8.0's `docs/providers.md` and `docs/models.md`), and the opencode models
+  under [Other providers](#other-providers).
+- **hax** is the lightest: it starts with an empty session in under 150 MB of
+  resident memory, which pi does not get down to (measured by the author). Its
+  stream is also the plainest to read: it closes with a record that names the
+  outcome.
+
+claude and pi together already put any model in any role. hax reaches no model that
+pi does not, so if an adapter has to wait, it is this one.
+
+opencode is not in v1 for that same reason, and for no other: pi lists the models
+that opencode was checked for. Nothing technical is in the way. Measured: a turn
+run as `opencode run --standalone --format json --auto` and stopped with SIGTERM
+while its shell command ran exited with status 143 in 0.1 s and left nothing behind
+(not its private server, its pty helper or the command), and the next turn, with
+`--standalone --session <id>`, had the conversation. `--standalone` matters:
+without it, `opencode run` connects to a background service that kingpin did not
+start (opencode 2.4.3's help). Untried: opening such a session in opencode's own
+interface, which taking over needs.
+
+### Harness-specific configuration does not travel
+
+`~/.claude/CLAUDE.md`, `.claude/skills/` (for example `/deepreview`) and Claude Code
+hooks are Claude Code configuration, and another harness cannot be counted on to
+read them. A role must behave the same in every harness, so its instructions live
+in kingpin's prompt files. Anything such a rule requires of the workflow, for example
+a comment on the PR after every round, kingpin does itself.
+
+### What does reach a worker
+
+Some of the user's and the repository's configuration does reach a worker, and
+part of it works against a run:
+
+- **Repository instructions.** Each harness loads the files in the table above.
+  Their build, test and style rules are wanted. Their workflow rules are not: the
+  org's `AGENTS.md` tells an agent to create a worktree, to open the PR and then
+  remove the worktree, and to hold the task until the PR merges, and
+  `~/.claude/CLAUDE.md` tells claude to comment on the PR after every round. kingpin
+  does all of that itself. So the fixed part of every prompt says what kingpin does,
+  and that this replaces any instruction to do it (see
+  [Prompts per pairing](#prompts-per-pairing)).
+- **Claude Code hooks run under `claude -p`.** Measured with
+  `--include-hook-events`: SessionStart, UserPromptSubmit, PreToolUse, PostToolUse
+  and Stop hooks all ran. The guards are wanted. Two hooks need care:
+  - `skill-router.sh` matches patterns in the prompt, such as "open a PR" or
+    "address … comments", and tells the agent that it must invoke a skill.
+    `/open-pr` pushes, opens a PR and removes the worktree. An issue's own text can
+    match. kingpin sets `$KINGPIN_RUN` and `$KINGPIN_ROLE` in every worker's
+    environment, and a hook sees them (measured), so the router should exit when
+    `$KINGPIN_ROLE` is set. That is a change to the hook, in the workspace repo, and
+    it has to land before a claude worker runs under this tree.
+  - `reap-scratchpads.sh` deletes a claude session's scratch directory when its
+    process exits. Measured: its log shows the scratch directory of each of 5 probe
+    sessions deleted after a turn, and deleted again after later turns of the same
+    session. So a claude worker's scratch files do not last from one turn to the
+    next, as is already true of ship_issue.py's turns. The fixed part of the prompt
+    says so: what a later turn needs goes in the reply or in the worktree.
+- **pi and hax run no Claude Code hooks**, so `pretooluse-aws-guard.sh` and the
+  other guards do not cover those workers, and neither harness asks before it runs
+  a command (see [Permissions](#permissions)).
+
+## Concepts
+
+- **Profile:** a harness, a model ID in that harness's own syntax, an effort, and
+  optional extra flags. For example, `opus` is `claude` + `opus` + `high`.
+- **Role binding:** each run binds the lead, the sidekick and the reviewer to
+  profiles. The reviewer is a fresh session every round, as in ship_issue.py, so it
+  is independent of the lead's context even when both are bound to one profile. A
+  run can leave the sidekick unbound: its lead then does all the work, which is
+  ship_issue.py's shape, and the baseline when a pairing is evaluated.
+- **Run:** one issue taken through the loop, or one existing PR through its review
+  steps. The issue can be on GitHub or written locally
+  ([Starting without a GitHub issue](#starting-without-a-github-issue)). A run is a
+  directory.
+- **Session:** one harness conversation. Its first turn creates it; later turns
+  resume it by ID.
+- **Turn:** one prompt to a session and the work the harness does until it replies.
+  A turn is one harness process.
+- **Status:** the JSON block that ends every reply. It tells kingpin what happens
+  next.
+- **Brief, report, findings:** what the roles pass to each other. They never pass
+  transcripts.
+
+## Architecture
+
+One rule carries the whole design: **a worker's turn ends with a status, and kingpin
+decides what runs next.** A question for a person, a brief for the sidekick, the
+sidekick's report, a failing check and a review finding all travel the same way, as
+the end of one turn and the start of another.
+
+```mermaid
+flowchart LR
+    person[person]
+    gh[GitHub]
+    kp["the loop<br/>kingpin ship or kingpin resume"]
+    lead[lead harness]
+    side[sidekick harness]
+    rev[reviewer harness]
+    dir[(run directory)]
+    person -->|answers, steering| kp
+    kp -->|events, questions| person
+    kp -->|issue, answers, reports, failing checks, findings| lead
+    lead -->|status and its text| kp
+    kp -->|brief| side
+    side -->|report| kp
+    kp -->|whole PR| rev
+    rev -->|findings| kp
+    kp -->|push, PR, round comments| gh
+    gh -->|check results| kp
+    kp -->|state, events| dir
+```
+
+The roles exchange no messages directly: every hand-off goes through the loop, one
+turn at a time. [Processes](#processes) lists every process, and
+[Delegation](#delegation) shows one task in order.
+
+### Components
+
+```
+cmd/kingpin         ship | review | resume | status | watch | steer | answer | cancel
+internal/profile    profiles, role bindings, prompt sets
+internal/harness    Open(profile) → Session; adapters: claude, pi, hax; stopping a turn
+internal/run        the run directory: run state, session IDs, events, turns, rounds, the inbox, the lock
+internal/status     the status that ends every reply: parsing and validation
+internal/review     the review contract, ported from ship_issue.py; the lead gets its passes too
+internal/flow       the loop: each status and what follows it, the wait for checks, every push and PR comment
+internal/console    the foreground console, and the event renderer that `watch` shares
+internal/git        the worktree and branch, every push, checks on what agents committed
+internal/github     the issue, the PR, its changed files, comments and checks, through gh
+```
+
+### Processes
+
+| Process | Started by | Lives for |
+|---|---|---|
+| the loop: `kingpin ship` or `kingpin review`, or `kingpin resume` after one of them exits early | a person or a script | until the run stops or the process exits |
+| a worker: one harness process, e.g. `claude -p --resume <id> …` or `pi -p --mode json --session <id> …` | the loop | one turn |
+| `kingpin status`, `watch`, `steer`, `answer` or `cancel` | a person or a script | one command |
+
+A run has at most one worker at a time. Each harness also runs its tool commands,
+such as shells and test runs, as its own children. The only live connection is the
+pipe between the loop and the worker it started. kingpin's other commands reach the
+loop through the run directory.
+
+### Core types
+
+```go
+type Profile struct {
+	Harness string   // claude | pi | hax
+	Model   string   // in the harness's own syntax: "opus", "opencode/deepseek-v4-pro"
+	Effort  string
+	Args    []string // extra harness flags, passed through unchanged
+}
+
+type EventSink func(Event)
+
+// Open returns the session with the given ID in dir, or a new one when id is
+// empty. It starts no process. It is the only code that knows a harness's flags
+// and stream format.
+func Open(p Profile, dir, id string, sink EventSink) (Session, error)
+
+type Session interface {
+	// Turn runs one harness process: it sends prompt, passes the harness's events
+	// to the sink, and returns when the process has exited. The first Turn of a new
+	// session creates the conversation; every later one resumes it by ID.
+	//
+	// The error is nil only when the harness's stream says that the turn finished:
+	// an exit status does not say (see Stopping a turn). Cancelling ctx stops the
+	// turn, and Turn then returns ctx's error. The session stays resumable.
+	Turn(ctx context.Context, prompt string) (Result, error)
+
+	ID() string // stored in the run directory as soon as it is known
+
+	// ResumeArgs is the command that opens this session in its harness's own
+	// interactive interface, for a person (see Watching and steering a run).
+	ResumeArgs() []string
+}
+
+type Result struct {
+	Text  string // the final assistant message; the status is the JSON block that ends it
+	Usage Usage
+}
+
+// Event is one line of a harness's JSON stream, normalized. Every adapter emits the
+// same kinds, so the event log, `kingpin status` and cost accounting do not depend on
+// the harness.
+type Event struct {
+	Time  time.Time
+	Run   string
+	Role  string // lead | sidekick | reviewer
+	Kind  string // text | tool_call | tool_result | usage | error | done
+	Text  string
+	Tool  string
+	Usage *Usage
+}
+```
+
+### The run directory
+
+A run's state lives in files under `$XDG_STATE_HOME/kingpin/runs/<run-id>/`, by
+default `~/.local/state/kingpin/runs/<run-id>/`. There is no daemon, so any `kingpin`
+process can pick a run up from its directory:
+
+```
+run.json        issue number (none for a local issue), repo, worktree, branch, PR, role bindings, prompt set, harness versions; the loop's step and round, and the turn in flight (role, PID, start time)
+issue.md        the issue's title and body: fetched from GitHub, or as a person wrote it
+sessions.json   role → harness session ID
+events.jsonl    every normalized event, and every decision kingpin makes
+turns/<n>/      one turn: its role, prompt.md, reply.md, and the harness's stream as it came
+rounds/<n>/     the checks and any check fixes, findings.json, the review comment, the fix comment
+questions/<n>/  the lead's questions and a person's answers
+inbox/          messages, answers and a cancel request from other kingpin processes
+loop.lock       held by the process running the loop, for as long as it runs; holds its PID
+```
+
+Only the loop writes `run.json`, `sessions.json` and `events.jsonl`, so they need
+no lock of their own. Every other kingpin process reads them, and writes only to
+`inbox/`, by renaming a finished file into place, so the loop never reads half a
+message.
+
+kingpin fixes a session's ID before its first turn where the harness allows it
+(claude's and pi's `--session-id`), so resuming them never depends on parsing the
+harness's output. ship_issue.py does the same for claude and pi. hax has no such
+flag, so its adapter records the ID from the `session` record that opens hax's
+`--json` stream (hax-sessions(5)), which comes before any of the turn's work.
+
+A run's directory is kept after the run ends, because evaluation reads ended runs
+(see [Evaluating a pairing](#evaluating-a-pairing)); a person deletes old ones. It
+holds every harness stream, so it grows with the run. On the dev VM the home
+directory is on a 20 GB disk, which was full on 2026-12-04, and with it full pi
+could not start: point `$XDG_STATE_HOME` at a larger disk there.
+
+### Turns and statuses
+
+Every reply a worker gives ends with a status: one fenced JSON block, the last
+thing in the reply. The text before it is for whoever reads the reply next. A
+lead's hand-off to the sidekick looks like this:
+
+````
+<the brief, as free text>
+
+```json
+{"status": "delegate"}
+```
+````
+
+| Role | Status | It also carries | The loop then |
+|---|---|---|---|
+| lead | `questions` | the questions, each with its options, the lead's recommendation, and what a wrong guess would cost | waits for a person; the answers are the lead's next turn ([Questions for a person](#questions-for-a-person)) |
+| lead | `delegate` | nothing: the reply's text is the brief | runs one sidekick turn with the brief; the report is the lead's next turn ([Delegation](#delegation)) |
+| lead | `ready` | nothing: the reply's text is the plan | starts Implement |
+| lead | `done` | a PR title, a summary, the requirement map, its decisions | publishes |
+| lead | `fixed` | a map from each failing check or finding to the commit that fixes it, or to the reason for rejecting it | pushes and posts the map |
+| sidekick | `done`, `blocked` or `failed` | its commits, what it verified and how, its question when blocked | gives the reply to the lead as the report |
+| reviewer | `reviewed` | the findings with their severities, the coverage table, the `claims checked` and `code paths` counts | validates them, posts the review, computes the verdict |
+
+The step decides which statuses a lead's turn may end with: `ready` in Clarify,
+`done` in Implement, `fixed` in a fix, and `questions` or `delegate` in any of them.
+
+kingpin validates each status against the schema for its role and step. A reply
+with no valid status gets one more turn, in the same session, that names what is
+wrong, as ship_issue.py sends back a malformed review. A second failure stops the
+run.
+
+One format serves every harness. claude's `--json-schema` is not used. Measured: it
+works on each turn of a resumed session, but the reply is then the JSON alone,
+without the text that a brief, a report and a review consist of, and claude would
+be the one harness with a path of its own.
+
+### Delegation
+
+The lead delegates by ending its turn with the status `delegate`. The text of that
+reply is the brief. The loop runs one sidekick turn with it, and starts the lead's
+next turn with the sidekick's report. To the lead, a delegation is a question it
+asked and got answered: between the two turns its session waits, with no process
+running.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant kp as the loop
+    participant lead as lead harness
+    participant side as sidekick harness
+
+    kp->>lead: turn with the plan, to implement it
+    lead-->>kp: turn ends with status delegate, its text is the brief
+    kp->>side: turn with the brief
+    side-->>kp: events as they happen
+    side-->>kp: turn ends with status done, its text is the report
+    kp->>lead: turn with the report, the commits made, the state of the worktree
+    lead-->>kp: turn ends with another delegate, or with done
+```
+
+Rules:
+
+- **One sidekick session per run**, resumed for every brief, so the sidekick keeps
+  its context and can reuse its provider's prompt cache.
+- **One writer at a time.** While the sidekick works, the lead has no process, so
+  the two never change the worktree at once.
+- **Briefs and reports only.** The lead never sees the sidekick's transcript. The
+  two share a worktree, so in its next turn the lead can read the diff and run the
+  tests itself, and it can do a piece of work itself instead of delegating it. That
+  needs no protocol.
+- **kingpin adds what it can see.** To the report it adds the commits made since
+  the brief and whether the worktree is clean, so the lead does not have to take
+  the report's word for either.
+- **Questions go through the report.** A sidekick that needs an answer ends its turn
+  with status `blocked` and the question. The lead answers in its next brief, or
+  asks a person (see [Questions for a person](#questions-for-a-person)).
+- **`delegate` is valid in any lead turn**, Clarify included: a lead can hand the
+  reading that its plan depends on to a stronger sidekick.
+- **The lead cannot interrupt a task.** It sees the report and decides then.
+  Cognition's Opus lead tended to micromanage its sidekick, and v1 does not give a
+  lead that lever. A person has it (see
+  [Watching and steering a run](#watching-and-steering-a-run)), and a person's
+  message to the sidekick is added to the report, so the lead learns of it.
+- **Delegations are bounded.** A run stops after `--max-tasks` of them (default 20,
+  a first guess), so a lead and a sidekick cannot hand work back and forth without
+  end.
+
+### Why a hand-off is a turn boundary
+
+An earlier draft had the lead run `kingpin delegate`, `await`, `cancel` and `steer`
+from its shell tool, with the sidekick's turn in a detached task process. A turn
+boundary does the same job with less:
+
+- **The loop already has the mechanism.** A person's answer, a failing check, a
+  finding and a sidekick's question each travel as the end of one turn and the start
+  of the next. Delegation adds one status, not a second mechanism.
+- **Nothing polls.** A lead that waits on a task from its shell is bound by the
+  shell tool's timeout, which differs in every harness ([Deferred](#deferred) has
+  the numbers), so it has to poll, each poll a model step, with its harness process
+  open throughout. Between turns, waiting costs nothing.
+- **Nothing runs detached.** There is no task process, no lock per task, no check
+  on which role runs a command, and no permission rule that lets a harness run
+  `kingpin`. A closed terminal leaves nothing running.
+- **One writer in the worktree**, where the draft had the lead free to edit while
+  the sidekick did.
+
+What it gives up: the lead cannot work while the sidekick does, and cannot correct
+a task part-way. Its provider's prompt cache may expire during a long task; what
+that costs against a polling lead is not measured. And a session that a person runs
+in a harness's own interface cannot be a lead, because nothing routes its
+hand-offs. [Deferred](#deferred) says what bringing each back would take.
+
+### Stopping a turn
+
+kingpin stops a turn when a person steers its role, presses Ctrl-C or takes over,
+on `kingpin cancel`, and when the loop itself is told to exit. All of these use one
+procedure, built on what the harnesses do when signalled. Measured: each harness
+was running `python3 -c "import time; time.sleep(N)"` from its shell tool when the
+signal arrived, and the signal went to the harness's process group, which held only
+the harness. Each cell is from one or two runs.
+
+| | claude 2.1.337 | pi 1.8.0 | hax 0.7.0 |
+|---|---|---|---|
+| Its shell command runs in | a session of its own | a session of its own | a session of its own |
+| SIGTERM | exits 143 in 1.2 s; command killed; no `result` record | exits 143 in 0.1 s; command killed; the session file ends with an `aborted` message | writes a `result` record with outcome `interrupted`, exits 130 at once; command killed |
+| SIGINT | writes a `result` record with subtype `error_during_execution`, exits **0** in about 1.2 s; command killed | dies of the signal at once; **the command keeps running** | not tried; hax(1) documents it like SIGTERM |
+| SIGKILL | **the command keeps running** | not tried | not tried |
+| The next turn has the conversation | after each of the three | after SIGTERM and after SIGINT | after SIGTERM |
+
+From that:
+
+- **SIGTERM is the stop signal**, sent to the harness. Each harness then kills the
+  command its shell tool is running and exits, and its session resumes with the
+  conversation intact. SIGINT is not used: pi dies of it at once and leaves the
+  command running. ship_issue.py sends SIGINT on Ctrl-C, so it leaks that command
+  when the turn is pi's.
+- **A signal to the harness's process group does not reach its shell commands**,
+  because each harness runs them in a session of their own. So before it signals,
+  kingpin lists the harness's descendants. If the harness is still running 10 s
+  after SIGTERM (ship_issue.py's grace), kingpin sends SIGKILL to it and to every
+  listed process that is still alive.
+- **The stream decides how a turn ended, never the exit status.** claude exits 0
+  after SIGINT. pi exits 0 when the model call fails (measured: a provider's 429,
+  which the stream shows as `stopReason: error` in its `turn_end` record), and when
+  it declines to resume a session from another directory. hax exits 130 after a stop
+  that saved its work. A turn finished only when its stream ends as the
+  [table](#what-each-harness-offers-headless) says a finished turn's does.
+- **Each harness starts in a process group of its own**, so a Ctrl-C typed at the
+  terminal reaches kingpin and not the harness.
+- **A stopped session is told so.** Its next prompt says that the turn was stopped,
+  restates what the turn was for, and tells the agent to check for work that the
+  stopped command left half done.
+
+A process that left the harness's process tree before the stop, such as a database
+that the agent started, is not found. The prompts tell agents to stop what they
+start.
+
+### Restarting a run
+
+`kingpin ship` can exit before its run ends: its terminal closes, the machine
+restarts, or the process is killed. The run directory holds what is needed to go on,
+and `kingpin resume` goes on from it, in the foreground, as `kingpin ship` does.
+
+- **One loop per run.** The process running the loop holds an exclusive lock on
+  `loop.lock` while it runs. The kernel releases the lock when the process exits,
+  however it exits, so the lock cannot go stale; Go opens files close-on-exec, so no
+  worker inherits it. `kingpin resume` takes the lock, or names the process that
+  holds it and exits.
+- **The loop records where it is.** Before each step it writes the step and the
+  round to `run.json`, and before each turn the turn's role, with the harness's PID
+  and start time once it is running. A new loop starts at the step the old one was
+  in.
+- **A cut-off turn is resumed, not repeated.** The new loop first looks for the
+  worker that the old one left: a process with the recorded PID and the recorded
+  start time. The PID alone could by now be another process. If the worker is still
+  running, the loop stops it, as under [Stopping a turn](#stopping-a-turn). It then
+  resumes the session with a prompt that says the turn was interrupted and restates
+  what the turn was for.
+- **Outward actions are safe to repeat.** Pushing the same commits again changes
+  nothing. Before opening a PR, kingpin looks for an open one from the run's branch.
+  Every comment kingpin posts carries a hidden marker naming the run, the round and
+  the comment's kind, as ship_issue.py marks its review comments, and kingpin looks
+  for the marker before posting, so a comment posted just before a loop died is not
+  posted twice.
+
+On SIGHUP or SIGTERM, the loop stops the running turn before it exits, so a closed
+terminal leaves no worker running. A loop that is killed outright cannot do that,
+and the next loop stops the worker it left, as above.
+
+A run ends in two ways: on a ready verdict, and on `kingpin cancel`. kingpin then
+removes the worktree, unless something in it is uncommitted or unpushed, in which
+case it leaves the worktree and says why. The branch stays. Every other stop leaves
+the run stopped, not ended: its worktree and its sessions stay, `kingpin status`
+shows it with the reason, and `kingpin resume` goes on with it, with new limits or a
+message for the lead when it is given them.
+
+### Watching and steering a run
+
+Workers run headless, so no harness interface shows a running turn. A person
+watches and steers a run through kingpin. `status`, `watch`, `steer`, `answer`,
+`resume` and `cancel` act on the run that `--run` names, which defaults to
+`$KINGPIN_RUN`: a person can export it once in their own terminal. These commands
+are for people and scripts. In a worker, where kingpin sets `$KINGPIN_ROLE`, each of
+them refuses to run and tells the agent to end its turn with a status instead. That
+keeps a lead from answering its own questions by mistake. It is not a security
+boundary: a command can unset the variable.
+
+Watching:
+
+- `kingpin watch` follows `events.jsonl` and prints one line per event, tagged
+  with its role: assistant text, tool calls, turn starts and ends, round verdicts,
+  usage, and every steering message. Every adapter emits the same event kinds, so
+  one renderer serves every harness. It prints plain lines; it is not a
+  full-screen interface. `--role` limits it to one role's events.
+- `kingpin status` prints a snapshot of each run: the role bindings, the step and
+  round, the last event, whether a loop is running, and for a stopped run the
+  reason.
+
+Steering:
+
+- **The foreground console.** `kingpin ship` and `kingpin resume` print what
+  `kingpin watch` prints, and read lines at a prompt on the last line of the
+  terminal. Events do not break into what a person is typing: Go's
+  `golang.org/x/term` `Terminal` erases the prompt and the typed text, writes the
+  event, and draws them again. When the output is not a terminal, kingpin prints
+  plain lines.
+- **A message.** A plain line is a message for the lead, and `@sidekick` at the
+  start of a line addresses the sidekick. If that role's turn is running, kingpin
+  stops the turn and continues the session with the message, which is what a
+  person does in a harness's own interface by interrupting and typing. If it is
+  not, the message waits and goes at the top of that role's next prompt. The
+  console says which of the two happened, and its prompt names the role whose turn
+  is running.
+- **Ctrl-C** stops the running turn and asks what to do next: type a message, which
+  continues that session; press Enter, which continues it with only the note that
+  it was stopped; or type `/takeover` or `/cancel`. A second Ctrl-C at that prompt
+  exits and leaves the run for `kingpin resume`.
+- **From another terminal or a script**, `kingpin steer [--to sidekick] "<message>"`
+  and `kingpin answer` do what the console does. They write to `inbox/`, which the
+  loop reads about once a second. With no loop running, the message waits for the
+  next one. `kingpin cancel` ends the run from any terminal: a running loop does it
+  when it reads the request, and with no loop running the command does it itself.
+
+The reviewer takes no messages: a review that a person steered is no longer an
+independent sample. Its turn can still be stopped.
+
+Stopping a turn loses the tool call in flight, such as a test run. A message that
+reaches the model without that loss is [deferred](#deferred).
+
+Taking over:
+
+- `/takeover <role>` hands the terminal to that role's session. It stops the role's
+  turn if one is running, runs the harness's own interface on the session
+  (`claude --resume <id>`, `pi --session <id>` or `hax --resume=<id>`) from the
+  worktree, and when the harness exits, gives the role a turn that asks for its
+  status.
+- `kingpin status` prints the same command, from `Session.ResumeArgs`, for use from
+  another terminal. Use it only while that role has no turn running: two processes
+  would otherwise write to one session. pi and hax need it run from the worktree
+  (see [What each harness offers headless](#what-each-harness-offers-headless)).
+
+### Prompts per pairing
+
+How much a brief prescribes, whether the sidekick may push back, when the lead does
+a piece of work itself, and how strictly the lead applies the review contract
+before it declares done all depend on the pairing, so they are prompt text, not
+code. A prompt set is a directory holding `lead.md` and `sidekick.md`, chosen per
+run.
+
+Every prompt also has a fixed part that no prompt set changes:
+
+- the status that the turn must end with, and its format;
+- what kingpin does itself (the worktree, every push, the PR, every PR comment), and
+  that this replaces any repository or user instruction to do those things (see
+  [What does reach a worker](#what-does-reach-a-worker));
+- for the lead and the reviewer, the review contract's passes (see
+  [What done means](#what-done-means)).
+
+The reviewer has no file in the set. Its whole prompt is the review contract, the
+same for every pairing, so that rounds and evaluations compare like with like.
+
+Cognition's findings come from pairs where the stronger model leads: a weaker
+sidekick needs prescriptive briefs, letting it push back on instructions hurt both
+performance and cost, and the exploration that planning depends on should not be
+delegated to it. Their Opus lead also tended to micromanage the sidekick and redo
+much of its work. This design has no data yet on pairs where the weaker model leads.
+For those, the starting prompt set takes the opposite settings (goal-level briefs,
+pushback allowed), and evaluation decides (see
+[Evaluating a pairing](#evaluating-a-pairing)).
+
+### The loop: `kingpin ship [<issue>]`
+
+1. **Set up.** Read the issue from GitHub, or take one written locally (see
+   [Starting without a GitHub issue](#starting-without-a-github-issue)), and write
+   it to `issue.md`. Create a worktree and a branch (by default a sibling
+   `../<repo>-<desc>`), and write `run.json`.
+2. **Clarify.** Lead turns, the first with the issue. The lead reads the issue and
+   the code and changes nothing. It ends a turn with `questions` for a person (see
+   [Questions for a person](#questions-for-a-person)), with `delegate` for reading
+   it wants done, or with `ready` and its plan.
+3. **Implement.** More lead turns, in the same session. The lead does the work or
+   delegates it, a brief at a time, and ends with `done`: a PR title, a summary and
+   a requirement map (see [What done means](#what-done-means)).
+4. **Publish.** kingpin checks that nothing in the worktree is uncommitted, and
+   gives the lead one more turn if something is. It then pushes the branch, opens
+   the PR with the summary, the requirement map and `Closes <issue URL>` in its
+   body, and checks that `closingIssuesReferences` lists the issue. A local issue
+   goes into the body instead. Because kingpin opens the PR, it knows its number.
+   ship_issue.py has to find the PR an agent opened, among PRs that other sessions
+   open as the same user.
+5. **Checks.** GitHub registers a push's checks a few seconds after the push
+   (measured on 6 pushes to magellan, 2026-12-02 to 2026-12-04: the first check
+   suite appeared 0 to 2 s after the push, and the first check run started 3 to
+   10 s after it). So after every push kingpin first waits until the PR's head is
+   the pushed commit and a check is listed for it, or until `--checks-settle`
+   (default 60s) has passed with none. It then waits until no check is pending, for
+   at most `--checks-wait` (default 30m). gh 2.106.0's `gh pr checks --json` puts
+   each check in one bucket: `pass`, `fail`, `pending`, `skipping` or `cancel`;
+   kingpin counts `cancel` as a failure. If a check fails, the lead gets turns with
+   the failing checks' names and links instead of a review. It fixes them or
+   delegates the fixes, and ends with `fixed`. kingpin pushes, posts the map as a
+   comment, and waits again. A PR with no checks goes on to review, and so does one
+   whose checks are still pending at the bound.
+6. **Review.** One reviewer turn, in a fresh session, under the
+   [review contract](#the-review-contract). The reviewer works in the worktree,
+   where the code under review is checked out; kingpin checks afterwards that the
+   branch and the worktree are as they were, and stops the run if they are not.
+   kingpin validates the findings, posts them as the round's review comment, and
+   computes the verdict itself. The verdict is ready when no finding is at or above
+   `--block-on` and every check on the reviewed commit has passed or been skipped.
+   With no such finding but checks still pending, kingpin waits for them as in
+   step 5 before it decides.
+7. **Fix.** If any finding is at or above `--block-on`: lead turns with those
+   findings. The lead checks each finding against the code, fixes it or delegates
+   the fix, and ends with `fixed`. kingpin pushes, and posts the map as the round's
+   fix comment.
+8. Back to step 5.
+
+A round is one review. The loop stops:
+
+- on a ready verdict;
+- at `--max-rounds` (default 3), after that round's review: it does not start a fix
+  that no review would check, which is where ship_issue.py stops too;
+- on a fix that pushed nothing;
+- on a reply that fails validation twice;
+- on a check still failing after `--max-check-fixes` fixes in a row (default 2);
+- on checks still pending at the bound after a review with no blocking finding;
+- after `--max-tasks` delegations.
+
+The first four are ship_issue.py's stop conditions. ship_issue.py also stops on a
+turn that ends `BLOCKED` with a question, where kingpin waits for the answer. Only
+the first ends the run; after any other, `kingpin resume` goes on (see
+[Restarting a run](#restarting-a-run)).
+
+Agents commit, so they write the commit messages and fix what pre-commit hooks
+reject; kingpin pushes, opens the PR and posts the comments. It never merges.
+
+The worktree lives as long as the run. That departs from the org rule to remove a
+worktree once its PR is open, because the fix rounds still need it, at the same
+path ([open decision 2](#open-decisions)).
+
+### Starting without a GitHub issue
+
+`kingpin ship` with no issue number takes a local issue: one that a person writes
+for the run and that is never filed. With no other input, it opens `$EDITOR`, as
+`git commit` does; `--file <path>` reads the issue from a file, and `--file -` from
+standard input. The first line is the title and the rest is the body, as on GitHub.
+
+The loop treats a local issue like any other, except where GitHub is involved:
+
+- Set up names the branch and the worktree from the title.
+- Clarify starts from it. A local issue is often a few lines typed in a minute, so
+  expect more questions than a written GitHub issue would raise: this is where the
+  interview happens.
+- Publish puts the issue in the PR body, word for word, under `## Issue`, where
+  `Closes <issue URL>` would go, and the reviewer's intent pass reads it there.
+  kingpin writes that section from `issue.md`, not the lead, so the reviewer checks
+  the work against the person's own words rather than the lead's restatement of
+  them.
+
+Nothing tracks such a PR on the org's board, which follows only issues that a PR
+closes. A later `--file-issue` could file the local issue, with its decisions,
+after Clarify; the run would then go on as a GitHub issue run.
+
+### Reviewing an existing PR: `kingpin review <pr>`
+
+`kingpin review <pr>` takes an existing PR through steps 5 to 8 of the loop: checks,
+review and fix, until a stop condition. It is how work done another way gets the
+same review loop, for example a PR that a person wrote, or one whose run has ended.
+A run that only stopped, at `--max-rounds` for one, needs no new run:
+`kingpin resume --max-rounds <n>` goes on with the lead session that did the work,
+as ship_issue.py's own resume command does.
+
+- Set up makes a worktree on the PR's branch. Git allows a branch in only one
+  worktree, so when the branch is checked out somewhere else, kingpin names that
+  directory and stops.
+- There is no Clarify or Implement step, and no requirement map. The reviewer's
+  intent pass reads the issues that the PR closes, if any, and the PR body.
+- The lead is a fresh session that picks the PR up, as ship_issue.py's `--pr`
+  does: its first turn tells it that it did not write the code, and to read the
+  diff first.
+- kingpin leaves the PR body as it is, with one addition: decisions from the lead's
+  questions go under `## Decisions`.
+
+### The review contract
+
+Ported from ship_issue.py, whose docstring records the evidence for it. Its
+predecessor, `ship-issues.sh`, ran 5 rounds on
+[magellan PR 649](https://github.com/pinpredict/magellan/pull/649) without
+approving (must-fix counts 9, 2, 2, 2, 2; $52). Three independent reviews of one SHA
+returned must-fix counts of 2, 1 and 1, with 9 distinct findings, 7 of them seen by
+only one reviewer: an open-ended review samples the diff. So a round is bounded and
+checked:
+
+- each round reviews the whole PR, never only the commits since the last round;
+- each round's reviewer is a fresh session, bound to a profile, never the lead's
+  own session;
+- a review carries a coverage table that names every changed file, plus
+  `claims checked: N` and `code paths: N` counts, and a review missing any of them is
+  sent back once, in the same session;
+- a ledger: each round re-checks the previous round's blocking findings against the
+  current code, not the lead's fix comment, and lists any still open again at the
+  same severity;
+- severity follows consequence (high, med, low, nit), and a merge gate,
+  `--block-on`, defaults to `med`;
+- a fix makes the narrowest change and touches nothing else.
+
+The lead's fix can reject a finding, which ship_issue.py's cannot, but a rejection
+does not close it: if the next reviewer still finds the problem in the code, the
+finding blocks again. So a disagreement between the lead and the reviewer stops the
+run, on a fix that pushes nothing or at `--max-rounds`, and a person settles it,
+with the worktree and both sessions still there.
+
+### What done means
+
+The lead decides when work is done, so its bar is written down. Passing tests are
+only the floor, and what a report says was verified is the sidekick's own claim.
+Before the first review the lead has no findings, but it can know the reviewer's
+criteria, so the lead, the sidekick and the reviewer work to one definition:
+
+1. **The repository's checks pass.** Its pre-commit hooks run on every commit an
+   agent makes, and kingpin waits for the PR's checks before every review (step 5 of
+   [the loop](#the-loop-kingpin-ship-issue)). A failing check goes back to the lead
+   without a review round: ship_issue.py's severity rules, which the review contract
+   ports, rank a broken build or a failing test `high`, so a review would block on
+   it anyway.
+2. **Every requirement is accounted for.** The lead's `done` status maps each
+   requirement it finds in the issue to the commits that meet it and the test that
+   shows it, or to its reason for having no test. kingpin checks the map's form:
+   every commit it names is on the branch, and every entry names a test or gives a
+   reason. It cannot check that the map covers the issue, so it puts the map in the
+   PR body, where the reviewer's intent and claims passes check it against the issue
+   and the code.
+3. **The work clears the reviewer's bar.** The review contract's passes check every
+   claim the change makes in prose, and name the test for every new or changed code
+   path; its severity rules rank an untested one `med`, which blocks at the default
+   `--block-on`. The passes and the rules live in `internal/review`, not in a prompt
+   set, so every pairing is held to the same bar and evaluations compare like with
+   like. kingpin gives them, with the run's `--block-on`, to the lead as well as to
+   the reviewer. Before it ends its turn with `done`, the lead applies them to the
+   branch's diff against its base, and fixes or delegates anything at or above
+   `--block-on`. The reviewer then checks the same things from a fresh session.
+
+The briefs carry the bar to the sidekick. Even a goal-level brief says what the work
+must meet, such as which behavior needs a test and which command shows it passing;
+a pairing changes only how much the brief says about how to get there. The lead
+checks what comes back against the bar, not against the report.
+
+How strictly the lead applies the bar is a trade-off. Too strictly, and the lead
+redoes the sidekick's work, as Cognition's Opus lead tended to. Too loosely, and the
+problems surface in review instead, spread over rounds that each review the whole
+PR. The right setting depends on the pairing, so it is prompt text (see
+[Prompts per pairing](#prompts-per-pairing)), and evaluation shows whether it is set
+right (see [Evaluating a pairing](#evaluating-a-pairing)). kingpin cannot see how
+thoroughly the lead applied the passes ([open decision 7](#open-decisions)).
+
+### Questions for a person
+
+A lead often needs decisions from a person before it can plan, and sometimes later.
+Headless only means that nobody sees a turn while it runs; a session lasts across
+turns. So the lead asks by ending its turn with a `questions` status, and the
+answers arrive as its next turn, in the same session, with its context intact. Every
+harness can do that, so none needs a way to ask in the middle of a turn.
+
+Each question gives the options, the lead's recommendation, and whether a wrong
+guess would be cheap or expensive to undo. While the run waits, no worker runs: the
+lead's turn has ended, and kingpin resumes its session by ID once the answers
+arrive. `kingpin status` and `kingpin watch` show the run as waiting. A person
+answers in one of three ways:
+
+- at the foreground console, which prints the questions and reads the answers;
+- with `kingpin answer`, from any terminal, which opens the questions in `$EDITOR`
+  the way `git commit` opens a message; an answer left blank takes the lead's
+  recommendation. The answers go to the run directory, so this works when no loop
+  is running too: the next loop delivers them;
+- by taking over: `/takeover lead` opens the lead's session in its own harness, to
+  talk it through (see [Watching and steering a run](#watching-and-steering-a-run)).
+  kingpin then asks the lead, in its status, for the decisions that conversation
+  reached.
+
+kingpin writes each decision into the PR body under `## Decisions`, marked as a
+person's answer or the lead's own choice. The reviewer's intent pass reads the PR
+body, so it judges the work against those decisions, and a decision a person made
+does not look like a departure from the issue.
+
+`--unattended` is for runs that nobody is watching. The lead then keeps
+ship_issue.py's rule: take the cautious option and keep going, and stop only when
+every way forward is a guess that would be expensive to undo. It decides every
+question it marks cheap to undo itself, and those decisions go under `## Decisions`
+for a person to veto in review. Only the expensive questions make the run wait.
+ship_issue.py ends the run at that point; kingpin keeps it, so the answer resumes
+the work.
+
+Claude Code has its own question tool, AskUserQuestion. A `claude -p` session does
+not have it: ship_issue.py's docstring records claude 2.1.301 answering a call with
+"AskUserQuestion is disabled for this session", and it is not among the 27 tools
+that a `-p` session of 2.1.337 lists (measured). So the claude adapter needs no
+flag for it. Whether pi or hax has such a tool is unchecked. Every lead's prompt
+tells it to ask through its status.
+
+A command that asks from inside a turn would also work in every harness. It is not
+used, for the reason that a delegation is not a command: a person answers in minutes
+or hours, and the shell tool's timeout would make the model poll (see
+[Why a hand-off is a turn boundary](#why-a-hand-off-is-a-turn-boundary)).
+
+### Permissions
+
+A headless worker must never wait on a permission prompt:
+
+- **claude:** `--permission-mode auto --permission-prompts none`. With `none`,
+  Claude Code 2.1.337 denies anything that would prompt instead of waiting (its
+  help). Measured: a turn wrote a file and ran a shell command under these flags
+  with no prompt, and the `result` record lists `permission_denials`. The adapter
+  logs each denial as an event, so a person sees what a turn was refused. What auto
+  mode denies over a whole run is not known yet
+  ([open decision 5](#open-decisions)). ship_issue.py runs claude with
+  `--permission-mode bypassPermissions`.
+- **pi:** it "does not ask for approval before every tool call" (pi 1.8.0's
+  `docs/security.md`). Its project-trust question is answered with `--approve`, as
+  ship_issue.py does.
+- **hax:** "hax has no per-command approval prompts and is not a security boundary"
+  (hax(1)).
+
+So a pi or hax worker runs whatever its model asks for, as the user, and no Claude
+Code hook guards it (see [What does reach a worker](#what-does-reach-a-worker)).
+
+## Configuration
+
+`~/.config/kingpin/config.yaml`, with flags that override it per run:
+
+```yaml
+profiles:
+  opus: {harness: claude, model: opus, effort: high}
+  fable: {harness: claude, model: fable}
+  deepseek: {harness: pi, model: opencode/deepseek-v4-pro}
+  sol: {harness: pi, model: opencode/gpt-6.2-sol}
+roles:
+  lead: deepseek
+  sidekick: opus  # optional: with none, the lead does all the work
+  reviewer: sol   # a fresh session every round
+prompts: default  # a directory under ~/.config/kingpin/prompts/
+limits:
+  max_rounds: 3
+  block_on: med
+  max_check_fixes: 2
+  max_tasks: 20
+  checks_settle: 60s
+  checks_wait: 30m
+```
+
+```sh
+kingpin ship 123 --lead opus --sidekick deepseek --reviewer fable --prompts strong-lead
+```
+
+## Why Go
+
+- One static binary that can be copied anywhere, like ship_issue.py's single
+  stdlib-only file, but without needing Python on the host.
+- `os/exec` and context cancellation: cancelling a turn's context runs the stop
+  procedure, so a stopped or cancelled run leaves no harness process behind.
+- Goroutines for reading a worker's stream, the console and the inbox at once.
+- `testing/synctest` for deterministic tests of the loop (see [Testing](#testing)).
+
+## Testing
+
+- **One conformance suite for every adapter**, run against the real harness with a
+  cheap model, behind a build tag so it stays out of the default `go test`. It
+  checks that a session can be created; that it resumes with its context intact;
+  that a resume with an unknown session ID fails instead of starting an empty
+  session; that a reply's status validates, or is corrected once; that usage events
+  arrive; that a failed model call is reported as a failure, whatever the exit
+  status; that a turn stopped while a shell command runs leaves no process behind
+  and a session that resumes; and that the session's shell and hooks see
+  `$KINGPIN_RUN` and `$KINGPIN_ROLE`. "Any model in any role" holds only while every
+  adapter passes it.
+- **Recorded streams** from each harness version, replayed through the parser. A
+  fixture is named after its harness version, and an adapter warns when it runs a
+  harness version that has no fixture.
+- **The loop, with fake in-process sessions**, under `testing/synctest`, so the
+  waits for checks and the stop's grace period run on virtual time. Pipe I/O to a
+  subprocess does not block durably, so the adapters stay outside the bubble. The
+  same tests kill the loop at every step, and before and after every push and
+  comment, then check that `kingpin resume` finishes the run with nothing done twice.
+- Every concurrency test must fail every time against the unfixed code (the org's
+  AGENTS.md, *Tests — deterministic, or they are not tests*).
+
+## Evaluating a pairing
+
+Replay closed issues: check out the base of an already-merged PR, run `kingpin ship`
+on its issue with a given pairing, and compare the rounds to a ready verdict, the
+check fixes and blocking findings per round, the number of delegations, a person's
+judgment of the result, and the cost per task from `events.jsonl`. Cognition's rule
+applies: judge a model, or a model and harness together, on price per task, not
+price per token. Run each pairing in both directions on the same issues, and each
+lead once with no sidekick, which shows what delegating bought. The same runs set
+how strictly each pairing's lead applies the review contract (see
+[What done means](#what-done-means)), and `--max-tasks`.
+
+A cost in the events is what the harness reports. On a plan sign-in it is not
+money spent: claude reported a `total_cost_usd` while signed in with a plan
+(measured), and hax-providers(7) calls its figure for a ChatGPT sign-in an
+"API-equivalent estimate". That serves to compare pairings. Token counts are in the
+events too.
+
+## Build order
+
+1. The claude and pi adapters, the conformance suite and the recorded streams; then
+   the hax adapter.
+2. `kingpin ship` with role bindings and the review contract, with no sidekick
+   bound: the lead does all the work itself. That is ship_issue.py with any profile
+   in any role, plus the bar under [What done means](#what-done-means),
+   [questions for a person](#questions-for-a-person), the wait for checks, and a
+   run that stops and resumes. It starts from a GitHub issue or a local one, and
+   `kingpin review` starts from an existing PR. The console, `watch`, `status`,
+   `steer`, `answer`, `cancel` and `resume` ship with it, since a headless run is
+   otherwise invisible and cannot be steered.
+3. The `delegate` status and the sidekick's turns, the per-pairing prompt sets, and
+   the first evaluation runs.
+4. Later, if wanted: what [Deferred](#deferred) lists.
+
+v1 (2026-12-04) is the code of steps 1 to 3. The evaluation runs of step 3 have not
+been done: they replay merged issues with real models, so a person picks the issues
+and the pairings.
+
+## Deferred
+
+Each of these was in an earlier draft or was considered. None is needed for any
+model in any role, and nothing that v1 builds rules one out.
+
+- **A message that does not stop the turn.** Each harness has a way: claude takes
+  messages on `--input-format stream-json`, and one sent during tool calls arrives
+  when they finish
+  ([Agent SDK](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode));
+  pi's `--mode rpc` has `steer`, "delivered after the current assistant turn
+  finishes executing its tool calls", and `abort` (pi 1.8.0's
+  `docs/rpc-commands.md`); hax pauses after its current step on `SIGUSR1`, and
+  resuming it with a prompt steers it (hax(1)). claude and pi would then run one
+  process per session instead of one per turn, each with its own control protocol,
+  and the wire format of claude's `interrupt` would have to come from the Agent
+  SDK's source. A message that arrives as a claude turn ends starts a new turn (the
+  same page), which the loop would have to tell apart from the turn it asked for.
+  v1's stop-and-continue costs only the tool call in flight.
+- **Commands from a lead's own shell**, such as a `kingpin delegate` that reads a
+  brief and prints the report, for a lead that a person runs in a harness's own
+  interface. A shell tool bounds how long such a command can run: claude's Bash
+  tool defaults to 2 minutes and allows 10 (its tool definition in 2.1.337), pi's
+  has "no default timeout" (pi 1.8.0's bash tool definition), and hax's detaches a
+  command after `bash.timeout`, 2 minutes by default, with 30 the most a model can
+  ask for (hax-config(5)). So a task needs a `delegate` and `await` pair, or the
+  harness's own support for background commands. It also needs a check that only a
+  lead runs these commands, and on claude a rule that lets the lead run `kingpin`
+  without a prompt (`--allowedTools 'Bash(kingpin *)'`, untried).
+- **A lead that starts from an existing chat**, such as
+  `kingpin ship --lead-session <id>`, for a person who has talked a change through
+  in a harness's own interface and wants that conversation to lead the run. kingpin
+  would fork the chat, not take it over, so the chat stays usable. Measured: a chat
+  held in claude's interactive interface was forked headless, from another
+  directory, with `claude -p --resume <id> --fork-session --session-id <new>`. The
+  fork had the conversation and the chosen ID, and the original transcript was
+  byte for byte the same afterwards. pi's `--fork <id>` did the same for a session
+  made headless (measured). hax(1) documents `/fork` only as a command in its
+  interactive interface. The run still needs an issue, because the sidekick and
+  the reviewer never see the chat: the forked lead's first turn would write one
+  from the conversation, and a person would confirm it in `$EDITOR`, as for a
+  local issue. Not measured: what a long chat costs when every lead turn reads it
+  again, and whether a lead whose chat names files in another checkout keeps its
+  edits in the worktree. Untried: forking a chat that is still open. Until this
+  exists, a person asks the chat to write the issue to a file and runs
+  `kingpin ship --file <path>`.
+- **`kingpin mcp`**, the same operations as typed tools. A long task meets the same
+  bound there. Registration is per harness and none of it is per run: pi reads
+  `mcp.json` from its own directory for every project and `.pi/mcp.json` for one
+  project (pi 1.8.0's `docs/configuration.md`), and hax needs
+  [hax-mcp](https://github.com/OleksandrChekhovskyi/hax-mcp), a separate CLI that
+  the model calls from its shell and that keeps a server running until it is
+  stopped.
+- **The lead's own session as the reviewer**, as in Fusion: cheaper, but the
+  session that rejected a finding would be the one that re-checks it. In v1 the
+  lead already applies the reviewer's passes before `done`, and binding the
+  reviewer to the lead's profile gives the same model a fresh context.
+- **An opencode adapter** (see [Harnesses in v1](#harnesses-in-v1)).
+- **`--file-issue`**, to file a local issue after Clarify.
+- **More than one sidekick, or workers in parallel.** One writer in one worktree is
+  what keeps v1 simple; a second writer needs a worktree of its own and a way to
+  bring the work together.
+- **Pigeon integration** ([open decision 4](#open-decisions)).
+- **Per-repo configuration.**
+
+## Prior art
+
+- **ship_issue.py**
+  ([magellan PR 658](https://github.com/pinpredict/magellan/pull/658)): the loop,
+  the review contract, the stop conditions, one harness process per turn, and
+  adapters for claude, opencode and pi, with a harness and model chosen per role.
+- **Cognition's Fusion:** the lead and sidekick roles; briefs, results and feedback
+  instead of transcripts; a context kept per agent, which preserves prompt caching;
+  price per task. The post does not say how a hand-off is carried.
+- **hax presets:** a provider, model and effort selection that has a description is
+  offered to the model as a named role, and hax runs delegated work as `hax -p`
+  background tasks. kingpin's profiles carry the same idea across harnesses.
+- **Pigeon:** a tmux plugin that shows the state of Claude Code, pi, opencode and
+  hax agents running in tmux windows. How it should show kingpin's headless workers
+  is open.
+
+## Open decisions
+
+1. Where kingpin lives. It is a local git repository with no remote yet, and the
+   workspace meta-repo ignores it (`/*` in its `.gitignore`).
+2. Worktree lifetime: kept until the run ends, as above, or removed when the PR
+   opens, per the org rule, and re-created for each later step. Re-creating it
+   works only at the same path, because pi and hax keep a session with its
+   directory.
+3. Whether kingpin follows the rest of the org's PR rules itself (labels, assignee,
+   board status) or leaves them to a person.
+4. How Pigeon shows headless sessions, including a run that is waiting for answers.
+5. Headless permissions. On claude: what auto mode denies over a whole run, which
+   the logged denials will show. On pi and hax: whether a worker that nothing
+   guards is acceptable, or needs a guard of kingpin's own or a sandbox.
+6. A native agent loop: only if a harness blocks a role. None does today.
+7. Whether the lead's `done` status should carry the counts the reviewer reports
+   (`claims checked`, `code paths`), so that kingpin can check that the lead applied
+   the review contract's passes, as it checks the reviewer's coverage table. A
+   count shows that a pass ran, not how well.
+8. A full-screen TUI in place of the foreground console: a pane per role, a status
+   line (step, round, PR, checks), an input box and a dialog for questions. Left
+   until the console has been used for a while.
+9. A live view in a harness's own interface, for the harnesses that might allow one.
+   Claude Code 2.1.337 can start a background session (`--bg`) that `claude attach`
+   shows. Whether kingpin can drive it and still read its event stream is unchecked,
+   and it would cover only claude.
+
+## Risks
+
+- **Pairings are untuned.** Cognition calls the delegation boundary an active area
+  of research even for pairs where the stronger model leads; pairs where the weaker
+  model leads are untested here. How much a lead delegates is prompt text, and no
+  pairing has run on a real issue yet.
+- **A stop is abrupt.** It kills the command in flight, which can leave a commit or
+  a rebase half done. The next prompt tells the agent to check, and nothing else
+  does.
+- **pi and hax workers are unguarded**, and the Claude Code hooks that do guard a
+  claude worker can also misdirect it (see
+  [What does reach a worker](#what-does-reach-a-worker)).
+- **Harness formats change.** Three JSON stream formats are versioned independently.
+  The recorded-stream fixtures and the version warning catch a change, and the
+  adapter is the only code to fix.
+- **Terms change.** If Anthropic's terms move, the claude adapter is the one place
+  affected.
+- **Plan limits.** Several runs with `claude` workers at once stretch "ordinary,
+  individual usage".
+
+## References
+
+- Cognition, Fusion: https://cognition.com/blog/local-fusion
+- Claude Code, legal and compliance:
+  https://code.claude.com/docs/en/legal-and-compliance
+- Use the Claude Agent SDK with your Claude plan:
+  https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan
+- Claude Agent SDK, sending messages to a running agent:
+  https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode
+- OpenAI, Sign in with ChatGPT for open-source apps:
+  https://developers.openai.com/siwc/token-sharing-open-source
+- hax-mcp: https://github.com/OleksandrChekhovskyi/hax-mcp
