@@ -1,0 +1,7 @@
+# kingpin tool versions managed by asdf
+# See https://asdf-vm.com for usage
+# Install all: asdf install
+
+# Go compiler: keep in step with go.mod's go line (`make sync` sets it;
+# pre-commit checks it)
+golang 1.27.4

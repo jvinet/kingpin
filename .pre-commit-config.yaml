@@ -1,0 +1,54 @@
+# Pre-commit configuration for kingpin
+# Install: pre-commit install
+# Run:     pre-commit run --all-files
+# Update:  pre-commit autoupdate
+
+repos:
+  # General hygiene. The recorded harness streams are kept byte for byte.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: ^(dist|internal/harness/testdata)/
+      - id: end-of-file-fixer
+        exclude: ^(dist|internal/harness/testdata)/
+      - id: check-yaml
+        args: ['--allow-multiple-documents']
+      - id: check-json
+      - id: check-added-large-files
+        args: ['--maxkb=500']
+      - id: check-merge-conflict
+      - id: detect-private-key
+
+  # Go housekeeping
+  - repo: https://github.com/TekWizely/pre-commit-golang
+    rev: v1.0.0-rc.4
+    hooks:
+      - id: go-mod-tidy-repo
+
+  # golangci-lint, with the linters and formatter in .golangci.yml. Keep `rev`
+  # in step with the version the config was written for.
+  - repo: https://github.com/golangci/golangci-lint
+    rev: v2.15.0
+    hooks:
+      - id: golangci-lint-fmt
+      - id: golangci-lint
+
+  # Keep go.mod's Go version and .tool-versions' golang pin from drifting.
+  - repo: https://github.com/pinpredict/pre-commit-hooks
+    rev: v0.18.0
+    hooks:
+      - id: check-go-version-sync
+
+  # Secret scanning
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  # YAML style (org standard: sequence indentation etc.; config in .yamllint.yml)
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.38.0
+    hooks:
+      - id: yamllint
+        args: ['-c', '.yamllint.yml']
