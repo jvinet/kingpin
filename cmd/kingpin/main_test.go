@@ -1,0 +1,333 @@
+package main
+
+import (
+	"flag"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/pinpredict/kingpin/internal/review"
+	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/pinpredict/kingpin/internal/status"
+)
+
+func TestMain(m *testing.M) {
+	switch filepath.Base(os.Args[0]) {
+	case "claude":
+		os.Exit(fakeClaude(os.Args[1:]))
+	case "gh":
+		os.Exit(fakeGH(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+type env struct {
+	primary, origin, state, fakes string
+}
+
+// newEnv makes a repository with a bare origin, puts the fake claude and gh
+// on PATH, points kingpin's state and config at empty directories, and runs
+// the test from the primary checkout.
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	base := t.TempDir()
+	e := &env{origin: filepath.Join(base, "origin.git"), primary: filepath.Join(base, "repo"), state: filepath.Join(base, "state"), fakes: filepath.Join(base, "fakes")}
+	for k, v := range map[string]string{
+		"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+		"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+		"KINGPIN_STATE_DIR": e.state, "XDG_CONFIG_HOME": filepath.Join(base, "config"),
+		"KINGPIN_CONFIG": filepath.Join(base, "config", "none.yaml"),
+		"KINGPIN_RUN":    "", "KINGPIN_ROLE": "", "FAKE_STATE": e.fakes, "FAKE_ORIGIN": e.origin,
+	} {
+		t.Setenv(k, v)
+	}
+	bin := filepath.Join(base, "bin")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{bin, e.fakes} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"claude", "gh"} {
+		if err := os.Symlink(self, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	sh(t, base, "git", "init", "--quiet", "--bare", "-b", "main", e.origin)
+	sh(t, base, "git", "clone", "--quiet", e.origin, e.primary)
+	if err := os.WriteFile(filepath.Join(e.primary, "README.md"), []byte("# r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, e.primary, "git", "add", "README.md")
+	sh(t, e.primary, "git", "commit", "--quiet", "-m", "init")
+	sh(t, e.primary, "git", "push", "--quiet", "origin", "main")
+	t.Chdir(e.primary)
+	return e
+}
+
+func sh(t *testing.T, dir string, name string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %v: %v: %s", name, args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// kingpin runs a kingpin command in this process, with no input, and
+// returns its exit status and what it printed.
+func kingpin(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	outF, err := os.CreateTemp(t.TempDir(), "out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	devnull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldIn, oldOut, oldErr := os.Stdin, os.Stdout, os.Stderr
+	os.Stdin, os.Stdout, os.Stderr = devnull, outF, outF
+	code := Main(args)
+	os.Stdin, os.Stdout, os.Stderr = oldIn, oldOut, oldErr
+	devnull.Close()
+	b, _ := os.ReadFile(outF.Name())
+	return code, string(b)
+}
+
+func onlyRun(t *testing.T) (*run.Dir, *run.State) {
+	t.Helper()
+	ids, err := run.List(run.Root())
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("runs: %v, %v", ids, err)
+	}
+	dir, err := run.Open(run.Root(), ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, st
+}
+
+// A local issue goes all the way to a ready verdict through the real claude
+// adapter, real git, and gh: the worktree, two lead turns, the push, the PR,
+// the checks, a review in a fresh session, its comment, and the clean-up.
+func TestShipALocalIssueToReady(t *testing.T) {
+	e := newEnv(t)
+	issue := filepath.Join(t.TempDir(), "issue.md")
+	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet", "--checks-settle", "5s")
+	if code != 0 {
+		claudeLog, _ := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
+		ghLog, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Fatalf("exit %d:\n%s\nclaude calls:\n%s\ngh calls:\n%s", code, out, claudeLog, ghLog)
+	}
+	dir, st := onlyRun(t)
+	if st.Status != run.Ended || !st.Ready || st.Round != 1 {
+		t.Fatalf("status %s, ready %v, round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+	}
+	if !strings.Contains(out, "ready to merge: https://github.com/o/r/pull/1, round 1") {
+		t.Errorf("the outcome was not printed:\n%s", out)
+	}
+
+	gh := loadGHFrom(t, e)
+	if len(gh.PRs) != 1 {
+		t.Fatalf("%d PRs", len(gh.PRs))
+	}
+	pr := gh.PRs[0]
+	if pr.Head != "kingpin/add-the-feature" || pr.Title != "feat: add the feature" {
+		t.Errorf("PR %+v", pr)
+	}
+	for _, want := range []string{"## Issue", "> The repository needs feature.txt.", "| the feature exists |", "| TestFeature |"} {
+		if !strings.Contains(pr.Body, want) {
+			t.Errorf("the PR body lacks %q:\n%s", want, pr.Body)
+		}
+	}
+	cs := gh.Comments["1"]
+	if len(cs) != 1 || !review.HasMarker(cs[0].Body, st.ID, 1, review.KindReview) {
+		t.Fatalf("want one round-1 review comment, got %+v", cs)
+	}
+	if head := sh(t, e.primary, "git", "--git-dir", e.origin, "show", "--format=%s", "-s", "kingpin/add-the-feature"); head != "feat: add the feature" {
+		t.Errorf("origin's branch head: %q", head)
+	}
+	if _, err := os.Stat(st.Worktree); !os.IsNotExist(err) {
+		t.Errorf("the worktree %s is still there: %v", st.Worktree, err)
+	}
+
+	// Each turn ran in the right harness session: the lead's second turn
+	// resumed its first, and the review ran in a session of its own.
+	log, _ := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
+	lines := strings.Split(strings.TrimSpace(string(log)), "\n")
+	var calls []string
+	for _, l := range lines {
+		if !strings.HasSuffix(l, "--version") {
+			calls = append(calls, l)
+		}
+	}
+	if len(calls) != 3 {
+		t.Fatalf("claude ran %d turns:\n%s", len(calls), log)
+	}
+	leadID := strings.Fields(calls[0])[1]
+	if !strings.HasPrefix(calls[0], "lead "+leadID) || !strings.Contains(calls[0], "--session-id "+leadID) ||
+		!strings.Contains(calls[0], "--model opus --effort high") ||
+		!strings.Contains(calls[1], "--resume "+leadID) ||
+		!strings.HasPrefix(calls[2], "reviewer ") || strings.Contains(calls[2], leadID) || !strings.Contains(calls[2], "--model sonnet") {
+		t.Errorf("claude calls:\n%s", strings.Join(calls, "\n"))
+	}
+	for _, c := range calls {
+		if strings.Contains(c, "--bare") {
+			t.Errorf("a worker ran with --bare: %s", c)
+		}
+	}
+
+	// What status and watch show of it.
+	code, out = kingpin(t, "status", "--run", "add-the-feature")
+	if code != 0 || !strings.Contains(out, "ended: ready to merge") || !strings.Contains(out, "lead session") || !strings.Contains(out, "claude --resume "+leadID) {
+		t.Errorf("status (exit %d):\n%s", code, out)
+	}
+	code, out = kingpin(t, "watch", "--run", st.ID, "--role", "reviewer")
+	if code != 0 || !strings.Contains(out, "reviewer turn") || strings.Contains(out, "lead ") {
+		t.Errorf("watch --role reviewer (exit %d):\n%s", code, out)
+	}
+	code, out = kingpin(t, "watch", "--run", st.ID)
+	if code != 0 || !strings.Contains(out, "kingpin  END") || !strings.Contains(out, "removed the worktree") {
+		t.Errorf("watch (exit %d):\n%s", code, out)
+	}
+	_ = dir
+}
+
+func loadGHFrom(t *testing.T, e *env) *ghState {
+	t.Helper()
+	t.Setenv("FAKE_STATE", e.fakes)
+	return loadGH()
+}
+
+// A run that waits on questions takes its answers from kingpin answer, with
+// no loop running, and the next loop delivers them.
+func TestAnswerWithNoLoopRunning(t *testing.T) {
+	newEnv(t)
+	dir, err := run.Create(run.Root(), "r-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := func(s string, cost string) status.Question {
+		return status.Question{Question: s, Options: []string{"a", "b"}, Recommendation: "a", Cost: cost}
+	}
+	st := &run.State{ID: "r-1", Status: run.Stopped, Waiting: &run.Pending{N: 2,
+		Questions: []status.Question{q("Which store?", status.Expensive), q("Which name?", status.Cheap), q("Which port?", status.Expensive)},
+		Auto:      []*run.Answer{nil, {Answer: "", Default: true}, nil}}}
+	if err := dir.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	tmpl := answersTemplate(st.Waiting)
+	if strings.Contains(tmpl, "## 2.") || !strings.Contains(tmpl, "## 1. Which store?") || !strings.Contains(tmpl, "## 3. Which port?") {
+		t.Fatalf("the template does not hold exactly the open questions:\n%s", tmpl)
+	}
+	filled := strings.Replace(tmpl, answerMark+"\n", answerMark+"\npostgres, because it is there\n", 1)
+	f := filepath.Join(t.TempDir(), "answers.md")
+	if err := os.WriteFile(f, []byte(filled), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "answer", "--run", "r-1", "--file", f)
+	if code != 0 || !strings.Contains(out, "No loop is running: kingpin resume --run r-1 delivers them") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	msgs, _ := dir.Inbox()
+	if len(msgs) != 1 || msgs[0].Kind != run.MsgAnswers || msgs[0].Questions != 2 || len(msgs[0].Answers) != 2 ||
+		msgs[0].Answers[0].Answer != "postgres, because it is there" || !msgs[0].Answers[1].Default {
+		t.Fatalf("%+v", msgs)
+	}
+}
+
+func TestParseAnswers(t *testing.T) {
+	p := &run.Pending{N: 1, Questions: []status.Question{{Question: "A?", Recommendation: "x", Cost: status.Expensive}, {Question: "B?", Recommendation: "y", Cost: status.Expensive}}}
+	tmpl := answersTemplate(p)
+	got, err := parseAnswers(p, strings.Replace(tmpl, answerMark+"\n\n\n## 2.", answerMark+"\n\nfirst\nline two\n\n## 2.", 1))
+	if err != nil || len(got) != 2 || got[0].Answer != "first\nline two" || got[0].Default || !got[1].Default {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if got, err := parseAnswers(p, "nothing here"); got != nil || err != nil {
+		t.Errorf("no headings: %+v, %v", got, err)
+	}
+	for name, text := range map[string]string{
+		"a question missing": "## 1. A?\n" + answerMark + "\nx\n",
+		"no answer mark":     "## 1. A?\nx\n## 2. B?\n" + answerMark + "\n",
+		"an unknown number":  tmpl + "", // replaced below
+	} {
+		if name == "an unknown number" {
+			text = strings.Replace(tmpl, "## 2.", "## 7.", 1)
+		}
+		if _, err := parseAnswers(p, text); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestFlagsMayFollowPositionals(t *testing.T) {
+	fs := flag.NewFlagSet("x", flag.ContinueOnError)
+	lead := fs.String("lead", "", "")
+	n := fs.Int("max-rounds", 0, "")
+	pos, err := parse(fs, []string{"123", "--lead", "opus", "456", "--max-rounds", "4", "--", "--not-a-flag"})
+	if err != nil || *lead != "opus" || *n != 4 || strings.Join(pos, ",") != "123,456,--not-a-flag" {
+		t.Fatalf("%v %q %d %v", pos, *lead, *n, err)
+	}
+}
+
+func TestRefusedInAWorker(t *testing.T) {
+	newEnv(t)
+	t.Setenv("KINGPIN_ROLE", "lead")
+	for _, cmd := range []string{"answer", "steer", "ship", "cancel", "status"} {
+		if code, out := kingpin(t, cmd, "--defaults"); code != exitUsage || !strings.Contains(out, "refused inside a kingpin worker") {
+			t.Errorf("%s: exit %d: %s", cmd, code, out)
+		}
+	}
+}
+
+func TestSteerAndCancelWithNoLoop(t *testing.T) {
+	newEnv(t)
+	dir, err := run.Create(run.Root(), "r-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := t.TempDir()
+	if err := dir.Save(&run.State{ID: "r-2", Status: run.Stopped, Worktree: filepath.Join(wt, "gone")}); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := kingpin(t, "steer", "--run", "r-2", "--to", "reviewer", "hi"); code != 1 || !strings.Contains(out, "reviewer takes no messages") {
+		t.Errorf("steer the reviewer: exit %d: %s", code, out)
+	}
+	if code, out := kingpin(t, "steer", "--run", "r-2", "--to", "sidekick", "hi"); code != 1 || !strings.Contains(out, "has no sidekick") {
+		t.Errorf("steer a missing sidekick: exit %d: %s", code, out)
+	}
+	code, out := kingpin(t, "steer", "--run", "r-2", "use", "the", "cache")
+	if code != 0 || !strings.Contains(out, "waits for kingpin resume") {
+		t.Errorf("steer: exit %d: %s", code, out)
+	}
+	if msgs, _ := dir.Inbox(); len(msgs) != 1 || msgs[0].Text != "use the cache" || msgs[0].To != "lead" {
+		t.Errorf("%+v", msgs)
+	}
+	code, out = kingpin(t, "cancel", "--run", "r-2")
+	if code != 0 || !strings.Contains(out, "canceled by a person") {
+		t.Fatalf("cancel: exit %d: %s", code, out)
+	}
+	if st, _ := dir.Load(); st.Status != run.Ended || st.Ready {
+		t.Errorf("status %s ready %v", st.Status, st.Ready)
+	}
+	if code, out := kingpin(t, "resume", "--run", "r-2"); code != 1 || !strings.Contains(out, "has ended") {
+		t.Errorf("resume an ended run: exit %d: %s", code, out)
+	}
+}

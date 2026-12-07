@@ -1,0 +1,298 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"github.com/pinpredict/kingpin/internal/review"
+	"github.com/pinpredict/kingpin/internal/status"
+)
+
+// The test binary stands in for claude and gh when it runs under their names:
+// the end-to-end tests put symlinks to it on PATH. Their state is in files
+// under $FAKE_STATE, and gh reads branches from the bare repository at
+// $FAKE_ORIGIN.
+
+// fakeClaude answers a turn the way `claude -p --output-format stream-json
+// --verbose` does, with the reply that fakeReply picks for the role and the
+// prompt.
+func fakeClaude(args []string) int {
+	if len(args) == 1 && args[0] == "--version" {
+		fmt.Println("2.1.337 (Claude Code)")
+		return 0
+	}
+	id := ""
+	for i, a := range args {
+		if (a == "--session-id" || a == "--resume") && i+1 < len(args) {
+			id = args[i+1]
+		}
+	}
+	if !slices.Contains(args, "-p") {
+		// A takeover: the person talks to the session in claude's own
+		// interface, here a line read from the terminal.
+		fmt.Printf("fake claude, session %s: type a line to leave\n", id)
+		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		logTo("claude.log", fmt.Sprintf("takeover %s %q\n", id, strings.TrimSpace(line)))
+		return 0
+	}
+	prompt, _ := io.ReadAll(os.Stdin)
+	logTo("claude.log", fmt.Sprintf("%s %s %s\n", os.Getenv("KINGPIN_ROLE"), id, strings.Join(args, " ")))
+	if step := leadStep(string(prompt)); os.Getenv("KINGPIN_ROLE") == "lead" && slowOnce(step) {
+		// A long turn, which only a stop ends: like claude on SIGTERM, exit
+		// 143 with no result record.
+		sig := make(chan os.Signal, 1)
+		signal.Notify(sig, syscall.SIGTERM)
+		<-sig
+		return 143
+	}
+	text, err := fakeReply(os.Getenv("KINGPIN_ROLE"), string(prompt))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fake claude:", err)
+		return 1
+	}
+	out := json.NewEncoder(os.Stdout)
+	_ = out.Encode(map[string]any{"type": "system", "subtype": "init", "session_id": id})
+	_ = out.Encode(map[string]any{"type": "assistant", "message": map[string]any{
+		"content": []map[string]any{{"type": "text", "text": text}},
+	}})
+	_ = out.Encode(map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": text,
+		"total_cost_usd": 0.01, "usage": map[string]any{"input_tokens": 100, "output_tokens": 20}})
+	return 0
+}
+
+func reply(text string, v any) string {
+	b, _ := json.Marshal(v)
+	return text + "\n\n```json\n" + string(b) + "\n```"
+}
+
+func fakeReply(role, prompt string) (string, error) {
+	switch {
+	case role == "reviewer":
+		files, err := runGit("diff", "--name-only", "origin/main...HEAD")
+		if err != nil {
+			return "", err
+		}
+		rev := review.Reviewed{Status: "reviewed", Findings: []review.Finding{}}
+		for _, f := range strings.Fields(files) {
+			rev.Coverage = append(rev.Coverage, review.Coverage{Path: f})
+		}
+		n, z := 2, 0
+		rev.ClaimsChecked, rev.ClaimsWrong, rev.CodePaths, rev.Untested = &n, &z, &n, &z
+		return reply("Read every hunk; nothing blocks.", rev), nil
+	case role == "lead" && leadStep(prompt) == "implement":
+		if err := os.WriteFile("feature.txt", []byte("the feature\n"), 0o600); err != nil {
+			return "", err
+		}
+		if _, err := runGit("add", "feature.txt"); err != nil {
+			return "", err
+		}
+		if _, err := runGit("commit", "--quiet", "-m", "feat: add the feature"); err != nil {
+			return "", err
+		}
+		sha, err := runGit("rev-parse", "--short=10", "HEAD")
+		if err != nil {
+			return "", err
+		}
+		return reply("Added it.", status.DoneStatus{Status: "done", Title: "feat: add the feature", Summary: "Adds feature.txt.",
+			Requirements: []status.Requirement{{Requirement: "the feature exists", Commits: []string{strings.TrimSpace(sha)}, Test: "TestFeature"}}}), nil
+	case role == "lead" && leadStep(prompt) == "clarify":
+		return reply("Plan: add feature.txt.", status.ReadyStatus{Status: "ready"}), nil
+	}
+	return "", fmt.Errorf("no reply for the %s to:\n%s", role, prompt)
+}
+
+// leadStep tells the lead's step from its prompt: a step's own prompt, or a
+// continuation that restates what the turn is for.
+func leadStep(prompt string) string {
+	switch {
+	case strings.Contains(prompt, "## Step: Implement"), strings.Contains(prompt, "for: Implement:"):
+		return "implement"
+	case strings.Contains(prompt, "## Step: Clarify"), strings.Contains(prompt, "for: Clarify:"):
+		return "clarify"
+	}
+	return ""
+}
+
+// slowOnce reports whether the step's first turn should run until it is
+// stopped: $FAKE_SLOW lists the steps.
+func slowOnce(step string) bool {
+	if step == "" || !slices.Contains(strings.Split(os.Getenv("FAKE_SLOW"), ","), step) {
+		return false
+	}
+	f, err := os.OpenFile(filepath.Join(os.Getenv("FAKE_STATE"), "slow-"+step), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return true
+}
+
+func runGit(args ...string) (string, error) {
+	out, err := exec.Command("git", args...).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("git %v: %w: %s", args, err, out)
+	}
+	return string(out), nil
+}
+
+func logTo(name, line string) {
+	f, err := os.OpenFile(filepath.Join(os.Getenv("FAKE_STATE"), name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err == nil {
+		_, _ = f.WriteString(line)
+		_ = f.Close()
+	}
+}
+
+// ghState is the fake GitHub: pull requests and their comments.
+type ghState struct {
+	PRs      []*ghPR                `json:"prs"`
+	Comments map[string][]ghComment `json:"comments"`
+	NextID   int64                  `json:"next_id"`
+}
+
+type ghPR struct {
+	Number int    `json:"number"`
+	Head   string `json:"head"`
+	Base   string `json:"base"`
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+}
+
+type ghComment struct {
+	ID   int64  `json:"id"`
+	URL  string `json:"html_url"`
+	Body string `json:"body"`
+}
+
+func loadGH() *ghState {
+	st := &ghState{Comments: map[string][]ghComment{}}
+	if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "gh.json")); err == nil {
+		_ = json.Unmarshal(b, st)
+	}
+	return st
+}
+
+func (st *ghState) save() {
+	b, _ := json.MarshalIndent(st, "", "  ")
+	_ = os.WriteFile(filepath.Join(os.Getenv("FAKE_STATE"), "gh.json"), b, 0o600)
+}
+
+func (st *ghState) pr(n string) *ghPR {
+	for _, p := range st.PRs {
+		if strconv.Itoa(p.Number) == n {
+			return p
+		}
+	}
+	return nil
+}
+
+func originRev(ref string) string {
+	out, err := exec.Command("git", "--git-dir", os.Getenv("FAKE_ORIGIN"), "rev-parse", "refs/heads/"+ref).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func prJSON(p *ghPR) map[string]any {
+	return map[string]any{
+		"number": p.Number, "url": fmt.Sprintf("https://github.com/o/r/pull/%d", p.Number),
+		"title": p.Title, "body": p.Body, "state": "OPEN",
+		"headRefName": p.Head, "headRefOid": originRev(p.Head), "baseRefName": p.Base, "baseRefOid": originRev(p.Base),
+		"isCrossRepository": false, "changedFiles": 1, "closingIssuesReferences": []any{},
+	}
+}
+
+func flagValue(args []string, name string) string {
+	for i, a := range args {
+		if a == name && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+var (
+	filesPath    = regexp.MustCompile(`^repos/o/r/pulls/(\d+)/files\?per_page=100$`)
+	commentsPath = regexp.MustCompile(`^repos/o/r/issues/(\d+)/comments(\?per_page=100)?$`)
+)
+
+// fakeGH answers the gh calls kingpin makes, for the repository o/r.
+func fakeGH(args []string) int {
+	logTo("gh.log", strings.Join(args, " ")+"\n")
+	st := loadGH()
+	out := json.NewEncoder(os.Stdout)
+	sub := strings.Join(args[:min(2, len(args))], " ")
+	switch {
+	case sub == "repo view":
+		_ = out.Encode(map[string]any{"nameWithOwner": "o/r", "defaultBranchRef": map[string]any{"name": "main"}})
+	case sub == "pr list":
+		list := []any{}
+		for _, p := range st.PRs {
+			if p.Head == flagValue(args, "--head") {
+				list = append(list, prJSON(p))
+			}
+		}
+		_ = out.Encode(list)
+	case sub == "pr create":
+		body, _ := os.ReadFile(flagValue(args, "--body-file"))
+		p := &ghPR{Number: len(st.PRs) + 1, Head: flagValue(args, "--head"), Base: flagValue(args, "--base"), Title: flagValue(args, "--title"), Body: string(body)}
+		st.PRs = append(st.PRs, p)
+		st.save()
+		fmt.Printf("https://github.com/o/r/pull/%d\n", p.Number)
+	case sub == "pr view":
+		p := st.pr(args[2])
+		if p == nil {
+			fmt.Fprintln(os.Stderr, "no pull requests found")
+			return 1
+		}
+		_ = out.Encode(prJSON(p))
+	case sub == "pr edit":
+		body, _ := os.ReadFile(flagValue(args, "--body-file"))
+		st.pr(args[2]).Body = string(body)
+		st.save()
+	case sub == "pr checks":
+		_ = out.Encode([]map[string]string{{"name": "ci", "bucket": "pass", "link": "https://ci.example/1"}})
+	case sub == "api --method":
+		m := commentsPath.FindStringSubmatch(args[3])
+		body, _ := os.ReadFile(strings.TrimPrefix(flagValue(args, "-F"), "body=@"))
+		st.NextID++
+		c := ghComment{ID: st.NextID, URL: fmt.Sprintf("https://github.com/o/r/pull/%s#issuecomment-%d", m[1], st.NextID), Body: string(body)}
+		st.Comments[m[1]] = append(st.Comments[m[1]], c)
+		st.save()
+		_ = out.Encode(c)
+	case len(args) > 1 && args[0] == "api" && filesPath.MatchString(args[1]):
+		p := st.pr(filesPath.FindStringSubmatch(args[1])[1])
+		numstat, _ := exec.Command("git", "--git-dir", os.Getenv("FAKE_ORIGIN"), "diff", "--numstat", p.Base+"..."+p.Head).Output()
+		files := []map[string]any{}
+		for _, l := range strings.Split(strings.TrimSpace(string(numstat)), "\n") {
+			if f := strings.Fields(l); len(f) == 3 {
+				a, _ := strconv.Atoi(f[0])
+				d, _ := strconv.Atoi(f[1])
+				files = append(files, map[string]any{"filename": f[2], "additions": a, "deletions": d})
+			}
+		}
+		_ = out.Encode([]any{files})
+	case len(args) > 1 && args[0] == "api" && commentsPath.MatchString(args[1]):
+		cs := st.Comments[commentsPath.FindStringSubmatch(args[1])[1]]
+		if cs == nil {
+			cs = []ghComment{}
+		}
+		_ = out.Encode([]any{cs})
+	default:
+		fmt.Fprintf(os.Stderr, "fake gh: unexpected call: %q\n", args)
+		return 2
+	}
+	return 0
+}

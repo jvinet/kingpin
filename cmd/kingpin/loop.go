@@ -1,0 +1,411 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/pinpredict/kingpin/internal/console"
+	"github.com/pinpredict/kingpin/internal/flow"
+	"github.com/pinpredict/kingpin/internal/git"
+	"github.com/pinpredict/kingpin/internal/github"
+	"github.com/pinpredict/kingpin/internal/profile"
+	"github.com/pinpredict/kingpin/internal/run"
+)
+
+func cmdShip(ctx context.Context, args []string) int {
+	fs := newFlags("ship")
+	var rf roleFlags
+	var lf limitFlags
+	rf.add(fs)
+	lf.add(fs)
+	file := fs.String("file", "", "Read the issue from a file; - reads standard input")
+	base := fs.String("base", "", "The PR's base branch (default: the repo's default)")
+	branch := fs.String("branch", "", "The new branch (default kingpin/<issue>-<title>)")
+	worktree := fs.String("worktree", "", "The worktree (default ../<repo>-<issue>-<title>)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return parsed(err)
+	}
+	if len(pos) > 1 || (len(pos) == 1 && *file != "") {
+		return usageError("ship", "give one issue, or --file, not both")
+	}
+	cfg, err := profile.Load(profile.ConfigPath())
+	if err != nil {
+		return errf("ship", "%v", err)
+	}
+	bindings, prompts, err := rf.bind(cfg)
+	if err != nil {
+		return errf("ship", "%v", err)
+	}
+	limits, err := runLimits(cfg, &lf)
+	if err != nil {
+		return errf("ship", "%v", err)
+	}
+	primary, gh, err := repo(ctx)
+	if err != nil {
+		return errf("ship", "%v", err)
+	}
+	in := flow.ShipInput{
+		Root: run.Root(), Primary: primary, Slug: gh.Slug, Base: *base,
+		Bindings: bindings, Prompts: prompts, Limits: limits, Unattended: lf.unattended,
+		Branch: *branch, Worktree: *worktree, Now: time.Now(),
+	}
+	if in.Base == "" {
+		in.Base = gh.DefaultBranch
+	}
+	switch {
+	case len(pos) == 1:
+		n, err := github.ParseIssueRef(pos[0], gh.Slug)
+		if err != nil {
+			return errf("ship", "%v", err)
+		}
+		issue, err := gh.Issue(ctx, n)
+		if err != nil {
+			return errf("ship", "%v", err)
+		}
+		if !strings.EqualFold(issue.State, "open") {
+			return errf("ship", "%s is %s", issue.URL, strings.ToLower(issue.State))
+		}
+		in.Issue = &issue
+	case *file != "":
+		text, err := readInput(*file)
+		if err != nil {
+			return errf("ship", "%v", err)
+		}
+		local, err := flow.ParseLocalIssue(text, false)
+		if err != nil {
+			return errf("ship", "%s: %v", *file, err)
+		}
+		in.Local = &local
+	default:
+		if !isTerminal(os.Stdin) {
+			return errf("ship", "no issue: give an issue number, or --file; $EDITOR needs a terminal")
+		}
+		text, err := edit(primary, "issue.md", flow.IssueTemplate)
+		if err != nil {
+			return errf("ship", "%v", err)
+		}
+		local, err := flow.ParseLocalIssue(text, true)
+		if err != nil {
+			return errf("ship", "%v: no run started", err)
+		}
+		in.Local = &local
+	}
+	if in.Harnesses, err = harnesses(ctx, bindings, nil); err != nil {
+		return errf("ship", "%v", err)
+	}
+	dir, err := flow.CreateShip(ctx, in)
+	if err != nil {
+		return errf("ship", "%v", err)
+	}
+	lock, err := dir.Lock()
+	if err != nil {
+		return errf("ship", "%v", err)
+	}
+	return drive(dir, lock, gh)
+}
+
+func cmdReview(ctx context.Context, args []string) int {
+	fs := newFlags("review")
+	var rf roleFlags
+	var lf limitFlags
+	rf.add(fs)
+	lf.add(fs)
+	worktree := fs.String("worktree", "", "The worktree (default ../<repo>-pr<n>)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return parsed(err)
+	}
+	if len(pos) != 1 {
+		return usageError("review", "give one PR, by number or URL")
+	}
+	cfg, err := profile.Load(profile.ConfigPath())
+	if err != nil {
+		return errf("review", "%v", err)
+	}
+	bindings, prompts, err := rf.bind(cfg)
+	if err != nil {
+		return errf("review", "%v", err)
+	}
+	limits, err := runLimits(cfg, &lf)
+	if err != nil {
+		return errf("review", "%v", err)
+	}
+	primary, gh, err := repo(ctx)
+	if err != nil {
+		return errf("review", "%v", err)
+	}
+	n, err := github.ParseIssueRef(pos[0], gh.Slug)
+	if err != nil {
+		return errf("review", "%v", err)
+	}
+	pr, err := gh.PR(ctx, n)
+	if err != nil {
+		return errf("review", "%v", err)
+	}
+	if !strings.EqualFold(pr.State, "open") {
+		return errf("review", "%s is %s", pr.URL, strings.ToLower(pr.State))
+	}
+	versions, err := harnesses(ctx, bindings, nil)
+	if err != nil {
+		return errf("review", "%v", err)
+	}
+	dir, err := flow.CreateReview(ctx, flow.ReviewInput{
+		Root: run.Root(), Primary: primary, Slug: gh.Slug, PR: pr,
+		Bindings: bindings, Prompts: prompts, Limits: limits, Unattended: lf.unattended,
+		Worktree: *worktree, Harnesses: versions, Now: time.Now(),
+	})
+	if err != nil {
+		return errf("review", "%v", err)
+	}
+	lock, err := dir.Lock()
+	if err != nil {
+		return errf("review", "%v", err)
+	}
+	return drive(dir, lock, gh)
+}
+
+func cmdResume(ctx context.Context, args []string) int {
+	fs := newFlags("resume")
+	var lf limitFlags
+	lf.add(fs)
+	runID := fs.String("run", "", runUsage)
+	message := fs.String("message", "", "A message at the top of the lead's next turn")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return parsed(err)
+	}
+	if len(pos) > 0 {
+		return usageError("resume", "name the run with --run")
+	}
+	dir, err := findRun(*runID)
+	if err != nil {
+		return errf("resume", "%v", err)
+	}
+	lock, err := dir.Lock()
+	if err != nil {
+		return errf("resume", "%v: kingpin watch and kingpin steer reach it", err)
+	}
+	st, err := dir.Load()
+	if err != nil {
+		lock.Release()
+		return errf("resume", "%v", err)
+	}
+	if st.Status == run.Ended {
+		lock.Release()
+		hint := ""
+		if st.PR != nil && !st.Ready {
+			hint = fmt.Sprintf("; kingpin review %d starts a new run on its PR", st.PR.Number)
+		}
+		return errf("resume", "run %s has ended (%s)%s", st.ID, st.Reason, hint)
+	}
+	o, err := lf.limits()
+	if err != nil {
+		lock.Release()
+		return errf("resume", "%v", err)
+	}
+	st.Limits = st.Limits.Override(o)
+	if set := setFlags(fs); set["unattended"] {
+		st.Unattended = lf.unattended
+	}
+	if st.Harnesses, err = harnesses(ctx, st.Bindings, st.Harnesses); err != nil {
+		lock.Release()
+		return errf("resume", "%v", err)
+	}
+	if err := dir.Save(st); err != nil {
+		lock.Release()
+		return errf("resume", "%v", err)
+	}
+	if strings.TrimSpace(*message) != "" {
+		if err := dir.Post(run.Message{Kind: run.MsgSteer, To: profile.Lead, Text: *message}); err != nil {
+			lock.Release()
+			return errf("resume", "%v", err)
+		}
+	}
+	return drive(dir, lock, &github.Client{Slug: st.Slug})
+}
+
+// runLimits applies the flags to the configured limits.
+func runLimits(cfg *profile.Config, lf *limitFlags) (profile.Limits, error) {
+	o, err := lf.limits()
+	if err != nil {
+		return profile.Limits{}, err
+	}
+	return cfg.Limits.WithDefaults().Override(o), nil
+}
+
+// repo finds the primary checkout of the repository the command runs in, and
+// its GitHub repository.
+func repo(ctx context.Context) (string, *github.Client, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", nil, err
+	}
+	primary, err := git.Primary(ctx, wd)
+	if err != nil {
+		return "", nil, fmt.Errorf("run kingpin in a checkout of the repository: %w", err)
+	}
+	gh, err := github.New(ctx, primary)
+	if err != nil {
+		return "", nil, err
+	}
+	return primary, gh, nil
+}
+
+// harnesses checks that every bound harness is on PATH, and returns their
+// versions. It warns about a version with no recorded stream, and about one
+// that changed since the run recorded it.
+func harnesses(ctx context.Context, b profile.Bindings, recorded map[string]string) (map[string]string, error) {
+	for _, role := range []string{profile.Lead, profile.Sidekick, profile.Reviewer} {
+		if bb := b.Of(role); bb != nil {
+			if _, err := exec.LookPath(bb.Profile.Harness); err != nil {
+				return nil, fmt.Errorf("the %s's harness, %s, is not on PATH", role, bb.Profile.Harness)
+			}
+		}
+	}
+	versions, warnings := flow.HarnessVersions(ctx, b)
+	for h, v := range versions {
+		if was, ok := recorded[h]; ok && was != v {
+			warnings = append(warnings, fmt.Sprintf("%s was %s when the run started, and is %s now", h, was, v))
+		}
+	}
+	for _, w := range warnings {
+		fmt.Fprintln(os.Stderr, "kingpin: warning:", w)
+	}
+	return versions, nil
+}
+
+// drive runs the run's loop in the foreground with the console, and reports
+// how the run came out. It releases the lock.
+func drive(dir *run.Dir, lock *run.Lock, gh flow.GitHub) int {
+	defer lock.Release()
+	loopCtx, stopLoop := context.WithCancel(context.Background())
+	defer stopLoop()
+	c := console.New(dir, stopLoop)
+	defer c.Close()
+
+	deps := flow.Defaults(gh)
+	deps.Sink = c.Sink
+	deps.Wake = c.Wake()
+	if c.Raw() {
+		deps.Takeover = c.Takeover
+	}
+	loop, err := flow.New(dir, deps)
+	if err != nil {
+		c.Close()
+		return errf("run", "%v", err)
+	}
+	st := loop.State()
+	c.Println(banner(&st))
+
+	// Ctrl-C does what it does at the console. SIGTERM and SIGHUP, a closed
+	// terminal among them, stop the running turn and leave the run for
+	// kingpin resume.
+	sigs := make(chan os.Signal, 4)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sigs)
+	go func() {
+		for {
+			select {
+			case <-loopCtx.Done():
+				return
+			case s := <-sigs:
+				if s == os.Interrupt {
+					c.CtrlC()
+					continue
+				}
+				c.Println(fmt.Sprintf("kingpin: %v: stopping the running turn and leaving the run for kingpin resume", s))
+				stopLoop()
+			}
+		}
+	}()
+	inputCtx, stopInput := context.WithCancel(loopCtx)
+	defer stopInput()
+	go c.Run(inputCtx)
+
+	err = loop.Run(loopCtx)
+	stopInput()
+	c.Close()
+	st = loop.State()
+	switch {
+	case st.Status == run.Ended && st.Ready:
+		fmt.Printf("kingpin: %s\n", st.Reason)
+		return 0
+	case st.Status == run.Ended:
+		fmt.Printf("kingpin: the run ended: %s\n", st.Reason)
+	case err != nil && !errors.Is(err, context.Canceled):
+		fmt.Printf("kingpin: the loop failed: %v\nkingpin resume --run %s goes on with the run.\n", err, st.ID)
+	default:
+		fmt.Printf("kingpin: the run stopped: %s\nkingpin resume --run %s goes on with it.\n", st.Reason, st.ID)
+	}
+	return 1
+}
+
+func banner(st *run.State) string {
+	var b strings.Builder
+	what := ""
+	switch {
+	case st.Issue != nil && st.Issue.Local:
+		what = st.Issue.Title + " (a local issue)"
+	case st.Issue != nil:
+		what = st.Issue.URL
+	case st.PR != nil:
+		what = st.PR.URL
+	}
+	fmt.Fprintf(&b, "run %s: %s\n", st.ID, what)
+	fmt.Fprintf(&b, "  worktree %s, branch %s\n", st.Worktree, st.Branch)
+	fmt.Fprintf(&b, "  lead %s; ", st.Bindings.Lead)
+	if s := st.Bindings.Sidekick; s != nil {
+		fmt.Fprintf(&b, "sidekick %s; ", s)
+	}
+	fmt.Fprintf(&b, "reviewer %s; prompts %s\n", st.Bindings.Reviewer, st.Prompts)
+	fmt.Fprintf(&b, "  from another terminal: kingpin watch|status|steer|answer|cancel --run %s", st.ID)
+	return b.String()
+}
+
+// edit opens text in the editor git would use, as git commit does, and
+// returns what was saved. The file lives in the state directory and is kept
+// if the editor fails, so nothing typed is lost.
+func edit(repoDir, name, text string) (string, error) {
+	if err := os.MkdirAll(run.Root(), 0o700); err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(run.Root(), ".edit-*-"+name)
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	_, werr := f.WriteString(text)
+	if err := errors.Join(werr, f.Close()); err != nil {
+		return "", err
+	}
+	editor := os.Getenv("VISUAL")
+	if editor == "" {
+		editor = os.Getenv("EDITOR")
+	}
+	if out, err := exec.Command("git", "-C", repoDir, "var", "GIT_EDITOR").Output(); err == nil {
+		editor = strings.TrimSpace(string(out))
+	}
+	if editor == "" {
+		editor = "vi"
+	}
+	// The editor's value may carry arguments, as git allows.
+	cmd := exec.Command("sh", "-c", editor+` "$@"`, editor, path)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("the editor (%s) failed: %w; what you wrote is in %s", editor, err, path)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	os.Remove(path)
+	return string(b), nil
+}
