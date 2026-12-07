@@ -431,7 +431,7 @@ func (l *Loop) drainInbox(ctx context.Context) error {
 			if l.st.Waiting != nil && target(m) == profile.Lead {
 				continue // waitAnswers takes it
 			}
-			l.info("/takeover %s: that role has no turn running, and the run waits on no question of its", target(m))
+			l.info("takeover %s: that role has no turn running, and the run waits on no question of its", target(m))
 		case run.MsgInterrupt:
 			l.info("a Ctrl-C came after the turn it was for had ended: nothing was stopped")
 		default:
@@ -506,7 +506,7 @@ func (l *Loop) takeover(ctx context.Context, role, purpose string) string {
 		return continuePrompt(purpose)
 	}
 	if l.deps.Takeover == nil {
-		l.info("/takeover needs the foreground console of kingpin ship or kingpin resume")
+		l.info("a takeover needs the terminal of kingpin ship, review or resume")
 		return continuePrompt(purpose)
 	}
 	if !l.established(role) {

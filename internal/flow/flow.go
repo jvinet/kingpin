@@ -102,14 +102,14 @@ type Deps struct {
 	// StopProc stops a worker an earlier loop left running; default
 	// harness.StopProc.
 	StopProc func(harness.Proc, time.Duration) error
-	// Sink also receives every event, for the foreground console.
+	// Sink also receives every event, for the foreground view or console.
 	Sink harness.EventSink
 	// Wake, when it receives, makes the loop read inbox/ at once instead of at
 	// its next poll.
 	Wake <-chan struct{}
 	// Takeover runs a role's session in its harness's own interface, attached
-	// to the terminal, and returns when it exits. Nil when there is no
-	// foreground console.
+	// to the terminal, and returns when it exits. Nil when no foreground
+	// view or console has a terminal.
 	Takeover func(ctx context.Context, argv []string, dir string) error
 	// Crash is called at every point where a killed loop must leave a run that
 	// resumes cleanly. Tests panic there. May be nil.

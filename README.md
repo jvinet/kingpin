@@ -142,21 +142,35 @@ kingpin ship                       # write the issue in $EDITOR
 kingpin review 456                 # an existing PR
 ```
 
-A run stays in the foreground, where its console shows each turn. Type a line to
-steer the lead (`@sidekick …` steers the sidekick). Ctrl-C stops the running turn;
-after that, Enter continues it and a typed line continues it with your message.
-`/takeover` opens the lead's session in its own harness until you leave it, and
-`/cancel` ends the run.
+A run stays in the foreground, in a full-screen view: the run's timeline on the
+left, grouped by step and by review round, the events of what you select on the
+right, and an input line at the bottom. Select the first brief to see only the
+sidekick's work on it, or round 2 to see that round's review and fix.
 
-On a terminal, the console and `kingpin watch` color each role, each kind of
-event, and the words that mark the run's progress, such as a step, a turn and a
-verdict. Set `NO_COLOR=1` to turn the colors off.
+- `j`/`k` move, `tab` switches panes, `[` and `]` go from turn to turn, and `enter`
+  opens an event's whole text (`p` and `r` a turn's prompt and reply, `f` a
+  round's review). `/` filters the events, and `?` lists every key.
+- `i` starts a message for the lead (`@sidekick …` for the sidekick). When the
+  lead asks questions, the input line takes your answers one at a time; an empty
+  answer takes the lead's recommendation.
+- Ctrl-C stops the running turn; after that, Enter continues it and a message
+  continues it with your message. A second Ctrl-C leaves the run for
+  `kingpin resume`.
+- `:` takes a command: `round 2`, `turn 3`, `brief 1`, `takeover`, which opens the
+  lead's session in its own harness until you leave it, `cancel`, which ends the
+  run, and `q`.
+
+`--plain` prints one line per event and reads lines at a prompt instead, as
+kingpin does off a terminal: there `/takeover` and `/cancel` do what `:takeover`
+and `:cancel` do. The view uses Hangman's colors; with `NO_COLOR=1` it marks the
+cursor without them.
 
 From another terminal:
 
 ```sh
 kingpin status                     # every run
-kingpin watch                      # a run's events as they happen
+kingpin watch                      # the full-screen view, on any run
+kingpin watch --plain              # a run's events as lines
 kingpin steer "<message>"          # a message for the lead
 kingpin answer                     # answer the questions a run waits on
 kingpin resume                     # go on with a stopped run
@@ -170,5 +184,6 @@ exits 1.
 ## Documentation
 
 [`docs/design/architecture.md`](docs/design/architecture.md) is the design: the
-roles, the harnesses, delegation, the loop, questions, the console, and what is
-deferred. [`AGENTS.md`](AGENTS.md) is the guide for working on the code.
+roles, the harnesses, delegation, the loop, questions, the full-screen view and
+the console, and what is deferred. [`AGENTS.md`](AGENTS.md) is the guide for
+working on the code.

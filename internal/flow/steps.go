@@ -180,7 +180,7 @@ func (l *Loop) waitAnswers(ctx context.Context, s leadStep) error {
 // questions; the conversation answers them.
 func (l *Loop) takeoverWaiting(ctx context.Context, purpose string) (string, bool) {
 	if l.deps.Takeover == nil || !l.established(profile.Lead) {
-		l.info("/takeover lead needs the foreground console and a lead session with a finished turn")
+		l.info("taking the lead over needs the terminal of kingpin ship, review or resume, and a lead session with a finished turn")
 		return "", false
 	}
 	return l.takeover(ctx, profile.Lead, purpose), true

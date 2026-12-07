@@ -3,7 +3,9 @@
 **Status:** v1 implemented, 2026-12-04: the code of [Build order](#build-order)
 steps 1 to 3. Proposed 2026-12-03; revised 2026-12-04, and again that day after a
 review that checked it against the harnesses and simplified the design
-([Deferred](#deferred) lists what was cut and why).
+([Deferred](#deferred) lists what was cut and why). The full-screen view replaced
+the line console on a terminal on 2026-12-07
+([The full-screen view](#the-full-screen-view)).
 **Scope:** All of kingpin: how roles bind to models, how harnesses are run, how a
 lead delegates to a sidekick, and the issue → PR → review → fix loop, whether the
 issue is on GitHub or written locally, and the same loop for an existing PR.
@@ -70,11 +72,6 @@ Non-goals for v1:
 
 - A native agent loop or a provider SDK layer. The harnesses already do this well,
   and Claude-plan models cannot use one (see [Constraints](#constraints)).
-- A full-screen TUI. v1's interface is line-based: `kingpin ship` in the foreground
-  prints the run's events above an input line and takes steering input there (see
-  [Watching and steering a run](#watching-and-steering-a-run)). Whether a TUI is
-  worth adding is left until the console has been used for a while
-  ([open decision 8](#open-decisions)).
 - Merging. kingpin stops at a ready verdict; a person merges.
 - More than one worker running at a time in a run, and more than one sidekick.
 - Reaching a running turn without stopping it, and a lead that delegates from its
@@ -289,7 +286,8 @@ internal/run        the run directory: run state, session IDs, events, turns, ro
 internal/status     the status that ends every reply: parsing and validation
 internal/review     the review contract, ported from ship_issue.py; the lead gets its passes too
 internal/flow       the loop: each status and what follows it, the wait for checks, every push and PR comment
-internal/console    the foreground console, and the event renderer that `watch` shares
+internal/console    the --plain console, and the one-line event renderer that `watch` and the view share
+internal/tui        the full-screen view: ship, review and resume on a terminal, and watch
 internal/git        the worktree and branch, every push, checks on what agents committed
 internal/github     the issue, the PR, its changed files, comments and checks, through gh
 ```
@@ -617,26 +615,31 @@ boundary: a command can unset the variable.
 
 Watching:
 
-- `kingpin watch` follows `events.jsonl` and prints one line per event, tagged
-  with its role: assistant text, tool calls, turn starts and ends, round verdicts,
-  usage, and every steering message. Every adapter emits the same event kinds, so
-  one renderer serves every harness. It prints lines; it is not a
-  full-screen interface. On a terminal it colors each role, each kind of event,
-  and the words kingpin writes that mark the run's progress (a step, a turn and
-  how it ended, a round, a verdict, the checks' counts), but not when `$NO_COLOR`
-  is set or `$TERM` is `dumb`. `--role` limits it to one role's events.
+- `kingpin watch` follows `events.jsonl`. On a terminal it opens
+  [the full-screen view](#the-full-screen-view) on the run. With `--plain`,
+  `--role` or `--no-follow`, or off a terminal, it prints one line per event,
+  tagged with its role: assistant text, tool calls, turn starts and ends, round
+  verdicts, usage, and every steering message. Every adapter emits the same event
+  kinds, so one renderer serves every harness, and the view uses it for its rows.
+  The lines are colored on a terminal: each role, each kind of event, and the
+  words kingpin writes that mark the run's progress (a step, a turn and how it
+  ended, a round, a verdict, the checks' counts), but not when `$NO_COLOR` is set
+  or `$TERM` is `dumb`. `--role` limits them to one role's events.
 - `kingpin status` prints a snapshot of each run: the role bindings, the step and
   round, the last event, whether a loop is running, and for a stopped run the
   reason.
 
 Steering:
 
-- **The foreground console.** `kingpin ship` and `kingpin resume` print what
-  `kingpin watch` prints, and read lines at a prompt on the last line of the
-  terminal. Events do not break into what a person is typing: Go's
-  `golang.org/x/term` `Terminal` erases the prompt and the typed text, writes the
-  event, and draws them again. When the output is not a terminal, kingpin prints
-  plain lines.
+- **In the foreground.** On a terminal, `kingpin ship`, `review` and `resume` run
+  the loop under [the full-screen view](#the-full-screen-view), which steers the
+  run as the console below does, from its input line and its `:` commands.
+- **The console.** With `--plain`, off a terminal, or on one whose `$TERM` is
+  `dumb` or unset, they print what `kingpin watch --plain` prints, and read lines
+  at a prompt on the last line of the terminal. Events do not break into what a
+  person is typing: Go's `golang.org/x/term` `Terminal` erases the prompt and the
+  typed text, writes the event, and draws them again. When the output is not a
+  terminal, kingpin prints plain lines.
 - **A message.** A plain line is a message for the lead, and `@sidekick` at the
   start of a line addresses the sidekick. If that role's turn is running, kingpin
   stops the turn and continues the session with the message, which is what a
@@ -646,8 +649,9 @@ Steering:
   is running.
 - **Ctrl-C** stops the running turn and asks what to do next: type a message, which
   continues that session; press Enter, which continues it with only the note that
-  it was stopped; or type `/takeover` or `/cancel`. A second Ctrl-C at that prompt
-  exits and leaves the run for `kingpin resume`.
+  it was stopped; or take it over or cancel the run (`:takeover` and `:cancel` in
+  the view, `/takeover` and `/cancel` at the console). A second Ctrl-C exits and
+  leaves the run for `kingpin resume`.
 - **From another terminal or a script**, `kingpin steer [--to sidekick] "<message>"`
   and `kingpin answer` do what the console does. They write to `inbox/`, which the
   loop reads about once a second. With no loop running, the message waits for the
@@ -662,15 +666,99 @@ reaches the model without that loss is [deferred](#deferred).
 
 Taking over:
 
-- `/takeover <role>` hands the terminal to that role's session. It stops the role's
-  turn if one is running, runs the harness's own interface on the session
-  (`claude --resume <id>`, `pi --session <id>` or `hax --resume=<id>`) from the
-  worktree, and when the harness exits, gives the role a turn that asks for its
-  status.
+- `:takeover <role>` in the view, or `/takeover <role>` at the console, hands the
+  terminal to that role's session. It stops the role's turn if one is running,
+  runs the harness's own interface on the session (`claude --resume <id>`,
+  `pi --session <id>` or `hax --resume=<id>`) from the worktree, and when the
+  harness exits, gives the role a turn that asks for its status. Only the terminal
+  that runs the loop can be handed over, so `kingpin watch` has no takeover.
 - `kingpin status` prints the same command, from `Session.ResumeArgs`, for use from
   another terminal. Use it only while that role has no turn running: two processes
   would otherwise write to one session. pi and hax need it run from the worktree
   (see [What each harness offers headless](#what-each-harness-offers-headless)).
+
+### The full-screen view
+
+`kingpin ship`, `review` and `resume` open the view when stdin and stdout are both
+terminals and `$TERM` is set and not `dumb`; `--plain` keeps the console. `kingpin
+watch` opens it on the same terms, on any run, unless `--plain`, `--role` or
+`--no-follow` asks for lines. It is built on
+[tuikit](https://github.com/blairham/tuikit), the toolkit Hangman uses, over
+Bubble Tea, and in Hangman's colors, which are softer than k9s's defaults. One role
+runs at a time, so the view has one pane of events rather than one per role, and a
+timeline to choose what that pane shows.
+
+From top to bottom:
+
+- **The header**: the run and its kind, the PR or the issue, each role's profile in
+  the role's color, the limits and the prompt set, where the run stands (the
+  running turn and its purpose, the questions it waits on, or how it stopped or
+  ended), and the last verdict with the run's cost so far. The keys for what is
+  open are listed on its right, as in k9s.
+- **The timeline**, on the left: All, a group for each step before the pull
+  request (Setup, Clarify, Implement, Publish), and a group for each round. A group
+  lists its turns, each with its role, how it ended or the brief it worked on, and
+  how long it took, and between them the events worth a row of their own: checks,
+  a verdict, a push, the PR. Each group shows how far into the run it began.
+- **The events**, on the right: TIME, ROLE, TYPE and MESSAGE, one row per event of
+  what the timeline's cursor is on. Selecting brief 1 shows only the sidekick's
+  turn on it; selecting round 2 shows its checks, its review, its verdict and its
+  fix. The pane's title says what it shows, as in
+  `events[24] › turn 3 · sidekick · brief 1`.
+- **The input line**, with readline keys and completion: a message for the lead,
+  `@sidekick …` for the sidekick, or an answer to the lead's question. A status
+  line and the breadcrumbs are under it.
+
+**Grouping.** Every event carries the step the loop last entered, the round that
+step began in, and the brief the sidekick is working on (`Step`, `Round` and `Task`
+in `harness.Event`), so a fix's turn and its push stay in the round they fix. A run
+logged before events carried them is grouped from its step events and loop starts,
+and the tests check that both give the same groups. A turn that a dead loop left
+with no end is cut off at the next loop start, or at the run's end.
+
+**Keys**, as in k9s: `j` and `k` move, `tab` moves between the panes, `[` and `]`
+go to the previous and the next turn, `enter` opens an event's whole text, `p` and
+`r` a turn's prompt and reply (from `turns/<n>/`), `f` a round's review (from
+`rounds/<n>/`), `/` filters the events or searches an open text, `w` wraps the
+rows, `i` or `@` starts a message, and `?` lists every key. After `:`, typed
+anywhere but in a line of text, come the commands: `round 2`, `turn 3`,
+`brief 1`, a step's name, `all`, `wrap`, `takeover [role]`, `continue`, `cancel`,
+which asks first, and `q`. `kingpin help` lists the keys on the page of each
+command that opens the view.
+
+**Reading the run.** The foreground view runs in the loop's process. The loop
+writes each event to `events.jsonl` first, then tells the view, which reads the
+new lines from the file. A view on another process's run reads the file every
+250 ms. Either way the file is the one source, so the view shows what
+`kingpin watch --plain` prints. Messages, answers, a Ctrl-C's interrupt, a takeover
+and a cancel go to `inbox/`, as they do from the console, and the foreground view
+wakes the loop at once.
+
+**Ctrl-C and leaving.** In the foreground the first Ctrl-C stops the running turn,
+as at the console, and gives the input line the keys: a message, or Enter on the
+empty line, continues the turn, and `:takeover` or `:cancel` typed there is a
+command, since a `:` that starts the line is one. A second Ctrl-C, or `:q`,
+leaves: the view stops the loop, and closes once the loop has returned, so the run
+is left for `kingpin resume`. With no turn running, the first Ctrl-C warns and the
+second leaves. Once the loop has returned, the view stays open on how the run came
+out until `q`. In `kingpin watch`, Ctrl-C and `q` close the view, and the run goes
+on. The foreground view turns Bubble Tea's own signal handler off, because kingpin
+decides what a SIGINT does: one that arrives while a session has the terminal is
+that session's, and the view drops it.
+
+**Questions.** The lead's questions show whole among the events, and the input line
+takes the answers one at a time. An empty answer takes the recommendation, and
+completion offers each question's options and its recommendation.
+
+**A worker's text** reaches the screen with each C0 control shown as its picture
+(an escape as `␛`) and each C1 control as `�`, so nothing a model writes can move
+the cursor, set the title or restyle the terminal.
+
+**Without colors.** With `$NO_COLOR` set, Bubble Tea drops the colors and keeps
+attributes, so the cursor's row is reverse video in the pane that has the keys and
+underlined in the other. A terminal whose `$TERM` is `dumb` or unset gets the
+console instead: Bubble Tea would style nothing there, and a dumb terminal cannot
+place the cursor.
 
 ### Prompts per pairing
 
@@ -901,12 +989,14 @@ lead's turn has ended, and kingpin resumes its session by ID once the answers
 arrive. `kingpin status` and `kingpin watch` show the run as waiting. A person
 answers in one of three ways:
 
-- at the foreground console, which prints the questions and reads the answers;
+- in the foreground, where the view or the console shows the questions and reads
+  the answers one at a time; an empty answer takes the lead's recommendation;
 - with `kingpin answer`, from any terminal, which opens the questions in `$EDITOR`
   the way `git commit` opens a message; an answer left blank takes the lead's
   recommendation. The answers go to the run directory, so this works when no loop
   is running too: the next loop delivers them;
-- by taking over: `/takeover lead` opens the lead's session in its own harness, to
+- by taking over: `:takeover lead` in the view, or `/takeover lead` at the
+  console, opens the lead's session in its own harness, to
   talk it through (see [Watching and steering a run](#watching-and-steering-a-run)).
   kingpin then asks the lead, in its status, for the decisions that conversation
   reached.
@@ -991,7 +1081,8 @@ kingpin ship 123 --lead opus --sidekick deepseek --reviewer fable --prompts stro
   stdlib-only file, but without needing Python on the host.
 - `os/exec` and context cancellation: cancelling a turn's context runs the stop
   procedure, so a stopped or cancelled run leaves no harness process behind.
-- Goroutines for reading a worker's stream, the console and the inbox at once.
+- Goroutines for reading a worker's stream, the person's terminal and the inbox at
+  once.
 - `testing/synctest` for deterministic tests of the loop (see [Testing](#testing)).
 
 ## Testing
@@ -1014,6 +1105,12 @@ kingpin ship 123 --lead opus --sidekick deepseek --reviewer fable --prompts stro
   subprocess does not block durably, so the adapters stay outside the bubble. The
   same tests kill the loop at every step, and before and after every push and
   comment, then check that `kingpin resume` finishes the run with nothing done twice.
+- **The full-screen view** is tested in two ways. Most tests drive its model
+  directly, through `Update` and `View`, on a run directory that a fixture writes
+  as the loop does. Every screen the view can open is checked at nine terminal
+  sizes, for its exact height and the width of every row. A few tests run the
+  view as a Bubble Tea program on pipes, for what crosses goroutines: the loop's
+  events, a takeover, a Ctrl-C during one, and the view's end after the loop's.
 - Every concurrency test must fail every time against the unfixed code (the org's
   AGENTS.md, *Tests — deterministic, or they are not tests*).
 
@@ -1154,9 +1251,12 @@ model in any role, and nothing that v1 builds rules one out.
    (`claims checked`, `code paths`), so that kingpin can check that the lead applied
    the review contract's passes, as it checks the reviewer's coverage table. A
    count shows that a pass ran, not how well.
-8. A full-screen TUI in place of the foreground console: a pane per role, a status
-   line (step, round, PR, checks), an input box and a dialog for questions. Left
-   until the console has been used for a while.
+8. A full-screen TUI in place of the foreground console. **Decided 2026-12-07:** a
+   view built on tuikit opens on a terminal, and `--plain` keeps the console. It
+   has one pane of events and a timeline that chooses what the pane shows, rather
+   than a pane per role, since one role runs at a time, and it takes answers in
+   its input line rather than in a dialog. See
+   [The full-screen view](#the-full-screen-view).
 9. A live view in a harness's own interface, for the harnesses that might allow one.
    Claude Code 2.1.337 can start a background session (`--bg`) that `claude attach`
    shows. Whether kingpin can drive it and still read its event stream is unchecked,

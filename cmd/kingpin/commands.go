@@ -22,6 +22,7 @@ import (
 	"github.com/pinpredict/kingpin/internal/harness"
 	"github.com/pinpredict/kingpin/internal/profile"
 	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/pinpredict/kingpin/internal/tui"
 )
 
 var roles = []string{profile.Lead, profile.Sidekick, profile.Reviewer}
@@ -205,8 +206,9 @@ func shellQuote(s string) string {
 func cmdWatch(ctx context.Context, args []string) int {
 	fs := newFlags("watch")
 	runID := fs.String("run", "", runUsage)
-	role := fs.String("role", "", "Show only this role's events: lead, sidekick or reviewer")
-	noFollow := fs.Bool("no-follow", false, "Print the events so far, then exit")
+	role := fs.String("role", "", "Print only this role's lines: lead, sidekick or reviewer")
+	noFollow := fs.Bool("no-follow", false, "Print the events so far as lines, then exit")
+	plain := fs.Bool("plain", false, "Print one line per event, not the full-screen view")
 	if pos, err := parse(fs, args); err != nil {
 		return parsed(err)
 	} else if len(pos) > 0 {
@@ -221,6 +223,9 @@ func cmdWatch(ctx context.Context, args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if !*plain && !*noFollow && *role == "" && canView(isTerminal(os.Stdin), isTerminal(os.Stdout), os.Getenv) {
+		return watchView(ctx, dir)
+	}
 	width := 0
 	if isTerminal(os.Stdout) {
 		if w, _, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
@@ -229,6 +234,22 @@ func cmdWatch(ctx context.Context, args []string) int {
 	}
 	color := styled(isTerminal(os.Stdout), os.Getenv)
 	return follow(ctx, dir, os.Stdout, *role, width, color, !*noFollow, 250*time.Millisecond)
+}
+
+// watchView opens the full-screen view on a run, whether a loop runs it or
+// not, until the person leaves it.
+func watchView(ctx context.Context, dir *run.Dir) int {
+	ui := tui.New(tui.Options{
+		Dir: dir,
+		Cancel: func() (string, error) {
+			said, _, err := cancelRun(ctx, dir, io.Discard)
+			return said, err
+		},
+	})
+	if err := ui.Run(ctx); err != nil {
+		return errf("watch", "the full-screen view failed: %v; --plain prints lines instead", err)
+	}
+	return 0
 }
 
 // follow prints the run's events, from the start, one line each, styled

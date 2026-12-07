@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pinpredict/kingpin/internal/console"
+	"github.com/pinpredict/kingpin/internal/tui"
 )
 
 // helpWidth is the column the help pages wrap at.
@@ -29,7 +30,8 @@ type page struct {
 	usage    []string // each follows "kingpin <command> "
 	about    string   // paragraphs after the usage, separated by blank lines
 	groups   []group
-	console  bool // the command runs a console: list what it takes
+	view     bool // the command opens the full-screen view: list its keys
+	console  bool // the command runs a loop, under the view or a console: list what the console takes
 	examples []string
 	exits    bool // the command runs a loop: list its exit statuses
 }
@@ -81,6 +83,14 @@ var (
 			"harness:model[:effort], such as claude:opus:high. A flag binds the role " +
 			"for this run, in place of the config's binding.",
 	}
+	displayGroup = group{
+		title: "Display",
+		flags: []string{"plain"},
+		note: "On a terminal, the run shows in a full-screen view: its timeline, " +
+			"its events, and a line at the bottom to message the lead. Off a " +
+			"terminal, on one whose $TERM is dumb or unset, or with --plain, it " +
+			"prints one line per event and reads lines at a prompt.",
+	}
 	limitFlagNames = []string{"max-rounds", "block-on", "max-check-fixes", "max-tasks", "checks-settle", "checks-wait", "unattended"}
 	limitsGroup    = group{
 		title: "Limits",
@@ -103,7 +113,9 @@ var pages = map[string]page{
 			{title: "Issue and branch", flags: []string{"file", "base", "branch", "worktree"}},
 			rolesGroup,
 			limitsGroup,
+			displayGroup,
 		},
+		view:    true,
 		console: true,
 		examples: []string{
 			"kingpin ship 123",
@@ -122,7 +134,9 @@ var pages = map[string]page{
 			{title: "Worktree", flags: []string{"worktree"}},
 			rolesGroup,
 			limitsGroup,
+			displayGroup,
 		},
+		view:    true,
 		console: true,
 		examples: []string{
 			"kingpin review 456",
@@ -137,7 +151,9 @@ var pages = map[string]page{
 		groups: []group{
 			{title: "Run", flags: []string{"run", "message"}},
 			{title: "Limits", flags: limitFlagNames, note: "A limit flag replaces the run's limit from now on."},
+			displayGroup,
 		},
+		view:    true,
 		console: true,
 		examples: []string{
 			"kingpin resume --run 123-fix-login",
@@ -156,10 +172,15 @@ var pages = map[string]page{
 		examples: []string{"kingpin status", "kingpin status --run 123-fix-login"},
 	},
 	"watch": {
-		summary:  "Print a run's events as they happen",
-		usage:    []string{"[flags]"},
-		about:    "Prints one line per event, and follows the run until it ends. Ctrl-C stops the watching, not the run.",
-		groups:   []group{{title: "Flags", flags: []string{"run", "role", "no-follow"}}},
+		summary: "Show a run's events as they happen",
+		usage:   []string{"[flags]"},
+		about: "On a terminal, opens the full-screen view on the run, whether a loop " +
+			"runs it or not, until you leave it. Off a terminal, on one whose $TERM " +
+			"is dumb or unset, or with --plain, --role or --no-follow, prints one " +
+			"line per event, and follows the run until it ends. Ctrl-C stops the " +
+			"watching, not the run.",
+		groups:   []group{{title: "Flags", flags: []string{"run", "plain", "role", "no-follow"}}},
+		view:     true,
 		examples: []string{"kingpin watch --run 123-fix-login", "kingpin watch --run 123-fix-login --role reviewer --no-follow"},
 	},
 	"steer": {
@@ -250,6 +271,15 @@ func styled(tty bool, getenv func(string) string) bool {
 	return tty && getenv("NO_COLOR") == "" && getenv("TERM") != "dumb"
 }
 
+// canView says whether the full-screen view can run: stdin and stdout are
+// both terminals, and $TERM names one that can move the cursor. Emacs's
+// shell, for one, is a terminal with TERM=dumb. With no $TERM, Bubble Tea
+// styles nothing, and the view could not show its cursor.
+func canView(stdin, stdout bool, getenv func(string) string) bool {
+	t := getenv("TERM")
+	return stdin && stdout && t != "" && t != "dumb"
+}
+
 // renderTop is kingpin's own help page.
 func renderTop(bold bool) string {
 	blocks := []string{
@@ -337,13 +367,22 @@ func renderPage(name string, fs *flag.FlagSet, bold bool) string {
 		blocks = append(blocks, b)
 	}
 
+	if pg.view {
+		keys := tui.Keys(pg.console)
+		rows, cw := make([][2]string, len(keys)), 0
+		for i, k := range keys {
+			rows[i] = [2]string{k.Keys, k.Does}
+			cw = max(cw, utf8.RuneCountInString(k.Keys))
+		}
+		blocks = append(blocks, heading("In the full-screen view", bold)+"\n"+table(rows, cw))
+	}
 	if pg.console {
 		rows, cw := make([][2]string, len(console.Inputs)), 0
 		for i, in := range console.Inputs {
 			rows[i] = [2]string{in.Keys, in.Does}
 			cw = max(cw, utf8.RuneCountInString(in.Keys))
 		}
-		blocks = append(blocks, heading("In the console", bold)+"\n"+table(rows, cw))
+		blocks = append(blocks, heading("At the --plain console", bold)+"\n"+table(rows, cw))
 	}
 	if len(pg.examples) > 0 {
 		blocks = append(blocks, heading("Examples", bold)+"\n  "+strings.Join(pg.examples, "\n  "))

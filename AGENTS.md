@@ -49,14 +49,14 @@ A run's files live under `$XDG_STATE_HOME/kingpin/runs/` (`$KINGPIN_STATE_DIR` o
 
 ## Project Structure
 
-- `cmd/kingpin/` — the CLI. `main.go`: dispatch, flag parsing and the refusal inside a worker. `help.go`: the help pages. `loop.go`: `ship`, `review` and `resume`, and `drive`, which runs a loop under the console. `commands.go`: `status`, `watch`, `steer`, `answer` and `cancel`. `answers.go`: the answers file. `fakes_test.go`: the test binary as a fake `claude` and `gh`.
+- `cmd/kingpin/` — the CLI. `main.go`: dispatch, flag parsing and the refusal inside a worker. `help.go`: the help pages. `loop.go`: `ship`, `review` and `resume`, and `drive`, which runs a loop under the full-screen view (`driveView`) or the console (`driveConsole`). `commands.go`: `status`, `watch`, `steer`, `answer` and `cancel`. `answers.go`: the answers file. `fakes_test.go`: the test binary as a fake `claude` and `gh`.
 - `internal/harness/` — the only code that knows a harness's flags and stream format. `Open(Spec)` returns a `Session`. There is one adapter per harness (`claude.go`, `pi.go`, `hax.go`), the stop procedure (`session.go`, `proc_linux.go`, `proc_other.go`) and version checks (`version.go`). `testdata/` holds the recorded streams, and `conformance_test.go` the conformance suite.
 - `internal/flow/` — the loop: each step, each status and what follows it, delegation, the wait for checks, every push and PR comment, and recovery after a crash. `fake_test.go` holds the fake sessions, git and GitHub that the loop tests use.
 - `internal/run/` — the run directory: `run.json`, `sessions.json`, `events.jsonl`, `turns/`, `rounds/`, `questions/`, `inbox/` and `loop.lock`.
 - `internal/status/` — reads and validates the fenced JSON status that ends every reply.
 - `internal/review/` — the review contract, ported from ship_issue.py: the reviewer's prompt, the coverage check, findings, the verdict and the review comment.
 - `internal/profile/` — the config: profiles, role bindings, limits and prompt sets. The built-in prompt sets are under `prompts/` (`default`, `strong-lead`, `weak-lead`), embedded in the binary.
-- `internal/console/` — the foreground console of `ship`, `review` and `resume`, and the one-line event renderer that `watch` uses too (`render.go`, with its colors in `color.go`).
+- `internal/console/` — the `--plain` console of `ship`, `review` and `resume`, and the one-line event renderer that `watch` and the view use too (`render.go`, with its colors in `color.go`).
 - `internal/tui/` — the full-screen view, on tuikit and Bubble Tea. `tui.go`: what other goroutines call (`Run`, `Sink`, `Takeover`, `Interrupt`, `LoopDone`). `app.go`: the model, its keys, its `:` commands and the input line's modes. `timeline.go`: the events, filed by step, round and brief. `nav.go` and `log.go`: the timeline and events panes. `view.go`: the header, the frames, the help and `Keys`. `detail.go`: an event's, a turn's or a review's whole text. `feed.go`: reads `events.jsonl`. `theme.go`: Hangman's palette. `fixture_test.go` writes the run directories the tests read, and `program_test.go` runs the view as a Bubble Tea program on pipes.
 - `internal/git/` — the git operations kingpin does itself: the worktree and branch, every push, and checks on what agents committed.
 - `internal/github/` — GitHub through the `gh` CLI: the issue, the PR, its changed files, comments and checks.
@@ -69,7 +69,7 @@ The design doc has the detail. These are the parts that a change most often has 
 - **One process per turn.** A run has at most one worker at a time. The loop starts it (`claude -p --output-format stream-json …`, `pi -p --mode json …`, `hax --json …`), writes the prompt to its stdin and reads its event stream until it exits. Each harness keeps its own sessions. kingpin keeps only their IDs, and resumes them on every later turn.
 - **Statuses.** Every reply ends with one fenced JSON block, which decides what comes next. The lead ends a turn with `ready` (clarify), `done` (implement) or `fixed` (a fix), or with `questions` or `delegate` at any step. The sidekick ends with `done`, `blocked` or `failed`, and the reviewer with `reviewed`. A reply with no valid status gets one correction turn. A second invalid reply stops the run, and `kingpin resume` allows one more correction.
 - **The steps.** `setup` → `clarify` → `implement` → `publish` → `checks` → (`check-fix` → `checks`)* → `review` → `fix` → back to `checks`. kingpin itself computes the verdict from the review's findings and the checks: no finding at or above `--block-on`, and every check passed or skipped. The run ends on a ready verdict. It stops at `--max-rounds`, on a fix that pushed nothing, on a second invalid reply, on checks that still fail after `--max-check-fixes`, on checks still pending at `--checks-wait` after a review with no blocking finding, on a review that changed the worktree, and after `--max-tasks` delegations. After a stop, `kingpin resume` goes on.
-- **No daemon.** A run is a directory. Only the loop, the process that holds `loop.lock`, writes `run.json`, `sessions.json` and `events.jsonl`. Every other command reads them and writes only to `inbox/`, by renaming a finished file into place. The loop polls the inbox every second, and the console wakes it at once.
+- **No daemon.** A run is a directory. Only the loop, the process that holds `loop.lock`, writes `run.json`, `sessions.json` and `events.jsonl`. Every other command reads them and writes only to `inbox/`, by renaming a finished file into place. The loop polls the inbox every second, and the view or the console wakes it at once.
 - **Crash-safe.** Before each step and each turn, the loop records in `run.json` where it is, so `kingpin resume` can continue after a loop that was killed, and does nothing twice. A finished reply is read back from `turns/<n>/`, not asked for again. Every push is idempotent, so pushing a commit that is already on origin again changes nothing. An open PR is looked up by its branch before a new one is opened, and every PR comment carries a marker that is looked for before posting. `TestKillAtEveryPoint` kills the loop at each of these points and resumes it.
 
 ## Rules that do not bend
@@ -109,7 +109,21 @@ Three facts about the terminal. Each one was measured, and each one broke the co
 
 The console opens `/dev/tty` itself, in raw mode. When stdin and stdout are not both terminals, it falls back to plain line input.
 
-The console and `kingpin watch` color their lines on a terminal. Each role has a color, each kind of event a style, and the words kingpin writes in a line have styles of their own: a step, a turn and how it ended, a round or a brief, the tool, a verdict and the checks' counts. A worker's own words are never marked. The styles are tables at the top of `internal/console/color.go`, in the terminal's 16 colors. `styled` in `cmd/kingpin` decides whether a line is colored, by the rule that makes the help's headings bold, and `Render` takes the decision as its `color` argument. A style changes no character of a line, so its width and truncation are the same either way, and `kingpin status`, a pipe and the tests get the plain lines.
+The console and `kingpin watch --plain` color their lines on a terminal, and the view's rows use the same styles, in Hangman's palette (`internal/tui/theme.go`). Each role has a color, each kind of event a style, and the words kingpin writes in a line have styles of their own: a step, a turn and how it ended, a round or a brief, the tool, a verdict and the checks' counts. A worker's own words are never marked. The styles are tables at the top of `internal/console/color.go`, in the terminal's 16 colors. `styled` in `cmd/kingpin` decides whether a line is colored, by the rule that makes the help's headings bold, and `Render` takes the decision as its `color` argument. A style changes no character of a line, so its width and truncation are the same either way, and `kingpin status`, a pipe and the tests get the plain lines.
+
+## The full-screen view and Bubble Tea
+
+The view's rule is that the screen is exactly the terminal's size, in every state: a row too many scrolls the header off, and a row too wide wraps. `TestTheScreenIsTheTerminalsSize` checks every row of every screen at nine sizes, after a resize. These facts were each measured, and each one broke that rule or the view once:
+
+- **tuikit v0.0.26's `WrapText` measures bytes, not cells.** The status bar wraps a flash that has multibyte characters (`·`, `…`) early, onto a second row. `statusRow` cuts the flash to the row in bytes before tuikit sees it.
+- **bubbles v2.2.1's `textinput.SetWidth` does not scroll the text.** After a resize, the end of a long line and the cursor can be out of view. `inputLine.setWidth` sets the cursor again, which scrolls it.
+- **tuikit's shortcut grid keeps an empty column for views** when it is given none, so the header passes it two columns of its own. tuikit lowercases a breadcrumb and removes its spaces, so crumbs are written with hyphens (`turn-3`).
+- **With its own signal handler, Bubble Tea turns a SIGINT into an `InterruptMsg` that its event loop handles itself:** `Run` returns `ErrInterrupted`, and `Update` never sees it. The foreground view turns the handler off (`tea.WithoutSignalHandler`), and `driveView` decides what each signal does.
+- **`tea.Exec` blocks the event loop while the command runs.** A message sent meanwhile is handled after the command exits. So a SIGINT during a takeover must be dropped when it arrives (`Interrupt` checks `handing`): one queued until the session exits would stop the next turn.
+- **A program killed through its context races with its own input reader.** In Bubble Tea v2.1.1, a canceled `tea.WithContext` shuts down without waiting for the reader, and closes its epoll file while ultraviolet's read goroutine still polls it; `-race` reports it. The program tests end the program with a quit message instead. kingpin kills the view's program only on SIGTERM or SIGHUP, as it exits.
+- **Under `$NO_COLOR`, Bubble Tea's profile is ASCII: it drops colors and keeps attributes.** The view learns the profile from `tea.ColorProfileMsg` and marks the cursor's row with reverse video or an underline (`markCursor`). With `$TERM` dumb or unset, the profile styles nothing, so `canView` sends kingpin to the console.
+
+No `*tea.Program` is kept. Other goroutines reach the model through `a.msgs`, which a `listen` command reads, and every call selects on `finished`, so nothing blocks once the view has gone.
 
 ## Help pages
 
@@ -121,6 +135,7 @@ The console and `kingpin watch` color their lines on a terminal. Each role has a
 - Help goes to standard output with exit 0. A usage error is two lines on standard error, the error and a pointer to `kingpin help <command>`, with exit 2 (`usageError`).
 - Headings are bold only on a terminal, and not when `$NO_COLOR` is set or `$TERM` is `dumb` (`styled`, which decides the console's colors too).
 - The console's keys and slash commands are `console.Inputs`, which both the console's `/help` and the pages of `ship`, `review` and `resume` print.
+- The view's keys are `tui.Keys`, which the pages of `ship`, `review`, `resume` and `watch` print under "In the full-screen view". `TestCommandPages` checks that they are there, and `TestHelpKeysWork` in `internal/tui` that every key the view's own help lists does what it says.
 
 ## Code Conventions
 
@@ -182,4 +197,4 @@ gh project item-edit --project-id PVT_kwDOEBWdIM4Bppaf --id "$item" \
 
 ## Documentation
 
-See [`docs/README.md`](docs/README.md) for the docs layout. Today that is `docs/design/`, where [`architecture.md`](docs/design/architecture.md) covers all of kingpin: roles and profiles, the harnesses, delegation, the loop, questions, the console, and what is deferred. Read the section that covers a change before you make it. When a change makes the doc stale, update it in the same commit.
+See [`docs/README.md`](docs/README.md) for the docs layout. Today that is `docs/design/`, where [`architecture.md`](docs/design/architecture.md) covers all of kingpin: roles and profiles, the harnesses, delegation, the loop, questions, the full-screen view and the console, and what is deferred. Read the section that covers a change before you make it. When a change makes the doc stale, update it in the same commit.

@@ -17,10 +17,12 @@ import (
 	"github.com/pinpredict/kingpin/internal/github"
 	"github.com/pinpredict/kingpin/internal/profile"
 	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/pinpredict/kingpin/internal/tui"
 )
 
 func cmdShip(ctx context.Context, args []string) int {
 	fs := newFlags("ship")
+	plain := fs.Bool("plain", false, plainUsage)
 	var rf roleFlags
 	var lf limitFlags
 	rf.add(fs)
@@ -109,11 +111,12 @@ func cmdShip(ctx context.Context, args []string) int {
 	if err != nil {
 		return errf("ship", "%v", err)
 	}
-	return drive(dir, lock, gh)
+	return drive(dir, lock, gh, *plain)
 }
 
 func cmdReview(ctx context.Context, args []string) int {
 	fs := newFlags("review")
+	plain := fs.Bool("plain", false, plainUsage)
 	var rf roleFlags
 	var lf limitFlags
 	rf.add(fs)
@@ -169,11 +172,12 @@ func cmdReview(ctx context.Context, args []string) int {
 	if err != nil {
 		return errf("review", "%v", err)
 	}
-	return drive(dir, lock, gh)
+	return drive(dir, lock, gh, *plain)
 }
 
 func cmdResume(ctx context.Context, args []string) int {
 	fs := newFlags("resume")
+	plain := fs.Bool("plain", false, plainUsage)
 	var lf limitFlags
 	lf.add(fs)
 	runID := fs.String("run", "", runUsage)
@@ -229,7 +233,7 @@ func cmdResume(ctx context.Context, args []string) int {
 			return errf("resume", "%v", err)
 		}
 	}
-	return drive(dir, lock, &github.Client{Slug: st.Slug})
+	return drive(dir, lock, &github.Client{Slug: st.Slug}, *plain)
 }
 
 // runLimits applies the flags to the configured limits.
@@ -282,9 +286,22 @@ func harnesses(ctx context.Context, b profile.Bindings, recorded map[string]stri
 	return versions, nil
 }
 
-// drive runs the run's loop in the foreground with the console, and reports
-// how the run came out. It releases the lock.
-func drive(dir *run.Dir, lock *run.Lock, gh flow.GitHub) int {
+// plainUsage is the --plain flag of the commands that run a loop.
+const plainUsage = "Print lines at a prompt, not the full-screen view"
+
+// drive runs the run's loop in the foreground, and reports how the run came
+// out. On a terminal it runs under the full-screen view, unless plain; off a
+// terminal, on a dumb one, or plain, under the line console. It releases the
+// lock.
+func drive(dir *run.Dir, lock *run.Lock, gh flow.GitHub, plain bool) int {
+	if !plain && canView(isTerminal(os.Stdin), isTerminal(os.Stdout), os.Getenv) {
+		return driveView(dir, lock, gh)
+	}
+	return driveConsole(dir, lock, gh)
+}
+
+// driveConsole runs the run's loop in the foreground with the line console.
+func driveConsole(dir *run.Dir, lock *run.Lock, gh flow.GitHub) int {
 	defer lock.Release()
 	loopCtx, stopLoop := context.WithCancel(context.Background())
 	defer stopLoop()
@@ -334,6 +351,84 @@ func drive(dir *run.Dir, lock *run.Lock, gh flow.GitHub) int {
 	stopInput()
 	c.Close()
 	st = loop.State()
+	return report(&st, err)
+}
+
+// driveView runs the run's loop in the foreground under the full-screen
+// view, which stays open when the loop returns, until the person leaves it.
+func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub) int {
+	defer lock.Release()
+	loopCtx, stopLoop := context.WithCancel(context.Background())
+	defer stopLoop()
+	ui := tui.New(tui.Options{
+		Dir:        dir,
+		Foreground: true,
+		Leave:      stopLoop,
+		Cancel: func() (string, error) {
+			// This process runs the loop: it ends the run when it reads
+			// the request, after stopping the running turn.
+			if err := dir.Post(run.Message{Kind: run.MsgCancel}); err != nil {
+				return "", err
+			}
+			return "Ending the run: the loop stops the running turn first.", nil
+		},
+	})
+	deps := flow.Defaults(gh)
+	deps.Sink = ui.Sink
+	deps.Wake = ui.Wake()
+	deps.Takeover = ui.Takeover
+	loop, err := flow.New(dir, deps)
+	if err != nil {
+		return errf("run", "%v", err)
+	}
+
+	// The view reads the terminal in raw mode, so a Ctrl-C typed there is a
+	// key, not a signal. A SIGINT comes from elsewhere, or from a Ctrl-C
+	// typed while a session has the terminal, which the view ignores.
+	// SIGTERM and SIGHUP, a closed terminal among them, stop the running
+	// turn, leave the run for kingpin resume, and close the view.
+	sigs := make(chan os.Signal, 4)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sigs)
+	viewCtx, closeView := context.WithCancel(context.Background())
+	defer closeView()
+	go func() {
+		for {
+			select {
+			case <-viewCtx.Done():
+				return
+			case s := <-sigs:
+				if s == os.Interrupt {
+					ui.Interrupt()
+					continue
+				}
+				stopLoop()
+				closeView()
+				return
+			}
+		}
+	}()
+
+	done := make(chan error, 1)
+	go func() {
+		err := loop.Run(loopCtx)
+		ui.LoopDone(err)
+		done <- err
+	}()
+	viewErr := ui.Run(viewCtx)
+	// The person left, or the view failed: the loop stops, if it still runs.
+	stopLoop()
+	err = <-done
+	if viewErr != nil {
+		fmt.Fprintf(os.Stderr, "kingpin: the full-screen view failed: %v; --plain prints lines instead\n", viewErr)
+	}
+	st := loop.State()
+	return report(&st, err)
+}
+
+// report prints how the run came out, and returns kingpin's exit status: 0
+// when a review found the PR ready to merge.
+func report(st *run.State, err error) int {
 	switch {
 	case st.Status == run.Ended && st.Ready:
 		fmt.Printf("kingpin: %s\n", st.Reason)

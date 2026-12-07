@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/pinpredict/kingpin/internal/console"
+	"github.com/pinpredict/kingpin/internal/tui"
 )
 
 // kingpinStreams runs kingpin in-process, keeping standard output and
@@ -106,6 +107,19 @@ func TestCommandPages(t *testing.T) {
 			for _, in := range console.Inputs {
 				if !strings.Contains(out, "\n  "+in.Keys+" ") {
 					t.Errorf("%s runs a console, and its page lacks %s", name, in.Keys)
+				}
+			}
+		}
+		opens := slices.Contains([]string{"ship", "review", "resume", "watch"}, name)
+		if got := strings.Contains(out, "\nIn the full-screen view:\n"); got != opens || pages[name].view != opens {
+			t.Errorf("%s: the view's keys shown %v, want %v", name, got, opens)
+		}
+		if pages[name].view {
+			// The keys of a view in the foreground, which runs the loop,
+			// or of one that watches a run.
+			for _, k := range tui.Keys(pages[name].console) {
+				if !strings.Contains(out, "\n  "+k.Keys+" ") || !strings.Contains(out, k.Does) {
+					t.Errorf("%s opens the view, and its page lacks %s: %s", name, k.Keys, k.Does)
 				}
 			}
 		}
@@ -249,6 +263,30 @@ func TestStyled(t *testing.T) {
 	}
 	if got := heading("Usage", true); got != "\033[1mUsage:\033[0m" {
 		t.Errorf("%q", got)
+	}
+}
+
+// The full-screen view needs stdin and stdout on a terminal that can move
+// the cursor. NO_COLOR does not stop it: the view marks its cursor without
+// colors.
+func TestCanView(t *testing.T) {
+	for _, c := range []struct {
+		stdin, stdout bool
+		term          string
+		noColor       string
+		want          bool
+	}{
+		{true, true, "xterm-256color", "", true},
+		{true, true, "xterm-256color", "1", true},
+		{false, true, "xterm-256color", "", false},
+		{true, false, "xterm-256color", "", false},
+		{true, true, "dumb", "", false},
+		{true, true, "", "", false},
+	} {
+		env := map[string]string{"TERM": c.term, "NO_COLOR": c.noColor}
+		if got := canView(c.stdin, c.stdout, func(k string) string { return env[k] }); got != c.want {
+			t.Errorf("stdin %v, stdout %v, TERM %q, NO_COLOR %q: %v, want %v", c.stdin, c.stdout, c.term, c.noColor, got, c.want)
+		}
 	}
 }
 

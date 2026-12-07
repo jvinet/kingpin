@@ -429,8 +429,8 @@ func (d *Dir) WriteJSON(path string, v any) error { return writeJSON(path, v) }
 // ReadJSON reads a JSON file at a path inside the run directory.
 func (d *Dir) ReadJSON(path string, v any) error { return readJSON(path, v) }
 
-// Message is what another kingpin process, or the foreground console, leaves
-// in inbox/.
+// Message is what another kingpin process, or the foreground view or
+// console, leaves in inbox/.
 type Message struct {
 	Kind      string    `json:"kind"`           // see the Msg constants
 	To        string    `json:"to,omitempty"`   // steer and takeover: the role
@@ -442,7 +442,7 @@ type Message struct {
 }
 
 // Message kinds. steer, answers and cancel come from any terminal; the
-// others only from the foreground console, after a Ctrl-C.
+// others only from the foreground view or console, after a Ctrl-C.
 const (
 	MsgSteer     = "steer"     // a message for a role: stops its running turn, or waits for its next one
 	MsgAnswers   = "answers"   // answers to the questions the run waits on
