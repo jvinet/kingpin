@@ -1,0 +1,262 @@
+// Package git is the handful of git operations kingpin performs itself: the
+// run's worktree and branch, every push, and the checks it makes on what
+// agents committed.
+package git
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// Repo runs git in a directory: the primary checkout, or a worktree.
+type Repo struct {
+	Dir string
+}
+
+// Error is a git command that failed.
+type Error struct {
+	Args   []string
+	Stderr string
+	Err    error
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("git %s: %v: %s", strings.Join(e.Args, " "), e.Err, strings.TrimSpace(e.Stderr))
+}
+
+func (e *Error) Unwrap() error { return e.Err }
+
+// Run runs git with args and returns its trimmed stdout.
+func (r Repo) Run(ctx context.Context, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", r.Dir}, args...)...)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	// Never wait on a credential prompt or an editor.
+	cmd.Env = append(cmd.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true")
+	if err := cmd.Run(); err != nil {
+		return "", &Error{Args: args, Stderr: errb.String(), Err: err}
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+// Primary returns the primary checkout of the repository dir belongs to, even
+// when dir is a linked worktree.
+func Primary(ctx context.Context, dir string) (string, error) {
+	common, err := Repo{Dir: dir}.Run(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", fmt.Errorf("%s is not in a git repository: %w", dir, err)
+	}
+	if filepath.Base(common) == ".git" {
+		return filepath.Dir(common), nil
+	}
+	// A bare repository has no primary checkout to make worktrees beside.
+	return "", fmt.Errorf("%s belongs to a bare repository (%s)", dir, common)
+}
+
+// Head returns HEAD's commit.
+func (r Repo) Head(ctx context.Context) (string, error) {
+	return r.Run(ctx, "rev-parse", "HEAD")
+}
+
+// Branch returns the checked-out branch, or "" when HEAD is detached.
+func (r Repo) Branch(ctx context.Context) (string, error) {
+	out, err := r.Run(ctx, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err != nil {
+		var ge *Error
+		if errors.As(err, &ge) && strings.TrimSpace(ge.Stderr) == "" {
+			return "", nil
+		}
+		return "", err
+	}
+	return out, nil
+}
+
+// Status returns `git status --porcelain`: empty when nothing is uncommitted.
+// Untracked files count; ignored files do not.
+func (r Repo) Status(ctx context.Context) (string, error) {
+	return r.Run(ctx, "status", "--porcelain")
+}
+
+// Resolve returns the full SHA of a commit-ish, if it names a commit.
+func (r Repo) Resolve(ctx context.Context, ref string) (string, error) {
+	return r.Run(ctx, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+}
+
+// IsAncestor reports whether a is an ancestor of b (or the same commit).
+func (r Repo) IsAncestor(ctx context.Context, a, b string) (bool, error) {
+	_, err := r.Run(ctx, "merge-base", "--is-ancestor", a, b)
+	if err == nil {
+		return true, nil
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, err
+}
+
+// OnBranch returns the full SHA of ref when it is a commit between base
+// (exclusive) and HEAD (inclusive).
+func (r Repo) OnBranch(ctx context.Context, base, ref string) (string, bool) {
+	sha, err := r.Resolve(ctx, ref)
+	if err != nil || sha == "" {
+		return "", false
+	}
+	inHead, err1 := r.IsAncestor(ctx, sha, "HEAD")
+	inBase, err2 := r.IsAncestor(ctx, sha, base)
+	if err1 != nil || err2 != nil || !inHead || inBase {
+		return "", false
+	}
+	return sha, true
+}
+
+// Commit is one commit.
+type Commit struct {
+	SHA     string
+	Subject string
+}
+
+// Log returns the commits in from..to, oldest first.
+func (r Repo) Log(ctx context.Context, from, to string) ([]Commit, error) {
+	out, err := r.Run(ctx, "log", "--reverse", "--format=%H%x00%s", from+".."+to)
+	if err != nil || out == "" {
+		return nil, err
+	}
+	var cs []Commit
+	for _, line := range strings.Split(out, "\n") {
+		sha, subj, _ := strings.Cut(line, "\x00")
+		cs = append(cs, Commit{SHA: sha, Subject: subj})
+	}
+	return cs, nil
+}
+
+// Fetch fetches a branch from origin into refs/remotes/origin/<branch>.
+func (r Repo) Fetch(ctx context.Context, branch string) error {
+	_, err := r.Run(ctx, "fetch", "--quiet", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
+	return err
+}
+
+// Push pushes HEAD to origin's branch. It never forces: a rejected push stops
+// the run for a person to look at.
+func (r Repo) Push(ctx context.Context, branch string) error {
+	_, err := r.Run(ctx, "push", "--quiet", "origin", "HEAD:refs/heads/"+branch)
+	return err
+}
+
+// RemoteSHA returns the commit origin's branch points at, or "" when origin
+// has no such branch.
+func (r Repo) RemoteSHA(ctx context.Context, branch string) (string, error) {
+	out, err := r.Run(ctx, "ls-remote", "origin", "refs/heads/"+branch)
+	if err != nil {
+		return "", err
+	}
+	sha, _, _ := strings.Cut(out, "\t")
+	return sha, nil
+}
+
+// Unpushed counts the commits on HEAD that origin's branch does not have.
+func (r Repo) Unpushed(ctx context.Context, branch string) (int, error) {
+	remote, err := r.RemoteSHA(ctx, branch)
+	if err != nil {
+		return 0, err
+	}
+	if remote == "" {
+		out, err := r.Run(ctx, "rev-list", "--count", "HEAD")
+		if err != nil {
+			return 0, err
+		}
+		return strconv.Atoi(out)
+	}
+	if _, err := r.Resolve(ctx, remote); err != nil {
+		if err := r.Fetch(ctx, branch); err != nil {
+			return 0, err
+		}
+	}
+	out, err := r.Run(ctx, "rev-list", "--count", remote+"..HEAD")
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(out)
+}
+
+// BranchExists reports whether a local branch exists.
+func (r Repo) BranchExists(ctx context.Context, branch string) bool {
+	_, err := r.Run(ctx, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	return err == nil
+}
+
+// Worktree is one entry of `git worktree list`.
+type Worktree struct {
+	Path   string
+	Head   string
+	Branch string // without refs/heads/; "" when detached
+}
+
+// Worktrees lists the repository's worktrees.
+func (r Repo) Worktrees(ctx context.Context) ([]Worktree, error) {
+	out, err := r.Run(ctx, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	var wts []Worktree
+	var cur *Worktree
+	for _, line := range strings.Split(out, "\n") {
+		k, v, _ := strings.Cut(line, " ")
+		switch k {
+		case "worktree":
+			wts = append(wts, Worktree{Path: v})
+			cur = &wts[len(wts)-1]
+		case "HEAD":
+			if cur != nil {
+				cur.Head = v
+			}
+		case "branch":
+			if cur != nil {
+				cur.Branch = strings.TrimPrefix(v, "refs/heads/")
+			}
+		}
+	}
+	return wts, nil
+}
+
+// CheckedOut returns the worktree that has branch checked out, if any.
+func (r Repo) CheckedOut(ctx context.Context, branch string) (string, error) {
+	wts, err := r.Worktrees(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, w := range wts {
+		if w.Branch == branch {
+			return w.Path, nil
+		}
+	}
+	return "", nil
+}
+
+// AddWorktree creates a worktree at path on a new branch that starts at start.
+// The branch tracks nothing: kingpin pushes it by name, and a branch that
+// tracked origin/main would let a plain `git push` aim at main.
+func (r Repo) AddWorktree(ctx context.Context, path, branch, start string) error {
+	_, err := r.Run(ctx, "worktree", "add", "--quiet", "--no-track", "-b", branch, path, start)
+	return err
+}
+
+// AddWorktreeOn creates a worktree at path on an existing local branch.
+func (r Repo) AddWorktreeOn(ctx context.Context, path, branch string) error {
+	_, err := r.Run(ctx, "worktree", "add", "--quiet", path, branch)
+	return err
+}
+
+// RemoveWorktree removes a worktree. --force, because untracked build output
+// that is ignored would otherwise block it; callers check first that nothing
+// in it is uncommitted or unpushed.
+func (r Repo) RemoveWorktree(ctx context.Context, path string) error {
+	_, err := r.Run(ctx, "worktree", "remove", "--force", path)
+	return err
+}
