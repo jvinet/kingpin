@@ -1,0 +1,6 @@
+{"type":"session","version":1,"hax_version":"v0.7.0-8-g059d3ab+","cwd":"/work/repo","provider":"mock","model":"mock-model","git_branch":"main"}
+{"kind":"turn_boundary"}
+{"kind":"user","text":"hello there"}
+{"kind":"assistant","text":"You said: hello there"}
+{"kind":"turn_usage","provider":"mock","model":"mock-model","usage":{"elapsed_ms":0,"in_tokens":0}}
+{"type":"result","outcome":"complete","text":"You said: hello there","turns":1,"elapsed_ms":13}

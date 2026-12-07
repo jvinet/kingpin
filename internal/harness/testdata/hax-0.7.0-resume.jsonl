@@ -1,0 +1,6 @@
+{"type":"session","version":1,"hax_version":"v0.7.0-8-g059d3ab+","id":"f3b1bcf1-0650-4a5a-8a04-de2b58478009","cwd":"/work/repo","provider":"opencode-zen","model":"deepseek-v4.1-flash","effort":"high","git_branch":"main"}
+{"kind":"turn_boundary"}
+{"kind":"user","text":"What exact string did the shell command print in your previous turn? Answer in one line, then a fenced json block {\"status\": \"done\"}."}
+{"kind":"assistant","text":"probe-ok\n\n```json\n{\"status\": \"done\"}\n```"}
+{"kind":"turn_usage","provider":"opencode-zen","model":"deepseek-v4.1-flash","usage":{"input":2765,"output":17,"cached":2688,"cost":2.385e-05,"elapsed_ms":1323,"in_tokens":77,"cost_in":9.24e-06,"cost_cache_read":6.451199999999999e-06,"cost_cache_write":0.0,"cost_out":8.16e-06,"cost_total":2.385e-05,"effort":"high","response_id":"gw-b81af3981b6-283fc24"}}
+{"type":"result","outcome":"complete","text":"probe-ok\n\n```json\n{\"status\": \"done\"}\n```","turns":1,"elapsed_ms":1327,"context_tokens":2782,"cost":2.385e-05,"session_id":"f3b1bcf1-0650-4a5a-8a04-de2b58478009"}

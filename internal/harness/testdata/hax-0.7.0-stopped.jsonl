@@ -1,0 +1,7 @@
+{"type":"session","version":1,"hax_version":"v0.7.0-8-g059d3ab+","id":"6dde4c92-a77c-48be-90c8-446bb4bf84e1","cwd":"/work/repo","provider":"opencode-zen","model":"deepseek-v4.1-flash","effort":"high"}
+{"kind":"turn_boundary"}
+{"kind":"user","text":"Run the shell command 'sleep 41; echo slept' with your shell tool, wait for it, then reply 'finished'."}
+{"kind":"tool_call","call_id":"call_c51a83ecd11d4ca190b8a68c","tool_name":"bash","arguments":"{\"command\":\"sleep 41; echo slept\",\"timeout_seconds\":60}"}
+{"kind":"tool_result","call_id":"call_c51a83ecd11d4ca190b8a68c","output":"\n[interrupted]","origin":"interrupted"}
+{"kind":"turn_usage","provider":"opencode-zen","model":"deepseek-v4.1-flash","usage":{"input":2620,"output":62,"cached":0,"cost":0.00034416,"elapsed_ms":1237,"in_tokens":2620,"cost_in":0.0003144,"cost_cache_read":0.0,"cost_cache_write":0.0,"cost_out":2.976e-05,"cost_total":0.00034416,"effort":"high","response_id":"gw-48b109040e21-c3edf3"}}
+{"type":"result","outcome":"interrupted","turns":1,"elapsed_ms":2907,"context_tokens":2682,"cost":0.00034416,"session_id":"6dde4c92-a77c-48be-90c8-446bb4bf84e1"}

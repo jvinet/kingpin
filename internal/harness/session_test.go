@@ -1,0 +1,316 @@
+package harness
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// The test binary doubles as a fake harness: with KINGPIN_FAKE set it does
+// not run the tests, it acts out one invocation.
+func TestMain(m *testing.M) {
+	if mode := os.Getenv("KINGPIN_FAKE"); mode != "" {
+		os.Exit(fakeHarness(mode))
+	}
+	os.Exit(m.Run())
+}
+
+// fakeStep is one invocation's script: replay a fixture, or start a child and
+// wait to be signaled.
+type fakeStep struct {
+	Fixture string `json:"fixture,omitempty"`
+	// Child: start a shell-command stand-in in a session of its own, as every
+	// harness does, write its PID to KINGPIN_FAKE_DIR/child, and wait.
+	Child bool `json:"child,omitempty"`
+	// OnTerm: what to do on SIGTERM: "obey" (kill the child, exit 143), "leak"
+	// (exit 143 and leave the child), "ignore".
+	OnTerm string `json:"on_term,omitempty"`
+}
+
+func fakeHarness(mode string) int {
+	if mode == "child" {
+		time.Sleep(10 * time.Minute)
+		return 0
+	}
+	dir := os.Getenv("KINGPIN_FAKE_DIR")
+	stdin, _ := io.ReadAll(os.Stdin)
+	logf, _ := os.OpenFile(filepath.Join(dir, "calls.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	n := countLines(filepath.Join(dir, "calls.jsonl"))
+	b, _ := json.Marshal(map[string]any{"args": os.Args[1:], "stdin": string(stdin), "env_role": os.Getenv("KINGPIN_ROLE")})
+	_, _ = logf.Write(append(b, '\n'))
+	_ = logf.Close()
+
+	var steps []fakeStep
+	sb, _ := os.ReadFile(filepath.Join(dir, "script.json"))
+	_ = json.Unmarshal(sb, &steps)
+	if n >= len(steps) {
+		fmt.Fprintln(os.Stderr, "fake: no step", n)
+		return 2
+	}
+	step := steps[n]
+	if step.Fixture != "" {
+		data, _ := os.ReadFile(filepath.Join("testdata", step.Fixture+".jsonl"))
+		var meta fixtureMeta
+		mb, _ := os.ReadFile(filepath.Join("testdata", step.Fixture+".meta.json"))
+		_ = json.Unmarshal(mb, &meta)
+		_, _ = os.Stdout.Write(data)
+		fmt.Fprint(os.Stderr, meta.Stderr)
+		return meta.Exit
+	}
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM)
+	child := exec.Command(os.Args[0])
+	child.Env = append(os.Environ(), "KINGPIN_FAKE=child")
+	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := child.Start(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	_ = os.WriteFile(filepath.Join(dir, "child"), []byte(strconv.Itoa(child.Process.Pid)), 0o600)
+	fmt.Println(`{"type":"system","subtype":"init"}`)
+	for range sigs {
+		switch step.OnTerm {
+		case "obey":
+			_ = child.Process.Kill()
+			_, _ = child.Process.Wait()
+			return 143
+		case "leak":
+			return 143
+		}
+	}
+	return 0
+}
+
+func countLines(path string) int {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	return strings.Count(string(b), "\n")
+}
+
+type fake struct {
+	t   *testing.T
+	dir string
+}
+
+func newFake(t *testing.T, steps ...fakeStep) *fake {
+	t.Helper()
+	dir := t.TempDir()
+	b, _ := json.Marshal(steps)
+	if err := os.WriteFile(filepath.Join(dir, "script.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KINGPIN_FAKE", "run")
+	t.Setenv("KINGPIN_FAKE_DIR", dir)
+	return &fake{t: t, dir: dir}
+}
+
+type fakeCall struct {
+	Args    []string `json:"args"`
+	Stdin   string   `json:"stdin"`
+	EnvRole string   `json:"env_role"`
+}
+
+func (f *fake) calls() []fakeCall {
+	f.t.Helper()
+	b, err := os.ReadFile(filepath.Join(f.dir, "calls.jsonl"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var out []fakeCall
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		var c fakeCall
+		if err := json.Unmarshal([]byte(l), &c); err != nil {
+			f.t.Fatal(err)
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func (f *fake) childPID() int {
+	f.t.Helper()
+	for range 200 {
+		b, err := os.ReadFile(filepath.Join(f.dir, "child"))
+		if err == nil && len(b) > 0 {
+			pid, _ := strconv.Atoi(string(b))
+			return pid
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	f.t.Fatal("the fake harness never started its child")
+	return 0
+}
+
+func open(t *testing.T, p Profile, id string, established bool, onID func(string)) Session {
+	t.Helper()
+	s, err := Open(Spec{
+		Profile: p, Dir: ".", ID: id, Established: established,
+		Env: []string{"KINGPIN_ROLE=lead"}, Binary: os.Args[0], OnID: onID,
+		StopGrace: 500 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func processGone(pid int) bool {
+	return syscall.Kill(pid, 0) != nil
+}
+
+func waitGone(t *testing.T, pid int) {
+	t.Helper()
+	// A killed child is reaped by init, which can take a moment.
+	for range 200 {
+		if processGone(pid) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("process %d is still running", pid)
+}
+
+func TestTurnSendsPromptOnStdinAndSetsEnv(t *testing.T) {
+	f := newFake(t, fakeStep{Fixture: "claude-2.1.337-turn"})
+	s := open(t, Profile{Harness: Claude, Model: "haiku"}, "", false, nil)
+	res, err := s.Turn(context.Background(), "@not-a-file -- a prompt", TurnIO{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Established() || !strings.Contains(res.Text, "probe-ok") {
+		t.Fatalf("established=%v text=%q", s.Established(), res.Text)
+	}
+	c := f.calls()[0]
+	if c.Stdin != "@not-a-file -- a prompt" || c.EnvRole != "lead" {
+		t.Errorf("stdin %q, KINGPIN_ROLE %q", c.Stdin, c.EnvRole)
+	}
+	if !strings.Contains(strings.Join(c.Args, " "), "--session-id "+s.ID()) {
+		t.Errorf("first turn args %v do not fix the session ID %s", c.Args, s.ID())
+	}
+}
+
+// A first claude turn stopped after claude saved the session leaves an ID that
+// --session-id refuses; the next turn resumes it instead.
+func TestClaudeCreateFallsBackToResume(t *testing.T) {
+	f := newFake(t, fakeStep{Fixture: "claude-2.1.337-session-in-use"}, fakeStep{Fixture: "claude-2.1.337-resume"})
+	s := open(t, Profile{Harness: Claude}, "11111111-2222-4333-8444-555555555555", false, nil)
+	if _, err := s.Turn(context.Background(), "p", TurnIO{}); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.calls()
+	if len(calls) != 2 || !strings.Contains(strings.Join(calls[1].Args, " "), "--resume 11111111-2222-4333-8444-555555555555") {
+		t.Fatalf("calls %+v", calls)
+	}
+}
+
+// Once a turn has finished, an unknown session is an error, never a new
+// empty conversation.
+func TestEstablishedResumeNeverFallsBack(t *testing.T) {
+	f := newFake(t, fakeStep{Fixture: "hax-0.7.0-unknown-session"}, fakeStep{Fixture: "hax-0.7.0-turn"})
+	s := open(t, Profile{Harness: Hax}, "0636b404-7cff-48ab-8a1b-798a3789dc37", true, nil)
+	_, err := s.Turn(context.Background(), "p", TurnIO{})
+	if !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("want ErrSessionNotFound, got %v", err)
+	}
+	if n := len(f.calls()); n != 1 {
+		t.Fatalf("%d invocations; an established session must not be replaced", n)
+	}
+}
+
+// A hax ID from a turn that was stopped before hax saved the session: the next
+// turn starts a new session and reports the new ID.
+func TestHaxUnsavedSessionStartsAfresh(t *testing.T) {
+	f := newFake(t, fakeStep{Fixture: "hax-0.7.0-unknown-session"}, fakeStep{Fixture: "hax-0.7.0-turn"})
+	var ids []string
+	s := open(t, Profile{Harness: Hax}, "0636b404-7cff-48ab-8a1b-798a3789dc37", false, func(id string) { ids = append(ids, id) })
+	if _, err := s.Turn(context.Background(), "p", TurnIO{}); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.calls()
+	if len(calls) != 2 || strings.Contains(strings.Join(calls[1].Args, " "), "--resume") {
+		t.Fatalf("calls %+v", calls)
+	}
+	if s.ID() != "f3b1bcf1-0650-4a5a-8a04-de2b58478009" || ids[len(ids)-1] != s.ID() {
+		t.Fatalf("id %q, reported %v", s.ID(), ids)
+	}
+}
+
+// Stopping a turn: SIGTERM to the harness, then whatever it left running is
+// killed. Each case must leave no process behind.
+func TestStopLeavesNoProcessBehind(t *testing.T) {
+	for _, onTerm := range []string{"obey", "leak", "ignore"} {
+		t.Run(onTerm, func(t *testing.T) {
+			f := newFake(t, fakeStep{Child: true, OnTerm: onTerm})
+			s := open(t, Profile{Harness: Claude}, "", false, nil)
+			ctx, cancel := context.WithCancel(context.Background())
+			var started Proc
+			done := make(chan error, 1)
+			go func() {
+				_, err := s.Turn(ctx, "p", TurnIO{Started: func(p Proc) { started = p }})
+				done <- err
+			}()
+			child := f.childPID()
+			if processGone(child) {
+				t.Fatal("child not running before the stop")
+			}
+			t0 := time.Now()
+			cancel()
+			var err error
+			select {
+			case err = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("Turn did not return after the stop")
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("Turn returned %v, want context.Canceled", err)
+			}
+			waitGone(t, child)
+			if Alive(started) {
+				t.Errorf("the harness process %d is still alive", started.PID)
+			}
+			if onTerm == "ignore" && time.Since(t0) < 400*time.Millisecond {
+				t.Errorf("a harness that ignores SIGTERM was killed after %v, before its grace", time.Since(t0))
+			}
+		})
+	}
+}
+
+func TestStopProcLeavesAnotherProcessAlone(t *testing.T) {
+	cmd := exec.Command("sleep", "30")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// One reaper, so a killed process does not linger as a zombie that looks
+	// alive.
+	reaped := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(reaped) }()
+	defer func() { _ = cmd.Process.Kill(); <-reaped }()
+	stale := Proc{PID: cmd.Process.Pid, Start: "not-its-start-time"}
+	if Alive(stale) {
+		t.Fatal("a PID with another start time counts as alive")
+	}
+	if err := StopProc(stale, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if processGone(cmd.Process.Pid) {
+		t.Fatal("StopProc signaled a process whose start time differs from the record")
+	}
+	live := Proc{PID: cmd.Process.Pid, Start: procStart(cmd.Process.Pid)}
+	if err := StopProc(live, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	waitGone(t, cmd.Process.Pid)
+}

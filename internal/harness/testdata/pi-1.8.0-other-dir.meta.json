@@ -1,0 +1,4 @@
+{
+ "exit": 0,
+ "stderr": "Session found in different project: /work/repo\nFork this session into current directory? [y/N] "
+}
