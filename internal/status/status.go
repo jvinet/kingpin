@@ -1,0 +1,322 @@
+// Package status reads the status that ends every worker's reply: one fenced
+// JSON block, the last thing in the reply. The text before it is for whoever
+// reads the reply next: a brief, a report, a plan. The status tells kingpin
+// what happens next.
+package status
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// Status names.
+const (
+	// Lead.
+	Questions = "questions"
+	Delegate  = "delegate"
+	Ready     = "ready"
+	Done      = "done"
+	Fixed     = "fixed"
+	// Sidekick (also Done).
+	Blocked = "blocked"
+	Failed  = "failed"
+	// Reviewer.
+	Reviewed = "reviewed"
+)
+
+// Reply is a reply split into its text and its status.
+type Reply struct {
+	Text string          // everything before the status block, trimmed
+	Name string          // the status's "status" field
+	Raw  json.RawMessage // the status block's JSON
+}
+
+var (
+	closeFence = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})[ \t]*$")
+	openFence  = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})[ \t]*([A-Za-z0-9_-]*)[ \t]*$")
+)
+
+// Parse splits a reply into its text and its status. The reply must end with a
+// fenced block, optionally tagged json, holding a JSON object with a string
+// "status" field.
+func Parse(reply string) (Reply, error) {
+	lines := strings.Split(strings.TrimRight(reply, " \t\r\n"), "\n")
+	last := len(lines) - 1
+	m := closeFence.FindStringSubmatch(strings.TrimRight(lines[last], "\r"))
+	if last < 1 || m == nil {
+		return Reply{}, errors.New("the reply does not end with a fenced JSON status block (```json ... ```): the block must be the last thing in the reply")
+	}
+	fence := m[1]
+	open := -1
+	for i := last - 1; i >= 0; i-- {
+		om := openFence.FindStringSubmatch(strings.TrimRight(lines[i], "\r"))
+		if len(om) > 1 && om[1] != "" && om[1][0] == fence[0] && len(om[1]) <= len(fence) {
+			open = i
+			break
+		}
+	}
+	if open < 0 {
+		return Reply{}, errors.New("the reply's last line closes a fence that nothing opens")
+	}
+	body := strings.Join(lines[open+1:last], "\n")
+	var head struct {
+		Status *string `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(body), &head); err != nil {
+		return Reply{}, fmt.Errorf("the status block is not a JSON object: %v", err)
+	}
+	if head.Status == nil || *head.Status == "" {
+		return Reply{}, errors.New(`the status block has no "status" field`)
+	}
+	return Reply{
+		Text: strings.TrimSpace(strings.Join(lines[:open], "\n")),
+		Name: *head.Status,
+		Raw:  json.RawMessage(body),
+	}, nil
+}
+
+// Decode reads the status block into v.
+func (r Reply) Decode(v any) error {
+	if err := json.Unmarshal(r.Raw, v); err != nil {
+		return fmt.Errorf("the %s status does not have the required shape: %v", r.Name, err)
+	}
+	return nil
+}
+
+// Question is one question for a person. Each gives the options, the lead's
+// recommendation, and whether a wrong guess would be cheap or expensive to
+// undo.
+type Question struct {
+	Question       string   `json:"question"`
+	Options        []string `json:"options,omitempty"`
+	Recommendation string   `json:"recommendation"`
+	Cost           string   `json:"cost"`
+	Why            string   `json:"why,omitempty"`
+}
+
+// Question costs.
+const (
+	Cheap     = "cheap"
+	Expensive = "expensive"
+)
+
+// Decision is a choice the lead made, or the outcome of a person's answer.
+type Decision struct {
+	Decision string `json:"decision"`
+	Why      string `json:"why,omitempty"`
+}
+
+// QuestionsStatus asks a person: the lead waits for the answers.
+type QuestionsStatus struct {
+	Status    string     `json:"status"`
+	Questions []Question `json:"questions"`
+}
+
+// ReadyStatus ends Clarify: the reply's text is the plan.
+type ReadyStatus struct {
+	Status    string     `json:"status"`
+	Decisions []Decision `json:"decisions,omitempty"`
+}
+
+// Requirement maps one requirement of the issue to the commits that meet it
+// and the test that shows it, or to the reason it has no test.
+type Requirement struct {
+	Requirement string   `json:"requirement"`
+	Commits     []string `json:"commits"`
+	Test        string   `json:"test,omitempty"`
+	NoTest      string   `json:"no_test,omitempty"`
+}
+
+// DoneStatus ends Implement.
+type DoneStatus struct {
+	Status       string        `json:"status"`
+	Title        string        `json:"title"`
+	Summary      string        `json:"summary"`
+	Requirements []Requirement `json:"requirements"`
+	Decisions    []Decision    `json:"decisions,omitempty"`
+}
+
+// Fix maps one failing check or finding to the commit that fixes it, or to
+// the reason for rejecting it.
+type Fix struct {
+	Item     string `json:"item"`
+	Commit   string `json:"commit,omitempty"`
+	Rejected string `json:"rejected,omitempty"`
+	Note     string `json:"note,omitempty"`
+}
+
+// FixedStatus ends a fix.
+type FixedStatus struct {
+	Status    string     `json:"status"`
+	Fixes     []Fix      `json:"fixes"`
+	Decisions []Decision `json:"decisions,omitempty"`
+}
+
+// Verification is something the sidekick checked, and how.
+type Verification struct {
+	What string `json:"what"`
+	How  string `json:"how"`
+}
+
+// ReportStatus ends a sidekick turn: done, blocked or failed. The reply's text
+// is the report.
+type ReportStatus struct {
+	Status   string         `json:"status"`
+	Commits  []string       `json:"commits,omitempty"`
+	Verified []Verification `json:"verified,omitempty"`
+	Question string         `json:"question,omitempty"`
+	Reason   string         `json:"reason,omitempty"`
+}
+
+// Commits checks a commit a status names: it returns the full SHA when the
+// commit is on the run's branch, past its base.
+type Commits func(ref string) (sha string, ok bool)
+
+// CheckQuestions validates a questions status.
+func CheckQuestions(r Reply) (QuestionsStatus, []string) {
+	var s QuestionsStatus
+	if err := r.Decode(&s); err != nil {
+		return s, []string{err.Error()}
+	}
+	var p []string
+	if len(s.Questions) == 0 {
+		p = append(p, "questions: the list is empty")
+	}
+	for i, q := range s.Questions {
+		n := i + 1
+		if strings.TrimSpace(q.Question) == "" {
+			p = append(p, fmt.Sprintf("questions[%d]: no question", n))
+		}
+		if strings.TrimSpace(q.Recommendation) == "" {
+			p = append(p, fmt.Sprintf("questions[%d]: no recommendation", n))
+		}
+		if q.Cost != Cheap && q.Cost != Expensive {
+			p = append(p, fmt.Sprintf(`questions[%d]: cost must be "cheap" or "expensive": what a wrong guess would cost to undo`, n))
+		}
+	}
+	return s, p
+}
+
+// CheckReady validates a ready status: its text is the plan.
+func CheckReady(r Reply) (ReadyStatus, []string) {
+	var s ReadyStatus
+	if err := r.Decode(&s); err != nil {
+		return s, []string{err.Error()}
+	}
+	var p []string
+	if r.Text == "" {
+		p = append(p, "ready: the plan goes in the reply's text, before the status block, and it is empty")
+	}
+	return s, append(p, checkDecisions(s.Decisions)...)
+}
+
+// CheckDelegate validates a delegate status: its text is the brief.
+func CheckDelegate(r Reply, sidekickBound bool) []string {
+	if !sidekickBound {
+		return []string{"delegate: this run has no sidekick; do the work yourself"}
+	}
+	if r.Text == "" {
+		return []string{"delegate: the brief goes in the reply's text, before the status block, and it is empty"}
+	}
+	return nil
+}
+
+// CheckDone validates a done status. Every commit it names must be on the
+// branch, and every requirement must name a test or give a reason. kingpin
+// cannot check that the map covers the issue: the reviewer does that.
+func CheckDone(r Reply, commits Commits) (DoneStatus, []string) {
+	var s DoneStatus
+	if err := r.Decode(&s); err != nil {
+		return s, []string{err.Error()}
+	}
+	var p []string
+	if strings.TrimSpace(s.Title) == "" {
+		p = append(p, "done: no PR title")
+	}
+	if strings.TrimSpace(s.Summary) == "" {
+		p = append(p, "done: no summary")
+	}
+	if len(s.Requirements) == 0 {
+		p = append(p, "done: no requirements: map each requirement in the issue to its commits and test")
+	}
+	for i, req := range s.Requirements {
+		n := i + 1
+		if strings.TrimSpace(req.Requirement) == "" {
+			p = append(p, fmt.Sprintf("requirements[%d]: no requirement", n))
+		}
+		if strings.TrimSpace(req.Test) == "" && strings.TrimSpace(req.NoTest) == "" {
+			p = append(p, fmt.Sprintf("requirements[%d]: name the test that shows it, or give the reason it has none in no_test", n))
+		}
+		for j, c := range req.Commits {
+			full, ok := commits(c)
+			if !ok {
+				p = append(p, fmt.Sprintf("requirements[%d]: commit %q is not on this branch", n, c))
+				continue
+			}
+			req.Commits[j] = full
+		}
+	}
+	return s, append(p, checkDecisions(s.Decisions)...)
+}
+
+// CheckFixed validates a fixed status: every item kingpin asked about has an
+// entry, and every entry has a commit on the branch or a reason for rejecting
+// it.
+func CheckFixed(r Reply, items []string, commits Commits) (FixedStatus, []string) {
+	var s FixedStatus
+	if err := r.Decode(&s); err != nil {
+		return s, []string{err.Error()}
+	}
+	var p []string
+	seen := map[string]bool{}
+	for i := range s.Fixes {
+		f := &s.Fixes[i]
+		seen[f.Item] = true
+		switch {
+		case f.Commit == "" && strings.TrimSpace(f.Rejected) == "":
+			p = append(p, fmt.Sprintf("fixes: %q has neither a commit nor a reason for rejecting it", f.Item))
+		case f.Commit != "":
+			full, ok := commits(f.Commit)
+			if !ok {
+				p = append(p, fmt.Sprintf("fixes: %q names commit %q, which is not on this branch", f.Item, f.Commit))
+			} else {
+				f.Commit = full
+			}
+		}
+	}
+	for _, it := range items {
+		if !seen[it] {
+			p = append(p, fmt.Sprintf("fixes: no entry for %q", it))
+		}
+	}
+	return s, append(p, checkDecisions(s.Decisions)...)
+}
+
+// CheckReport validates a sidekick's status.
+func CheckReport(r Reply) (ReportStatus, []string) {
+	var s ReportStatus
+	if err := r.Decode(&s); err != nil {
+		return s, []string{err.Error()}
+	}
+	var p []string
+	if s.Status == Blocked && strings.TrimSpace(s.Question) == "" {
+		p = append(p, "blocked: no question")
+	}
+	if r.Text == "" {
+		p = append(p, s.Status+": the report goes in the reply's text, before the status block, and it is empty")
+	}
+	return s, p
+}
+
+func checkDecisions(ds []Decision) []string {
+	var p []string
+	for i, d := range ds {
+		if strings.TrimSpace(d.Decision) == "" {
+			p = append(p, fmt.Sprintf("decisions[%d]: empty", i+1))
+		}
+	}
+	return p
+}
