@@ -68,10 +68,11 @@ func help() string {
 // on the last line. When stdin and stdout are not both terminals, it prints
 // plain lines and reads plain lines from stdin until they end.
 type Console struct {
-	dir  *run.Dir
-	exit func()
-	wake chan struct{}
-	out  io.Writer // plain mode's output
+	dir   *run.Dir
+	exit  func()
+	wake  chan struct{}
+	out   io.Writer // plain mode's output
+	color bool      // the lines carry ANSI styles
 
 	raw    bool
 	tty    *os.File
@@ -95,9 +96,10 @@ type Console struct {
 }
 
 // New opens the console for a run. exit is called to leave: a second Ctrl-C,
-// or /exit.
-func New(dir *run.Dir, exit func()) *Console {
-	c := &Console{dir: dir, exit: exit, wake: make(chan struct{}, 1), out: os.Stdout}
+// or /exit. color styles the lines; the caller decides it from standard
+// output and the environment, as for kingpin watch.
+func New(dir *run.Dir, exit func(), color bool) *Console {
+	c := &Console{dir: dir, exit: exit, wake: make(chan struct{}, 1), out: os.Stdout, color: color}
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return c
 	}
@@ -225,7 +227,7 @@ func (c *Console) Sink(e harness.Event) {
 	}
 	c.setPrompt()
 	c.mu.Unlock()
-	if line := Render(e, c.width()); line != "" {
+	if line := Render(e, c.width(), c.color); line != "" {
 		c.println(line)
 	}
 	for _, n := range notes {

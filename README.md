@@ -148,6 +148,10 @@ after that, Enter continues it and a typed line continues it with your message.
 `/takeover` opens the lead's session in its own harness until you leave it, and
 `/cancel` ends the run.
 
+On a terminal, the console and `kingpin watch` color each role, each kind of
+event, and the words that mark the run's progress, such as a step, a turn and a
+verdict. Set `NO_COLOR=1` to turn the colors off.
+
 From another terminal:
 
 ```sh

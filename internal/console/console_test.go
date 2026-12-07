@@ -285,21 +285,21 @@ func TestSlashCommands(t *testing.T) {
 
 func TestRender(t *testing.T) {
 	e := harness.Event{Time: time.Date(2026, 12, 4, 10, 11, 12, 0, time.Local), Role: "lead", Kind: harness.KindText, Text: strings.Repeat("word ", 200)}
-	plain := Render(e, 0)
+	plain := Render(e, 0, false)
 	if !strings.HasPrefix(plain, "10:11:12 lead     says    word word") || strings.Contains(plain, "\n") {
 		t.Errorf("%q", plain)
 	}
 	if n := len([]rune(plain)) - len([]rune("10:11:12 lead     says    ")); n != maxText {
 		t.Errorf("plain text is %d runes, want %d", n, maxText)
 	}
-	if got := Render(e, 60); len([]rune(got)) != 60 || !strings.HasSuffix(got, "…") {
+	if got := Render(e, 60, false); len([]rune(got)) != 60 || !strings.HasSuffix(got, "…") {
 		t.Errorf("width 60: %q (%d runes)", got, len([]rune(got)))
 	}
-	q := Render(harness.Event{Kind: flow.KindQuestions, Role: "lead", Text: "1. Which?\n   Options: a | b"}, 60)
+	q := Render(harness.Event{Kind: flow.KindQuestions, Role: "lead", Text: "1. Which?\n   Options: a | b"}, 60, false)
 	if !strings.Contains(q, "\n    1. Which?\n       Options: a | b") {
 		t.Errorf("questions are not printed whole:\n%s", q)
 	}
-	u := Render(harness.Event{Kind: flow.KindTurnEnd, Role: "lead", Turn: 3, Text: "finished", Usage: &harness.Usage{InputTokens: 1500, CacheReadTokens: 1_000_000, OutputTokens: 20, CostUSD: 0.5}}, 0)
+	u := Render(harness.Event{Kind: flow.KindTurnEnd, Role: "lead", Turn: 3, Text: "finished", Usage: &harness.Usage{InputTokens: 1500, CacheReadTokens: 1_000_000, OutputTokens: 20, CostUSD: 0.5}}, 0, false)
 	if !strings.HasSuffix(u, "turn 3 finished · 1.0M in, 20 out, $0.50") {
 		t.Errorf("%q", u)
 	}

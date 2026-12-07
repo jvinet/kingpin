@@ -14,8 +14,9 @@ import (
 // Render formats an event as one line, tagged with its role; width bounds
 // the line (0: at most maxText runes of its text). A question set is the one
 // event that takes several lines. An event with nothing to show renders as
-// "", and is not printed.
-func Render(e harness.Event, width int) string {
+// "", and is not printed. With color, the line carries ANSI styles (see
+// color.go); they change no character of it, so it is as wide either way.
+func Render(e harness.Event, width int, color bool) string {
 	if e.Kind == harness.KindDone && strings.TrimSpace(e.Text) == "" {
 		return "" // the turn's end says it
 	}
@@ -23,7 +24,16 @@ func Render(e harness.Event, width int) string {
 	if who == "" {
 		who = "kingpin"
 	}
-	head := fmt.Sprintf("%s %-8s %-7s ", e.Time.Local().Format("15:04:05"), who, tag(e))
+	clock, label := e.Time.Local().Format("15:04:05"), tag(e)
+	head := fmt.Sprintf("%s %-8s %-7s ", clock, who, label)
+	room := maxText
+	if width > 0 {
+		room = max(width-len([]rune(head)), 20)
+	}
+	if color {
+		head = paint(clock, styleDim) + " " + pad(paint(who, roleStyle[who]), who, 8) + " " +
+			pad(paint(label, kindStyle[e.Kind]), label, 7) + " "
+	}
 	text := e.Text
 	switch e.Kind {
 	case flow.KindQuestions:
@@ -47,12 +57,11 @@ func Render(e harness.Event, width int) string {
 		text = fmt.Sprintf("a person's message (%s): %s", e.Tool, text)
 	}
 	text = oneLine(text)
-	room := maxText
-	if width > 0 {
-		room = max(width-len([]rune(head)), 20)
-	}
 	if r := []rune(text); len(r) > room {
 		text = string(r[:room-1]) + "…"
+	}
+	if color {
+		text = paintSpans(text, marks(e, text))
 	}
 	return head + text
 }

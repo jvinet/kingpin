@@ -43,7 +43,7 @@ var commands = map[string]func(context.Context, []string) int{
 // Main runs a kingpin command and returns its exit status.
 func Main(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprint(os.Stderr, renderTop(boldHeadings(isTerminal(os.Stderr), os.Getenv)))
+		fmt.Fprint(os.Stderr, renderTop(styled(isTerminal(os.Stderr), os.Getenv)))
 		return exitUsage
 	}
 	cmd, rest := args[0], args[1:]

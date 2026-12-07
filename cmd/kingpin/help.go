@@ -240,12 +240,13 @@ func usageError(cmd, format string, a ...any) int {
 
 // printHelp prints a help page to standard output.
 func printHelp(render func(bold bool) string) {
-	fmt.Fprint(os.Stdout, render(boldHeadings(isTerminal(os.Stdout), os.Getenv)))
+	fmt.Fprint(os.Stdout, render(styled(isTerminal(os.Stdout), os.Getenv)))
 }
 
-// boldHeadings reports whether a help page gets bold headings: on a
-// terminal, unless $NO_COLOR is set or $TERM is dumb.
-func boldHeadings(tty bool, getenv func(string) string) bool {
+// styled reports whether output carries ANSI styles: the help's bold
+// headings, and the colors of the console and of kingpin watch. Only on a
+// terminal, and not when $NO_COLOR is set or $TERM is dumb.
+func styled(tty bool, getenv func(string) string) bool {
 	return tty && getenv("NO_COLOR") == "" && getenv("TERM") != "dumb"
 }
 

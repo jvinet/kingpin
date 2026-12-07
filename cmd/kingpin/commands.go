@@ -133,7 +133,7 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State) {
 		row("turn", "%d, the %s's: %s", t.N, t.Role, t.Purpose)
 	}
 	if e, ok := lastEvent(dir); ok {
-		row("last", "%s (%s)", console.Render(e, 0), console.Since(e.Time))
+		row("last", "%s (%s)", console.Render(e, 0, false), console.Since(e.Time))
 	}
 	if st.Waiting != nil {
 		row("waiting", "on question set %d: kingpin answer --run %s, or at the console", st.Waiting.N, st.ID)
@@ -227,12 +227,14 @@ func cmdWatch(ctx context.Context, args []string) int {
 			width = w
 		}
 	}
-	return follow(ctx, dir, os.Stdout, *role, width, !*noFollow, 250*time.Millisecond)
+	color := styled(isTerminal(os.Stdout), os.Getenv)
+	return follow(ctx, dir, os.Stdout, *role, width, color, !*noFollow, 250*time.Millisecond)
 }
 
-// follow prints the run's events, from the start, one line each; following,
-// it waits for more until the run ends or ctx is done.
-func follow(ctx context.Context, dir *run.Dir, w io.Writer, role string, width int, following bool, poll time.Duration) int {
+// follow prints the run's events, from the start, one line each, styled
+// with color; following, it waits for more until the run ends or ctx is
+// done.
+func follow(ctx context.Context, dir *run.Dir, w io.Writer, role string, width int, color, following bool, poll time.Duration) int {
 	var off int64
 	var partial []byte
 	for {
@@ -253,7 +255,7 @@ func follow(ctx context.Context, dir *run.Dir, w io.Writer, role string, width i
 					if role != "" && e.Role != role {
 						continue
 					}
-					if line := console.Render(e, width); line != "" {
+					if line := console.Render(e, width, color); line != "" {
 						fmt.Fprintln(w, line)
 					}
 				}

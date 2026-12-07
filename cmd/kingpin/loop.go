@@ -288,7 +288,7 @@ func drive(dir *run.Dir, lock *run.Lock, gh flow.GitHub) int {
 	defer lock.Release()
 	loopCtx, stopLoop := context.WithCancel(context.Background())
 	defer stopLoop()
-	c := console.New(dir, stopLoop)
+	c := console.New(dir, stopLoop, styled(isTerminal(os.Stdout), os.Getenv))
 	defer c.Close()
 
 	deps := flow.Defaults(gh)

@@ -222,7 +222,7 @@ func TestTableAlignsWrappedLines(t *testing.T) {
 	}
 }
 
-func TestBoldHeadings(t *testing.T) {
+func TestStyled(t *testing.T) {
 	env := func(kv ...string) func(string) string {
 		return func(k string) string {
 			for i := 0; i+1 < len(kv); i += 2 {
@@ -243,7 +243,7 @@ func TestBoldHeadings(t *testing.T) {
 		{true, env("TERM", "xterm-256color", "NO_COLOR", "1"), false},
 		{true, env("TERM", "dumb"), false},
 	} {
-		if got := boldHeadings(c.tty, c.env); got != c.want {
+		if got := styled(c.tty, c.env); got != c.want {
 			t.Errorf("tty %v: got %v", c.tty, got)
 		}
 	}

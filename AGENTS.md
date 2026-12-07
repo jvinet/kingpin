@@ -56,7 +56,7 @@ A run's files live under `$XDG_STATE_HOME/kingpin/runs/` (`$KINGPIN_STATE_DIR` o
 - `internal/status/` — reads and validates the fenced JSON status that ends every reply.
 - `internal/review/` — the review contract, ported from ship_issue.py: the reviewer's prompt, the coverage check, findings, the verdict and the review comment.
 - `internal/profile/` — the config: profiles, role bindings, limits and prompt sets. The built-in prompt sets are under `prompts/` (`default`, `strong-lead`, `weak-lead`), embedded in the binary.
-- `internal/console/` — the foreground console of `ship`, `review` and `resume`, and the one-line event renderer that `watch` uses too.
+- `internal/console/` — the foreground console of `ship`, `review` and `resume`, and the one-line event renderer that `watch` uses too (`render.go`, with its colors in `color.go`).
 - `internal/git/` — the git operations kingpin does itself: the worktree and branch, every push, and checks on what agents committed.
 - `internal/github/` — GitHub through the `gh` CLI: the issue, the PR, its changed files, comments and checks.
 - `docs/design/architecture.md` — the design.
@@ -108,6 +108,8 @@ Three facts about the terminal. Each one was measured, and each one broke the co
 
 The console opens `/dev/tty` itself, in raw mode. When stdin and stdout are not both terminals, it falls back to plain line input.
 
+The console and `kingpin watch` color their lines on a terminal. Each role has a color, each kind of event a style, and the words kingpin writes in a line have styles of their own: a step, a turn and how it ended, a round or a brief, the tool, a verdict and the checks' counts. A worker's own words are never marked. The styles are tables at the top of `internal/console/color.go`, in the terminal's 16 colors. `styled` in `cmd/kingpin` decides whether a line is colored, by the rule that makes the help's headings bold, and `Render` takes the decision as its `color` argument. A style changes no character of a line, so its width and truncation are the same either way, and `kingpin status`, a pipe and the tests get the plain lines.
+
 ## Help pages
 
 `kingpin help` lists the commands, and `kingpin help <command>` (the same as `kingpin <command> --help`) prints a command's page. The pages are rendered in `cmd/kingpin/help.go`, but a flag's description is the usage string it is defined with, in its command's flag set, so the page cannot drift from the flag:
@@ -116,7 +118,7 @@ The console opens `/dev/tty` itself, in raw mode. When stdin and stdout are not 
 - Write a description as a short phrase that starts with a capital letter. Give the default in it when the default comes from the config ("Stop after n reviews (default 3)"); a flag's own non-zero default is added for you.
 - Pages wrap at 80 columns (`helpWidth`), and the tests fail on a wider line. Shorten a description rather than letting it wrap to a line or two of its own.
 - Help goes to standard output with exit 0. A usage error is two lines on standard error, the error and a pointer to `kingpin help <command>`, with exit 2 (`usageError`).
-- Headings are bold only on a terminal, and not when `$NO_COLOR` is set or `$TERM` is `dumb`.
+- Headings are bold only on a terminal, and not when `$NO_COLOR` is set or `$TERM` is `dumb` (`styled`, which decides the console's colors too).
 - The console's keys and slash commands are `console.Inputs`, which both the console's `/help` and the pages of `ship`, `review` and `resume` print.
 
 ## Code Conventions

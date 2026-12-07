@@ -608,8 +608,11 @@ Watching:
 - `kingpin watch` follows `events.jsonl` and prints one line per event, tagged
   with its role: assistant text, tool calls, turn starts and ends, round verdicts,
   usage, and every steering message. Every adapter emits the same event kinds, so
-  one renderer serves every harness. It prints plain lines; it is not a
-  full-screen interface. `--role` limits it to one role's events.
+  one renderer serves every harness. It prints lines; it is not a
+  full-screen interface. On a terminal it colors each role, each kind of event,
+  and the words kingpin writes that mark the run's progress (a step, a turn and
+  how it ended, a round, a verdict, the checks' counts), but not when `$NO_COLOR`
+  is set or `$TERM` is `dumb`. `--role` limits it to one role's events.
 - `kingpin status` prints a snapshot of each run: the role bindings, the step and
   round, the last event, whether a loop is running, and for a stopped run the
   reason.
