@@ -131,6 +131,25 @@ type Loop struct {
 
 	mu sync.Mutex // guards st and the files the loop writes; callbacks run on other goroutines
 	st *run.State
+
+	// where is where the loop is, for the events it logs, which come from
+	// the loop and from each turn's stream.
+	whereMu sync.Mutex
+	where   place
+}
+
+// place is where an event happens: the step the loop last entered, the round
+// that step began in, and the brief the sidekick works on.
+type place struct {
+	step  string
+	round int
+	task  int
+}
+
+func (l *Loop) moveTo(f func(*place)) {
+	l.whereMu.Lock()
+	defer l.whereMu.Unlock()
+	f(&l.where)
 }
 
 // New prepares a loop for the run in dir. The caller holds the run's lock.
@@ -211,6 +230,12 @@ func (l *Loop) Run(ctx context.Context) error {
 	// A resume grants the lead one more turn to commit what it left
 	// uncommitted.
 	l.st.CleanAsked = false
+	l.moveTo(func(p *place) {
+		*p = place{step: l.st.Step, round: l.st.Round}
+		if l.st.Task != nil {
+			p.task = l.st.Task.N
+		}
+	})
 	l.event(harness.Event{Kind: KindLoop, Text: fmt.Sprintf("loop started (pid %d) at step %s, round %d", os.Getpid(), l.st.Step, l.st.Round)})
 	if l.st.Waiting != nil {
 		// Shown again, so the console and watch of this loop show what the run
@@ -352,6 +377,9 @@ func (l *Loop) event(e harness.Event) {
 		e.Time = time.Now()
 	}
 	e.Run = l.Dir.ID
+	l.whereMu.Lock()
+	e.Step, e.Round, e.Task = l.where.step, l.where.round, l.where.task
+	l.whereMu.Unlock()
 	_ = l.Dir.Event(e)
 	l.deps.Sink(e)
 }
@@ -364,7 +392,10 @@ func (l *Loop) warn(format string, a ...any) {
 	l.event(harness.Event{Kind: KindWarning, Text: fmt.Sprintf(format, a...)})
 }
 
+// enter logs that the loop enters a step. The events that follow, up to the
+// next step, are the step's, in the round it began in.
 func (l *Loop) enter(step string) {
+	l.moveTo(func(p *place) { p.step, p.round = step, l.st.Round })
 	l.event(harness.Event{Kind: KindStep, Text: step})
 }
 

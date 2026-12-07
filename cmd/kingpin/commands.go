@@ -437,10 +437,18 @@ func cmdCancel(ctx context.Context, args []string) int {
 	if err := dir.Save(st); err != nil {
 		return errf("cancel", "%v", err)
 	}
-	_ = dir.Event(harness.Event{Kind: flow.KindEnded, Text: reason})
+	// Filed where the run stands, as a loop files its own events.
+	place := func(e harness.Event) harness.Event {
+		e.Step, e.Round = st.Step, st.Round
+		if st.Task != nil {
+			e.Task = st.Task.N
+		}
+		return e
+	}
+	_ = dir.Event(place(harness.Event{Kind: flow.KindEnded, Text: reason}))
 	d := flow.Defaults(nil)
 	why := flow.RemoveWorktreeIfDone(ctx, st, d.Git, d.RemoveWorktree)
-	_ = dir.Event(harness.Event{Kind: flow.KindInfo, Text: why})
+	_ = dir.Event(place(harness.Event{Kind: flow.KindInfo, Text: why}))
 	fmt.Printf("Run %s ended: %s.\n%s\n", st.ID, reason, why)
 	return 0
 }

@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/pinpredict/kingpin/internal/harness"
 	"github.com/pinpredict/kingpin/internal/profile"
 	"github.com/pinpredict/kingpin/internal/review"
 	"github.com/pinpredict/kingpin/internal/run"
@@ -65,6 +67,128 @@ func TestShipToReady(t *testing.T) {
 		lead := w.prompts["lead"]
 		if !strings.Contains(lead[0], "## What kingpin does, and you do not") || strings.Contains(lead[1], "## What kingpin does") {
 			t.Error("the fixed part is not on the lead's first turn only")
+		}
+	})
+}
+
+func placeOf(e harness.Event) place { return place{e.Step, e.Round, e.Task} }
+
+// Every event is filed where it happened, in events.jsonl as in the sink: the
+// pull request under the publish step that opened it, a fix's push and
+// comment under the round they fix, and the sidekick's turn under its brief.
+func TestEventsAreFiledWhereTheyHappen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.delegate = true
+		d := w.newRun(withSidekick)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || st.Round != 2 || st.Tasks != 1 {
+			t.Fatalf("%s %q round %d tasks %d", st.Status, st.Reason, st.Round, st.Tasks)
+		}
+		onDisk, err := d.Events()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, src := range []struct {
+			name string
+			evs  []harness.Event
+		}{{"events.jsonl", onDisk}, {"the sink", w.events}} {
+			var steps, pushes, comments []place
+			sidekick := 0
+			for _, e := range src.evs {
+				at := placeOf(e)
+				switch {
+				case e.Kind == KindStep:
+					steps = append(steps, at)
+				case e.Kind == KindPush:
+					pushes = append(pushes, at)
+				case e.Kind == KindComment:
+					comments = append(comments, at)
+				case e.Kind == KindPR && at != (place{StepPublish, 0, 0}):
+					t.Errorf("%s: the pull request is filed at %+v", src.name, at)
+				case e.Kind == KindVerdict && (at.step != StepReview || !strings.HasPrefix(e.Text, fmt.Sprintf("round %d:", at.round))):
+					t.Errorf("%s: the verdict %q is filed at %+v", src.name, e.Text, at)
+				case e.Kind == KindInfo && strings.HasPrefix(e.Text, "brief 1 ") && at.task != 1:
+					t.Errorf("%s: %q is filed at %+v", src.name, e.Text, at)
+				case e.Role == profile.Sidekick:
+					sidekick++
+					if at != (place{StepImplement, 0, 1}) {
+						t.Errorf("%s: the sidekick's %s event is filed at %+v", src.name, e.Kind, at)
+					}
+				case e.Role == profile.Lead && at.task != 0:
+					t.Errorf("%s: the lead's turn %d %s event is filed under brief %d", src.name, e.Turn, e.Kind, at.task)
+				}
+			}
+			if sidekick == 0 {
+				t.Errorf("%s: no sidekick event", src.name)
+			}
+			want := []place{{StepSetup, 0, 0}, {StepClarify, 0, 0}, {StepImplement, 0, 0}, {StepPublish, 0, 0},
+				{StepChecks, 1, 0}, {StepReview, 1, 0}, {StepFix, 1, 0}, {StepChecks, 2, 0}, {StepReview, 2, 0}}
+			if !slices.Equal(steps, want) {
+				t.Errorf("%s: steps filed at %+v, want %+v", src.name, steps, want)
+			}
+			if want := []place{{StepPublish, 0, 0}, {StepFix, 1, 0}}; !slices.Equal(pushes, want) {
+				t.Errorf("%s: pushes filed at %+v, want %+v", src.name, pushes, want)
+			}
+			if want := []place{{StepReview, 1, 0}, {StepFix, 1, 0}, {StepReview, 2, 0}}; !slices.Equal(comments, want) {
+				t.Errorf("%s: comments filed at %+v, want %+v", src.name, comments, want)
+			}
+		}
+	})
+}
+
+// A loop resumed during the sidekick's turn says where the run stands, and
+// files the turn under its brief as the first loop did.
+func TestResumedLoopFilesEventsWhereTheRunStands(t *testing.T) {
+	setup := func(w *world) *run.Dir {
+		w.gh.checksFor = passing
+		w.agent.delegate = true
+		return w.newRun(withSidekick)
+	}
+	at := 0
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		mustLoop(t, w, setup(w))
+		// The third turn is the sidekick's: clarify, the delegation, the brief.
+		n := 0
+		for i, p := range w.points {
+			if p == "turn:before" {
+				if n++; n == 3 {
+					at = i + 1
+					break
+				}
+			}
+		}
+	})
+	if at == 0 {
+		t.Fatal("the baseline has no third turn")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d := setup(w)
+		w.crashAt = at
+		if crashed, err := w.loop(t.Context(), d); crashed != "turn:before" {
+			t.Fatalf("crashed at %q, err %v", crashed, err)
+		}
+		w.crashAt = 0
+		first := len(w.events)
+		mustLoop(t, w, d)
+		resumed := w.events[first:]
+		if e := resumed[0]; e.Kind != KindLoop || placeOf(e) != (place{StepImplement, 0, 1}) {
+			t.Errorf("the resumed loop starts with %s %q at %+v", e.Kind, e.Text, placeOf(e))
+		}
+		sidekick := 0
+		for _, e := range resumed {
+			if e.Role == profile.Sidekick {
+				sidekick++
+				if placeOf(e) != (place{StepImplement, 0, 1}) {
+					t.Errorf("the sidekick's %s event is filed at %+v", e.Kind, placeOf(e))
+				}
+			}
+		}
+		if sidekick == 0 {
+			t.Error("the resumed loop ran no sidekick turn")
 		}
 	})
 }

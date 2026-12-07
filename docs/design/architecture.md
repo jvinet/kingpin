@@ -346,19 +346,31 @@ type Result struct {
 	Usage Usage
 }
 
-// Event is one line of a harness's JSON stream, normalized. Every adapter emits the
-// same kinds, so the event log, `kingpin status` and cost accounting do not depend on
-// the harness.
+// Event is one line of a harness's JSON stream, normalized, or one decision kingpin
+// makes. Every adapter emits the same kinds, so the event log, `kingpin status` and
+// cost accounting do not depend on the harness.
 type Event struct {
 	Time  time.Time
 	Run   string
 	Role  string // lead | sidekick | reviewer
+	Turn  int
+	Step  string // the step the loop last entered
+	Round int    // the round that step began in
+	Task  int    // the brief the sidekick works on, from the delegation to its report
 	Kind  string // text | tool_call | tool_result | usage | error | done
 	Text  string
 	Tool  string
 	Usage *Usage
 }
 ```
+
+The loop fills in Run, Role, Turn, Step, Round and Task; an adapter leaves them
+empty. Step and Round say where in the run an event happened, as the loop moved
+through it, not as `run.json` says now: the loop records its next step before it
+logs what ends the current one, so the pull request is filed under the publish step
+that opened it, and a fix's push and comment under the round they fix, though the
+round has moved on by the time they are logged. A run recorded before these fields
+existed has none of them.
 
 ### The run directory
 

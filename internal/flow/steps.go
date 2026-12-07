@@ -241,6 +241,7 @@ func (l *Loop) delegate(ctx context.Context, r status.Reply) error {
 	if err := l.save(); err != nil {
 		return err
 	}
+	l.moveTo(func(p *place) { p.task = l.st.Tasks })
 	l.info("brief %d goes to the sidekick", l.st.Tasks)
 	return nil
 }
@@ -278,6 +279,7 @@ func (l *Loop) runTask(ctx context.Context, s leadStep) error {
 	}
 	l.st.LeadInput = reportPrompt(t, r, rs, commits, porcelain, l.allowed(s.terminal))
 	l.st.Task, l.st.Turn = nil, nil
+	l.moveTo(func(p *place) { p.task = 0 })
 	return l.save()
 }
 

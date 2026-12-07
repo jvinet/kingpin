@@ -67,17 +67,24 @@ func (u *Usage) Add(o Usage) {
 
 // Event is one line of a harness's JSON stream, normalized, or one decision
 // kingpin makes. Every adapter emits the same kinds, so the event log,
-// `kingpin status` and cost accounting do not depend on the harness. Run, Role
-// and Turn are filled in by the loop.
+// `kingpin status` and cost accounting do not depend on the harness. Run, Role,
+// Turn, Step, Round and Task are filled in by the loop.
 type Event struct {
-	Time  time.Time `json:"time"`
-	Run   string    `json:"run,omitempty"`
-	Role  string    `json:"role,omitempty"`
-	Turn  int       `json:"turn,omitempty"`
-	Kind  string    `json:"kind"`
-	Text  string    `json:"text,omitempty"`
-	Tool  string    `json:"tool,omitempty"`
-	Usage *Usage    `json:"usage,omitempty"`
+	Time time.Time `json:"time"`
+	Run  string    `json:"run,omitempty"`
+	Role string    `json:"role,omitempty"`
+	Turn int       `json:"turn,omitempty"`
+	// Step is the step the loop last entered, and Round the round that step
+	// began in: a fix's push stays in the round it fixes, and the pull
+	// request in the publish step that opened it. Task is the brief the
+	// sidekick works on, from the delegation to its report.
+	Step  string `json:"step,omitempty"`
+	Round int    `json:"round,omitempty"`
+	Task  int    `json:"task,omitempty"`
+	Kind  string `json:"kind"`
+	Text  string `json:"text,omitempty"`
+	Tool  string `json:"tool,omitempty"`
+	Usage *Usage `json:"usage,omitempty"`
 }
 
 // EventSink receives events as they happen. It is called from the goroutine

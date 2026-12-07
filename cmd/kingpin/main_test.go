@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pinpredict/kingpin/internal/flow"
 	"github.com/pinpredict/kingpin/internal/review"
 	"github.com/pinpredict/kingpin/internal/run"
 	"github.com/pinpredict/kingpin/internal/status"
@@ -304,7 +305,7 @@ func TestSteerAndCancelWithNoLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 	wt := t.TempDir()
-	if err := dir.Save(&run.State{ID: "r-2", Status: run.Stopped, Worktree: filepath.Join(wt, "gone")}); err != nil {
+	if err := dir.Save(&run.State{ID: "r-2", Status: run.Stopped, Worktree: filepath.Join(wt, "gone"), Step: flow.StepChecks, Round: 2}); err != nil {
 		t.Fatal(err)
 	}
 	if code, out := kingpin(t, "steer", "--run", "r-2", "--to", "reviewer", "hi"); code != 1 || !strings.Contains(out, "reviewer takes no messages") {
@@ -326,6 +327,16 @@ func TestSteerAndCancelWithNoLoop(t *testing.T) {
 	}
 	if st, _ := dir.Load(); st.Status != run.Ended || st.Ready {
 		t.Errorf("status %s ready %v", st.Status, st.Ready)
+	}
+	// Filed where the run stood, as a loop files its own events.
+	evs, _ := dir.Events()
+	if len(evs) != 2 {
+		t.Fatalf("events %+v", evs)
+	}
+	for _, e := range evs {
+		if e.Step != flow.StepChecks || e.Round != 2 {
+			t.Errorf("the %s event is filed at step %q, round %d", e.Kind, e.Step, e.Round)
+		}
 	}
 	if code, out := kingpin(t, "resume", "--run", "r-2"); code != 1 || !strings.Contains(out, "has ended") {
 		t.Errorf("resume an ended run: exit %d: %s", code, out)
