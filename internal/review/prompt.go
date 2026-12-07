@@ -1,0 +1,247 @@
+package review
+
+import (
+	"fmt"
+	"strings"
+)
+
+// SeverityRules ranks a finding by its consequence, never its category.
+const SeverityRules = `Severity follows the consequence, never the category:
+- high: wrong behavior on a realistic path, data loss or corruption, a security
+  hole, a broken build or a failing test
+- med: a bug reachable only on an edge path; a new or changed code path with no
+  test; an operator-facing message or doc whose wrong content would lead
+  someone to a wrong action (for example, a refusal message on a tool that
+  writes to production)
+- low: a robustness gap with no realistic trigger; a wrong number, name or
+  citation in a comment, docstring, doc, PR body or commit message that would
+  not change what anyone does
+- nit: style, naming, wording, formatting
+A wrong number in a docstring is low; it is med only if you can name the wrong
+action it would cause. Never rank a finding higher to make sure it gets fixed:
+every finding is read, and text-only ones are fixed whatever their rank.`
+
+// Passes are the review's bounded passes, the same for the reviewer and for
+// the lead before it declares done. diffCmd is how to read the whole change.
+func Passes(diffCmd string) string {
+	return fmt.Sprintf(`1. **Intent.** Read the issue and the PR description. Decisions under
+   "## Decisions" are choices a person made or accepted: work that follows one
+   is not a departure from the issue.
+2. **Hunks.** Walk the whole diff (%s) file by file, and read every hunk before
+   you judge anything.
+3. **Claims.** Enumerate every factual claim the change adds or changes in
+   prose: comments, docstrings, docs, log and error messages, the PR body,
+   commit messages. Numbers, file and line citations, issue citations, names of
+   columns, keys, flags and functions, described behavior. Check each one
+   against the code and the repository. Count the claims you checked and the
+   wrong ones.
+4. **Paths.** List every new or changed code path (function, branch, error
+   path) and name the test that exercises it, or record it as untested. Count
+   both.`, diffCmd)
+}
+
+// LeadBar is what the lead applies to its own work before it ends with done,
+// so the lead, the sidekick and the reviewer work to one definition of done.
+func LeadBar(base, blockOn string) string {
+	return fmt.Sprintf(`## What done means
+
+Passing tests are only the floor, and what a sidekick's report says it
+verified is its own claim. Before you end with done, review the branch the way
+the reviewer will, from the code:
+
+%s
+
+%s
+
+Fix, or delegate the fix of, every problem you find that ranks %s: the
+reviewer checks the same things from a fresh session, and a finding at or above
+that gate costs a whole review round. Then map each requirement of the issue to
+the commits that meet it and the test that shows it, or to your reason for
+having no test.`, Passes("git diff "+base+"...HEAD"), SeverityRules, GateNames(blockOn))
+}
+
+// PromptInput is what the reviewer's prompt is built from.
+type PromptInput struct {
+	PR       int
+	URL      string
+	Round    int
+	Branch   string
+	BaseSHA  string
+	HeadSHA  string
+	Issue    string // how to read the issue: a URL, or where the PR body holds it
+	Files    []File
+	Checks   []CheckRun
+	Previous []Finding // the previous round's blocking findings
+	BlockOn  string
+}
+
+// File is one changed file.
+type File struct {
+	Path      string
+	Additions int
+	Deletions int
+}
+
+// Prompt is the reviewer's whole prompt: the review contract, the same for
+// every pairing, so rounds and evaluations compare like with like.
+func Prompt(in PromptInput) string {
+	var b strings.Builder
+	short := in.HeadSHA
+	if len(short) > 10 {
+		short = short[:10]
+	}
+	fmt.Fprintf(&b, `You are the reviewer in a kingpin run: an independent review of pull request
+#%d (%s), round %d. A program reads your reply.
+
+## What you review
+
+The ENTIRE pull request as it stands now, on every round: every hunk of the
+diff between its base and its head. Do not limit yourself to the commits added
+since an earlier round.
+
+The pull request is checked out in your working directory: branch %s at
+commit %s. Read the change with `+"`git diff %s...HEAD`"+` and the files as they
+are in the working directory. Read the PR's description with
+`+"`gh pr view %d`"+`.
+
+Do not change anything. Do not edit, create or delete files in the repository;
+do not commit, stash, check out another commit or branch, or push. kingpin
+checks afterwards that the branch and the working tree are exactly as they
+were, and stops the run if they are not. Do not post anything to GitHub:
+kingpin posts your review. Put any scratch file in a temporary directory
+outside the repository.
+
+The pull request changes these %d files:
+
+`, in.PR, in.URL, in.Round, in.Branch, short, in.BaseSHA, in.PR, len(in.Files))
+	for _, f := range in.Files {
+		fmt.Fprintf(&b, "- %s (+%d/-%d)\n", f.Path, f.Additions, f.Deletions)
+	}
+	if len(in.Files) == 0 {
+		b.WriteString("- (no files reported)\n")
+	}
+	fmt.Fprintf(&b, "\nThe issue: %s.\n\nThe checks on %s: %s\n", in.Issue, short, checksLine(in.Checks))
+	b.WriteString("\n## Passes\n\nDo these passes, in order, and report the counts they produce:\n\n")
+	b.WriteString(Passes("git diff " + in.BaseSHA + "...HEAD"))
+	if len(in.Previous) > 0 {
+		b.WriteString("\n5. **Ledger.** The previous round's blocking findings are below. Check each one\n" +
+			"   against the CURRENT code, not against the author's fix comment, and mark it\n" +
+			"   fixed or still_open. List a still-open finding again as a current finding,\n" +
+			"   at the same severity, with \"previous\" set to its ID.\n\n")
+		for _, f := range in.Previous {
+			fmt.Fprintf(&b, "   - %s [%s] `%s`: %s\n", f.ID, f.Severity, f.Where(), oneLine(f.What))
+		}
+	}
+	b.WriteString(`
+Every finding must survive your own check against the real code: name the
+concrete input or state that triggers it and the consequence. Drop anything
+you cannot trigger. An empty list is a normal result: do not manufacture
+findings. Do not propose changes to code the diff does not touch.
+
+`)
+	b.WriteString(SeverityRules)
+	fmt.Fprintf(&b, `
+
+kingpin decides the verdict from your findings: a finding ranked %s blocks
+the merge.
+
+## Your reply
+
+Write your notes on the passes as plain text: they are attached to the review.
+Then end your reply with the status block, the last thing in the reply:
+
+`+"```json"+`
+{
+  "status": "reviewed",
+  "findings": [
+    {"severity": "med", "path": "dir/file.go", "line": 42, "what": "what is wrong",
+     "trigger": "the input or state that triggers it", "consequence": "what goes wrong then",
+     "evidence": "what you ran or read"%s}
+  ],
+  "coverage": [{"path": "dir/file.go", "findings": 1}],
+  "claims_checked": 12, "claims_wrong": 1,
+  "code_paths": 7, "untested": 1%s
+}
+`+"```"+`
+
+- findings: one entry per finding; [] when there is none.
+- coverage: one entry for EVERY one of the %d files above, with the number of
+  findings in it (0 when it is clean).
+- claims_checked and claims_wrong, code_paths and untested: the counts from the
+  Claims and Paths passes.
+`, GateNames(in.BlockOn), map[bool]string{true: `, "previous": "R1-F2"`, false: ""}[len(in.Previous) > 0],
+		map[bool]string{true: `,
+  "previous": [{"id": "R1-F1", "state": "fixed"}, {"id": "R1-F2", "state": "still_open"}]`, false: ""}[len(in.Previous) > 0],
+		len(in.Files))
+	if len(in.Previous) > 0 {
+		b.WriteString("- previous: one entry for each of the previous round's blocking findings listed above.\n")
+	}
+	return b.String()
+}
+
+// RetryPrompt sends a rejected review back to the same session.
+func RetryPrompt(problems []string) string {
+	return "kingpin rejected your review's status block because:\n" + bullets(problems) +
+		"\nIf coverage omits files, review those files first and add their entries.\n" +
+		"Otherwise do not redo the review: reply again with the corrected status\n" +
+		"block as the last thing in your reply.\n"
+}
+
+// FixRules are the rules a fix follows.
+func FixRules(blockOn string) string {
+	return fmt.Sprintf(`- Check each finding against the code first. A finding can be wrong: reject it
+  with your reason, and the evidence. A rejection does not close a finding: if
+  the next reviewer still finds the problem in the code, it blocks again.
+- Make the narrowest change that resolves each finding you accept. Do not
+  restructure, rename, extend or improve anything the finding does not name,
+  and do not act on other observations you make along the way.
+- Findings ranked below %s: fix them only when the fix is a text-only edit (a
+  comment, docstring, doc or message). Leave the ones that would change
+  behavior or structure alone: they are for a person to decide.
+- Before you commit, re-read every comment, docstring, doc line, message and
+  commit-message sentence you added or changed, and check each claim against
+  the code as it now stands.`, GateNames(blockOn))
+}
+
+func checksLine(checks []CheckRun) string {
+	if len(checks) == 0 {
+		return "none reported."
+	}
+	var pass, fail, pend, skip []string
+	for _, c := range checks {
+		switch {
+		case c.Failed():
+			fail = append(fail, c.Name)
+		case c.Pending():
+			pend = append(pend, c.Name)
+		case c.Bucket == BucketSkipping:
+			skip = append(skip, c.Name)
+		default:
+			pass = append(pass, c.Name)
+		}
+	}
+	var parts []string
+	if len(fail) > 0 {
+		parts = append(parts, "FAILING: "+strings.Join(fail, ", ")+" (a failing check is evidence, not noise)")
+	}
+	if len(pend) > 0 {
+		parts = append(parts, "still running: "+strings.Join(pend, ", "))
+	}
+	if len(pass) > 0 {
+		parts = append(parts, fmt.Sprintf("%d passing", len(pass)))
+	}
+	if len(skip) > 0 {
+		parts = append(parts, fmt.Sprintf("%d skipped", len(skip)))
+	}
+	return strings.Join(parts, "; ") + "."
+}
+
+func bullets(items []string) string {
+	var b strings.Builder
+	for _, it := range items {
+		b.WriteString("- " + it + "\n")
+	}
+	return b.String()
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

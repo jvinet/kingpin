@@ -1,0 +1,177 @@
+package review
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/pinpredict/kingpin/internal/status"
+)
+
+// Comment kinds.
+const (
+	KindReview   = "review"
+	KindFix      = "fix"
+	KindCheckFix = "check-fix"
+)
+
+// MaxComment is GitHub's limit on a comment's body, less a margin.
+const MaxComment = 65000
+
+// Marker is the hidden first line of every comment kingpin posts: it names the
+// run, the round and the comment's kind, so kingpin can look for it before
+// posting and a comment posted just before a loop died is not posted twice.
+func Marker(run string, round int, kind string) string {
+	return fmt.Sprintf("<!-- kingpin run=%s round=%d kind=%s -->", run, round, kind)
+}
+
+var markerRE = regexp.MustCompile(`<!-- kingpin run=(\S+) round=(\d+) kind=(\S+) -->`)
+
+// HasMarker reports whether body carries the marker.
+func HasMarker(body, run string, round int, kind string) bool {
+	for _, m := range markerRE.FindAllStringSubmatch(body, -1) {
+		if m[1] == run && m[2] == fmt.Sprint(round) && m[3] == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// Input is what a review comment is rendered from.
+type Input struct {
+	Run      string
+	Round    int
+	Rev      *Reviewed
+	Verdict  Verdict
+	Checks   []CheckRun
+	HeadSHA  string
+	Reviewer string
+	BlockOn  string
+	Previous []Finding
+}
+
+// RenderReview renders the round's review comment.
+func RenderReview(in Input) string {
+	var b strings.Builder
+	b.WriteString(Marker(in.Run, in.Round, KindReview) + "\n")
+	fmt.Fprintf(&b, "## kingpin review, round %d: %s\n\n### Findings\n\n", in.Round, in.Verdict.Label())
+	if len(in.Rev.Findings) == 0 {
+		b.WriteString("No findings.\n")
+	}
+	for _, f := range in.Rev.Findings {
+		id := f.ID
+		if f.Previous != "" {
+			id += ", was " + f.Previous
+		}
+		fmt.Fprintf(&b, "- **[%s]** `%s` (%s): %s", f.Severity, f.Where(), id, cell(f.What, false))
+		for _, part := range [][2]string{{"Trigger", f.Trigger}, {"Consequence", f.Consequence}, {"Evidence", f.Evidence}} {
+			if strings.TrimSpace(part[1]) != "" {
+				fmt.Fprintf(&b, " %s: %s", part[0], cell(part[1], false))
+			}
+		}
+		b.WriteString("\n")
+	}
+	if len(in.Previous) > 0 {
+		b.WriteString("\n### The previous round's blocking findings\n\n")
+		state := map[string]string{}
+		for _, l := range in.Rev.Previous {
+			state[l.ID] = l.State
+		}
+		now := map[string]string{}
+		for _, f := range in.Rev.Findings {
+			if f.Previous != "" {
+				now[f.Previous] = f.ID
+			}
+		}
+		for _, f := range in.Previous {
+			s := strings.ReplaceAll(state[f.ID], "_", " ")
+			if cur := now[f.ID]; cur != "" {
+				s += ", now " + cur
+			}
+			fmt.Fprintf(&b, "- %s [%s] `%s`: %s\n", f.ID, f.Severity, f.Where(), s)
+		}
+	}
+	b.WriteString("\n### Coverage\n\n| File | Findings |\n|---|---|\n")
+	for _, c := range in.Rev.Coverage {
+		n := "clean"
+		if c.Findings > 0 {
+			n = fmt.Sprint(c.Findings)
+		}
+		fmt.Fprintf(&b, "| `%s` | %s |\n", cell(c.Path, true), n)
+	}
+	fmt.Fprintf(&b, "\nPasses: claims checked %s (wrong %s); code paths %s (untested %s).\n",
+		count(in.Rev.ClaimsChecked), count(in.Rev.ClaimsWrong), count(in.Rev.CodePaths), count(in.Rev.Untested))
+	fmt.Fprintf(&b, "Checks on `%s`: %s\n\n", short(in.HeadSHA), checksLine(in.Checks))
+	t := in.Rev.Tally()
+	fmt.Fprintf(&b, "Summary: high %d · med %d · low %d · nit %d\n\n", t["high"], t["med"], t["low"], t["nit"])
+	fmt.Fprintf(&b, "Verdict: **%s**", in.Verdict.Label())
+	var why []string
+	if n := len(in.Verdict.Blocking); n > 0 {
+		why = append(why, fmt.Sprintf("%d finding(s) rank %s, which blocks (--block-on %s)", n, GateNames(in.BlockOn), in.BlockOn))
+	}
+	if n := len(in.Verdict.Failing); n > 0 {
+		why = append(why, fmt.Sprintf("%d check(s) failing", n))
+	}
+	if n := len(in.Verdict.Pending); n > 0 {
+		why = append(why, fmt.Sprintf("%d check(s) still pending", n))
+	}
+	if len(why) > 0 {
+		b.WriteString(": " + strings.Join(why, "; "))
+	}
+	b.WriteString(".\n")
+	footer := fmt.Sprintf("\nReviewed by %s in a fresh session, at `%s`.\n", in.Reviewer, short(in.HeadSHA))
+	if notes := strings.TrimSpace(in.Rev.Notes); notes != "" {
+		room := MaxComment - b.Len() - len(footer) - 200
+		if len(notes) > room {
+			notes = notes[:max(room, 0)] + "\n\n(truncated: the whole reply is in the run directory)"
+		}
+		fmt.Fprintf(&b, "\n<details><summary>The reviewer's notes</summary>\n\n%s\n\n</details>\n", notes)
+	}
+	b.WriteString(footer)
+	return b.String()
+}
+
+// RenderFix renders a fix comment: the map from each finding or failing check
+// to the commit that fixes it, or to the reason for rejecting it.
+func RenderFix(run string, round int, kind string, title string, fixed status.FixedStatus, from, to string) string {
+	var b strings.Builder
+	b.WriteString(Marker(run, round, kind) + "\n")
+	fmt.Fprintf(&b, "## %s\n\n| Item | Resolution |\n|---|---|\n", title)
+	for _, f := range fixed.Fixes {
+		res := "fixed in " + short(f.Commit)
+		if f.Commit == "" {
+			res = "rejected: " + cell(f.Rejected, true)
+		}
+		if strings.TrimSpace(f.Note) != "" {
+			res += ". " + cell(f.Note, true)
+		}
+		fmt.Fprintf(&b, "| %s | %s |\n", cell(f.Item, true), res)
+	}
+	if from != "" && to != "" {
+		fmt.Fprintf(&b, "\nPushed `%s..%s`. The next review checks each fix against the code, not against this comment.\n", short(from), short(to))
+	}
+	return b.String()
+}
+
+func count(n *int) string {
+	if n == nil {
+		return "?"
+	}
+	return fmt.Sprint(*n)
+}
+
+func short(sha string) string {
+	if len(sha) > 10 {
+		return sha[:10]
+	}
+	return sha
+}
+
+// cell makes text safe for one line of Markdown, and for a table cell.
+func cell(s string, table bool) string {
+	s = oneLine(s)
+	if table {
+		s = strings.ReplaceAll(s, "|", `\|`)
+	}
+	return s
+}

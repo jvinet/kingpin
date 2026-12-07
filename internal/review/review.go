@@ -1,0 +1,315 @@
+// Package review is the review contract, ported from magellan's
+// misc/ship_issue.py, whose docstring records the evidence for it: an
+// open-ended review samples the diff (three independent reviews of one SHA
+// returned must-fix counts of 2, 1 and 1, with 9 distinct findings, 7 of them
+// seen by only one reviewer), so a round is a set of bounded passes with
+// counts kingpin checks:
+//
+//   - each round reviews the whole PR, never only the commits since the last
+//     round;
+//   - each round's reviewer is a fresh session;
+//   - a review covers every changed file and reports `claims checked` and
+//     `code paths` counts, and a review missing any of them is sent back once,
+//     in the same session;
+//   - a ledger: each round re-checks the previous round's blocking findings
+//     against the current code, not the lead's fix comment;
+//   - severity follows consequence, and a merge gate, --block-on, defaults to
+//     med;
+//   - a fix makes the narrowest change and touches nothing else.
+//
+// The passes and the severity rules live here, not in a prompt set, so every
+// pairing is held to the same bar. The lead gets them too, before it declares
+// done.
+package review
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/pinpredict/kingpin/internal/status"
+)
+
+// Severities lists the finding severities, highest first.
+var Severities = []string{"high", "med", "low", "nit"}
+
+func rank(sev string) int { return slices.Index(Severities, sev) }
+
+// Blocks reports whether a finding of severity sev blocks a ready verdict
+// under the gate blockOn.
+func Blocks(sev, blockOn string) bool {
+	r, g := rank(sev), rank(blockOn)
+	return r >= 0 && g >= 0 && r <= g
+}
+
+// GateNames lists the severities that block under blockOn, for prompts.
+func GateNames(blockOn string) string {
+	g := rank(blockOn)
+	if g < 0 {
+		g = 1
+	}
+	names := Severities[:g+1]
+	switch len(names) {
+	case 1:
+		return names[0]
+	case 2:
+		return names[0] + " or " + names[1]
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
+}
+
+// Finding is one problem the reviewer found.
+type Finding struct {
+	ID          string `json:"id,omitempty"` // assigned by kingpin: R<round>-F<n>
+	Severity    string `json:"severity"`
+	Path        string `json:"path"`
+	Line        int    `json:"line,omitempty"`
+	What        string `json:"what"`
+	Trigger     string `json:"trigger,omitempty"`
+	Consequence string `json:"consequence,omitempty"`
+	Evidence    string `json:"evidence,omitempty"`
+	Previous    string `json:"previous,omitempty"` // the earlier finding this re-lists
+}
+
+// Where is `path:line`.
+func (f Finding) Where() string {
+	if f.Line > 0 {
+		return f.Path + ":" + strconv.Itoa(f.Line)
+	}
+	return f.Path
+}
+
+// Coverage is one changed file and the findings in it.
+type Coverage struct {
+	Path     string `json:"path"`
+	Findings int    `json:"findings"`
+}
+
+// Ledger is the state of one of the previous round's blocking findings.
+type Ledger struct {
+	ID    string `json:"id"`
+	State string `json:"state"` // fixed or still_open
+}
+
+// Ledger states.
+const (
+	StateFixed     = "fixed"
+	StateStillOpen = "still_open"
+)
+
+// Reviewed is the reviewer's status.
+type Reviewed struct {
+	Status        string     `json:"status"`
+	Findings      []Finding  `json:"findings"`
+	Coverage      []Coverage `json:"coverage"`
+	ClaimsChecked *int       `json:"claims_checked"`
+	ClaimsWrong   *int       `json:"claims_wrong"`
+	CodePaths     *int       `json:"code_paths"`
+	Untested      *int       `json:"untested"`
+	Previous      []Ledger   `json:"previous,omitempty"`
+	Notes         string     `json:"-"` // the reply's text: the reviewer's notes on its passes
+}
+
+// Tally counts findings by severity.
+func (r *Reviewed) Tally() map[string]int {
+	t := map[string]int{}
+	for _, f := range r.Findings {
+		t[f.Severity]++
+	}
+	return t
+}
+
+// Blocking returns the findings at or above the gate.
+func (r *Reviewed) Blocking(blockOn string) []Finding {
+	var out []Finding
+	for _, f := range r.Findings {
+		if Blocks(f.Severity, blockOn) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// Context is what a review is checked against.
+type Context struct {
+	Round    int
+	Files    []string  // every file the PR changes
+	Previous []Finding // the previous round's blocking findings
+}
+
+// Check validates a reviewer's reply. Problems reject it (the reviewer is
+// asked once, in the same session, to correct it); warnings are only logged.
+// Findings get their IDs here.
+func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []string) {
+	rev = &Reviewed{Notes: r.Text}
+	if r.Name != status.Reviewed {
+		return rev, []string{fmt.Sprintf("the status is %q; a review ends with status \"reviewed\"", r.Name)}, nil
+	}
+	if err := r.Decode(rev); err != nil {
+		return rev, []string{err.Error()}, nil
+	}
+	rev.Notes = r.Text
+	p := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
+	w := func(format string, a ...any) { warnings = append(warnings, fmt.Sprintf(format, a...)) }
+
+	slices.SortStableFunc(rev.Findings, func(a, b Finding) int { return rank(a.Severity) - rank(b.Severity) })
+	for i := range rev.Findings {
+		f := &rev.Findings[i]
+		n := i + 1
+		f.Severity = strings.ToLower(strings.TrimSpace(f.Severity))
+		if f.Severity == "medium" {
+			f.Severity = "med"
+		}
+		if rank(f.Severity) < 0 {
+			p("findings[%d]: severity %q is not one of %v", n, f.Severity, Severities)
+		}
+		if strings.TrimSpace(f.Path) == "" {
+			p("findings[%d]: no path", n)
+		}
+		if strings.TrimSpace(f.What) == "" {
+			p("findings[%d]: no description of what is wrong", n)
+		}
+		if (f.Severity == "high" || f.Severity == "med") && (strings.TrimSpace(f.Trigger) == "" || strings.TrimSpace(f.Consequence) == "") {
+			p("findings[%d] (%s): name the trigger and the consequence; drop a finding you cannot trigger", n, f.Severity)
+		}
+		f.ID = fmt.Sprintf("R%d-F%d", c.Round, n)
+	}
+
+	covered := map[string]int{}
+	for _, cv := range rev.Coverage {
+		covered[normPath(cv.Path)] = cv.Findings
+	}
+	var absent []string
+	for _, f := range c.Files {
+		if _, ok := covered[f]; !ok {
+			absent = append(absent, f)
+		}
+	}
+	if len(absent) > 0 {
+		shown := absent
+		if len(shown) > 10 {
+			shown = shown[:10]
+		}
+		p("coverage omits %d of %d changed files: %s%s; review those files and add an entry for each",
+			len(absent), len(c.Files), strings.Join(shown, ", "), map[bool]string{true: " ...", false: ""}[len(absent) > 10])
+	}
+	inPR := map[string]bool{}
+	for _, f := range c.Files {
+		inPR[f] = true
+	}
+	perPath := map[string]int{}
+	for _, f := range rev.Findings {
+		perPath[normPath(f.Path)]++
+	}
+	for path, n := range covered {
+		if !inPR[path] {
+			w("coverage lists %s, which the PR does not change", path)
+		} else if n != perPath[path] {
+			w("coverage says %d finding(s) in %s; the findings list has %d", n, path, perPath[path])
+		}
+	}
+	if rev.ClaimsChecked == nil {
+		p("no claims_checked count: the Claims pass was not reported")
+	}
+	if rev.CodePaths == nil {
+		p("no code_paths count: the Paths pass was not reported")
+	}
+	if rev.ClaimsWrong == nil || rev.Untested == nil {
+		w("claims_wrong or untested is missing")
+	}
+
+	ledger := map[string]string{}
+	for _, l := range rev.Previous {
+		ledger[l.ID] = l.State
+	}
+	relisted := map[string]Finding{}
+	for _, f := range rev.Findings {
+		if f.Previous != "" {
+			relisted[f.Previous] = f
+		}
+	}
+	for _, prev := range c.Previous {
+		state, ok := ledger[prev.ID]
+		switch {
+		case !ok:
+			p("previous: no entry for %s, a blocking finding of the previous round; check the current code and mark it fixed or still_open", prev.ID)
+		case state == StateStillOpen:
+			cur, ok := relisted[prev.ID]
+			if !ok {
+				p("%s is still open, so list it again as a current finding with \"previous\": %q", prev.ID, prev.ID)
+			} else if cur.Severity != prev.Severity {
+				p("%s is still open: list it again at its severity, %s, not %s", prev.ID, prev.Severity, cur.Severity)
+			}
+		case state != StateFixed:
+			p("previous: %s has state %q; it must be fixed or still_open", prev.ID, state)
+		}
+	}
+	return rev, problems, warnings
+}
+
+var lineSuffix = regexp.MustCompile(`:\d+(-\d+)?$`)
+
+// normPath reads `path:12` as the file it names.
+func normPath(p string) string {
+	p = strings.TrimSpace(strings.Trim(p, "`*_"))
+	p = lineSuffix.ReplaceAllString(p, "")
+	return strings.TrimPrefix(p, "./")
+}
+
+// Check results, as gh 2.106's `gh pr checks --json` buckets them.
+const (
+	BucketPass     = "pass"
+	BucketFail     = "fail"
+	BucketPending  = "pending"
+	BucketSkipping = "skipping"
+	BucketCancel   = "cancel"
+)
+
+// CheckRun is one check on a commit.
+type CheckRun struct {
+	Name   string `json:"name"`
+	Bucket string `json:"bucket"`
+	Link   string `json:"link,omitempty"`
+}
+
+// Failed reports whether the check failed; kingpin counts a canceled check as
+// a failure.
+func (c CheckRun) Failed() bool { return c.Bucket == BucketFail || c.Bucket == BucketCancel }
+
+// Pending reports whether the check has not finished.
+func (c CheckRun) Pending() bool { return c.Bucket == BucketPending }
+
+// Verdict is the round's outcome, computed by kingpin, never taken from the
+// reviewer: ready when no finding is at or above the gate and every check on
+// the reviewed commit has passed or been skipped.
+type Verdict struct {
+	Ready    bool
+	Blocking []Finding
+	Failing  []CheckRun
+	Pending  []CheckRun
+}
+
+// Decide computes the verdict.
+func Decide(rev *Reviewed, checks []CheckRun, blockOn string) Verdict {
+	v := Verdict{Blocking: rev.Blocking(blockOn)}
+	for _, c := range checks {
+		switch {
+		case c.Failed():
+			v.Failing = append(v.Failing, c)
+		case c.Pending():
+			v.Pending = append(v.Pending, c)
+		}
+	}
+	v.Ready = len(v.Blocking) == 0 && len(v.Failing) == 0 && len(v.Pending) == 0
+	return v
+}
+
+// Label is the verdict's last line, as ship_issue.py writes it.
+func (v Verdict) Label() string {
+	if v.Ready {
+		return "ready-to-merge"
+	}
+	return "needs-work"
+}
