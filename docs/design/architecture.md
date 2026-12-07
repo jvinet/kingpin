@@ -956,7 +956,7 @@ roles:
   lead: deepseek
   sidekick: opus  # optional: with none, the lead does all the work
   reviewer: sol   # a fresh session every round
-prompts: default  # a directory under ~/.config/kingpin/prompts/
+prompts: default  # a built-in set, a set in ~/.config/kingpin/prompts/, or a directory
 limits:
   max_rounds: 3
   block_on: med

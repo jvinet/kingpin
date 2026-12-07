@@ -45,7 +45,7 @@ make conformance     # KINGPIN_CONFORMANCE='<harness:model> …' to choose the p
 
 `make` on its own lists the targets. The conformance suite runs with `-count=1`: Go's test cache would otherwise answer a second run with the first run's pass, without calling a harness.
 
-A run's files live under `$XDG_STATE_HOME/kingpin/runs/` (`$KINGPIN_STATE_DIR` overrides), and the config is `~/.config/kingpin/config.yaml` (`$KINGPIN_CONFIG` overrides). Both are described in the design doc, under *The run directory* and *Configuration*.
+A run's files live under `$XDG_STATE_HOME/kingpin/runs/` (`$KINGPIN_STATE_DIR` overrides), as the design doc describes under *The run directory*. The config is `~/.config/kingpin/config.yaml` (`$KINGPIN_CONFIG` overrides). The README's *Configuration* section is its reference, for every key, value and default; a change to any of them updates that section in the same commit.
 
 ## Project Structure
 

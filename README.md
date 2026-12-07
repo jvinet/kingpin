@@ -21,9 +21,13 @@ make install    # into ~/.local/bin; INSTALL_DIR=<dir> to change it
 kingpin needs `git`, `gh` (signed in), and the harnesses that your profiles
 name, on `PATH`.
 
-## Configure
+## Configuration
 
-`~/.config/kingpin/config.yaml`:
+kingpin reads `config.yaml` in its config directory, `~/.config/kingpin/`
+(`$XDG_CONFIG_HOME/kingpin/` when that is set), or the file that
+`$KINGPIN_CONFIG` names. The file is optional: without it, pass `--lead` and
+`--reviewer` to every run. A key that kingpin does not know is an error, so a
+misspelled key stops a run before it starts.
 
 ```yaml
 profiles:
@@ -33,14 +37,99 @@ roles:
   lead: opus
   sidekick: deepseek  # optional: with none, the lead does all the work
   reviewer: opus      # a fresh session every round
-prompts: default      # default, strong-lead, weak-lead, or a directory under ~/.config/kingpin/prompts/
+prompts: strong-lead  # for a lead that is the stronger model
 limits:
   max_rounds: 3
   block_on: med
 ```
 
-A flag binds a role for one run, and takes a profile name or
-`harness:model[:effort]`: `--lead claude:opus:high`.
+kingpin reads the file when `ship` or `review` starts a run. The run keeps the
+profiles, the prompt set and the limits it started with, so editing the file
+does not change a run that has started.
+
+### Profiles
+
+A profile is a harness, a model, an effort and extra flags, under a name that
+the roles use:
+
+- `harness`: `claude`, `pi` or `hax`. Required.
+- `model`: the model ID in the harness's own syntax, such as `opus` for claude
+  or `opencode/deepseek-v4-pro` for pi. Without it, the harness uses its default
+  model.
+- `effort`: for claude, `low`, `medium`, `high`, `xhigh` or `max`. For pi, its
+  thinking level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`.
+  For hax, a level that hax accepts. Without it, the harness uses its default.
+- `args`: more flags for the harness, passed unchanged after kingpin's own. For
+  example, a hax model ID does not name its provider, so
+  `args: [--provider=opencode-zen]` can choose one. A claude profile cannot pass
+  `--bare`.
+
+### Roles
+
+A run needs a lead and a reviewer; the sidekick is optional. Each role in
+`roles` takes a profile's name, or `harness:model[:effort]` for a profile that
+is not in the file, such as `claude:opus:high`. A model ID that contains a
+colon, or a profile that needs `args`, must be a named profile.
+
+With no sidekick, or `sidekick: none`, the lead does all the work itself. One
+profile can fill more than one role, and the reviewer gets a fresh session every
+round either way.
+
+`--lead`, `--sidekick` and `--reviewer` bind a role for one run, and take the
+same values: `--lead claude:opus:high`, `--sidekick none`.
+
+### Prompt sets
+
+A prompt set is two files, `lead.md` and `sidekick.md`, that kingpin adds to the
+first prompt of the lead's and the sidekick's sessions. They set how the two
+work together: how much a brief prescribes, whether the sidekick may push back,
+when the lead does a piece of work itself, and how strictly the lead reviews the
+whole diff before it calls the work done. Every set keeps kingpin's own
+instructions, such as the status that ends each reply and the rule that kingpin
+does every push. The reviewer's prompt is the same whatever the set.
+
+Choose the set by the pairing:
+
+- `strong-lead`, for a lead that is the stronger model. The lead explores the
+  code itself and writes prescriptive briefs: the files, the approach and the
+  test command. The sidekick follows the brief as written, and stops to say so
+  when the brief is wrong.
+- `weak-lead`, for a sidekick that may be the stronger model; no such pairing
+  has been evaluated yet. Briefs give the goal and its constraints, and leave
+  the approach to the sidekick, which pushes back when a brief is wrong. The
+  lead may delegate exploring the code.
+- `default`, which assumes neither. Briefs give the goal and how to check that
+  it is done, and the sidekick may push back within the brief's goal. kingpin
+  uses it when neither the file nor `--prompts` names a set.
+
+Their text is in [`internal/profile/prompts/`](internal/profile/prompts/). To
+write your own set, copy one of them to `~/.config/kingpin/prompts/<name>/`,
+edit it, and set `prompts: <name>`. Both files must be there. A set there takes
+precedence over a built-in set of the same name, so
+`~/.config/kingpin/prompts/default/` replaces the built-in `default`.
+
+A value that contains a `/` is the path of a set's directory. Write it in full:
+kingpin does not expand `~`, and it takes a relative path from the directory it
+runs in.
+
+`--prompts` chooses a set for one run, and `kingpin status --run <id>` shows the
+set a run used.
+
+### Limits
+
+| Key | Default | Meaning |
+|---|---|---|
+| `max_rounds` | `3` | Stop after this many reviews without a ready verdict. |
+| `block_on` | `med` | The lowest severity of finding that blocks a ready verdict: `high`, `med` or `low`. |
+| `max_check_fixes` | `2` | Stop when a check still fails after this many fixes in a row. |
+| `max_tasks` | `20` | Stop after this many delegations to the sidekick. |
+| `checks_settle` | `60s` | After a push, how long to wait for a first check. If none appears, the PR counts as having no checks. |
+| `checks_wait` | `30m` | How long to wait for pending checks. |
+
+A limit that is left out, or set to 0, takes its default. Durations are written
+like `90s`, `5m` or `1h30m`. Each limit has a flag, `--max-rounds` and so on,
+that overrides the file for one run. A run that stopped at a limit goes on with
+`kingpin resume` and the flag, for example `kingpin resume --max-rounds 5`.
 
 ## Use
 
