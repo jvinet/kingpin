@@ -17,27 +17,58 @@ import (
 // "", and is not printed. With color, the line carries ANSI styles (see
 // color.go); they change no character of it, so it is as wide either way.
 func Render(e harness.Event, width int, color bool) string {
-	if e.Kind == harness.KindDone && strings.TrimSpace(e.Text) == "" {
-		return "" // the turn's end says it
+	p := Plain
+	if color {
+		p = ANSI
 	}
-	who := e.Role
+	return RenderWith(e, width, p)
+}
+
+// RenderWith is Render with the pieces of the line painted by p.
+func RenderWith(e harness.Event, width int, p Painter) string {
+	clock, who, label, text, ok := columns(e)
+	if !ok {
+		return ""
+	}
+	head := paintHead(e.Kind, clock, who, label, p)
+	if e.Kind == flow.KindQuestions {
+		return head + text
+	}
+	room := maxText
+	if width > 0 {
+		room = max(width-len([]rune(paintHead(e.Kind, clock, who, label, Plain))), 20)
+	}
+	if r := []rune(text); len(r) > room {
+		text = string(r[:room-1]) + "…"
+	}
+	return head + paintSpans(text, marks(e, text), p)
+}
+
+// Text is an event's text as Render shows it, painted by p and with no bound
+// on its width: one line, except a question set's, which keeps its lines.
+// ok is false for an event with nothing to show.
+func Text(e harness.Event, p Painter) (text string, ok bool) {
+	_, _, _, text, ok = columns(e)
+	if !ok {
+		return "", false
+	}
+	return paintSpans(text, marks(e, text), p), true
+}
+
+// columns are an event's columns, unpainted: the clock, who it is from, its
+// tag and its text, whole.
+func columns(e harness.Event) (clock, who, label, text string, ok bool) {
+	if e.Kind == harness.KindDone && strings.TrimSpace(e.Text) == "" {
+		return "", "", "", "", false // the turn's end says it
+	}
+	who = e.Role
 	if who == "" {
 		who = "kingpin"
 	}
-	clock, label := e.Time.Local().Format("15:04:05"), tag(e)
-	head := fmt.Sprintf("%s %-8s %-7s ", clock, who, label)
-	room := maxText
-	if width > 0 {
-		room = max(width-len([]rune(head)), 20)
-	}
-	if color {
-		head = paint(clock, styleDim) + " " + pad(paint(who, roleStyle[who]), who, 8) + " " +
-			pad(paint(label, kindStyle[e.Kind]), label, 7) + " "
-	}
-	text := e.Text
+	clock, label, text = e.Time.Local().Format("15:04:05"), Tag(e), e.Text
 	switch e.Kind {
 	case flow.KindQuestions:
-		return head + "the lead asks:\n" + indent(text, strings.Repeat(" ", 4))
+		return clock, who, label, "the lead asks:\n" + indent(text, strings.Repeat(" ", 4)), true
 	case harness.KindUsage:
 		if e.Usage != nil {
 			text = usage(*e.Usage)
@@ -56,21 +87,21 @@ func Render(e harness.Event, width int, color bool) string {
 	case flow.KindSteer:
 		text = fmt.Sprintf("a person's message (%s): %s", e.Tool, text)
 	}
-	text = oneLine(text)
-	if r := []rune(text); len(r) > room {
-		text = string(r[:room-1]) + "…"
-	}
-	if color {
-		text = paintSpans(text, marks(e, text))
-	}
-	return head + text
+	return clock, who, label, oneLine(text), true
+}
+
+// paintHead paints the columns before an event's text, each padded to its
+// width.
+func paintHead(kind, clock, who, label string, p Painter) string {
+	return p(clock, StyleDim) + " " + pad(p(who, roleStyle[who]), who, 8) + " " + pad(p(label, kindStyle[kind]), label, 7) + " "
 }
 
 // maxText bounds an event's text when the output is not a terminal: one
 // line per event, whatever a worker printed.
 const maxText = 400
 
-func tag(e harness.Event) string {
+// Tag is the word that says what kind of event e is.
+func Tag(e harness.Event) string {
 	switch e.Kind {
 	case harness.KindText:
 		return "says"

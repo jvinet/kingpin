@@ -51,6 +51,9 @@ func samples() []harness.Event {
 	return es
 }
 
+// codes are a style's SGR parameters.
+func codes(s Style) []string { return strings.Split(ansiCode[s], ";") }
+
 // styleOf returns the SGR parameters of the first place word is painted on
 // its own in line, or nil.
 func styleOf(line, word string) []string {
@@ -130,26 +133,26 @@ func TestKindColumn(t *testing.T) {
 	seen := map[string]string{}
 	for _, kind := range []string{flow.KindLoop, flow.KindStep, flow.KindTurn, harness.KindToolCall, harness.KindText} {
 		e := harness.Event{Time: at, Kind: kind, Tool: "Bash", Turn: 1, Text: "x"}
-		style := strings.Join(styleOf(Render(e, 0, true), tag(e)), ";")
+		style := strings.Join(styleOf(Render(e, 0, true), Tag(e)), ";")
 		if style == "" {
-			t.Fatalf("%s is not styled", tag(e))
+			t.Fatalf("%s is not styled", Tag(e))
 		}
 		if other, ok := seen[style]; ok {
-			t.Errorf("%s and %s look the same", tag(e), other)
+			t.Errorf("%s and %s look the same", Tag(e), other)
 		}
-		seen[style] = tag(e)
+		seen[style] = Tag(e)
 	}
-	for kind, color := range map[string]string{harness.KindError: styleRed, flow.KindStopped: styleRed, flow.KindWarning: styleYellow, flow.KindQuestions: styleYellow} {
+	for kind, color := range map[string]Style{harness.KindError: StyleRed, flow.KindStopped: StyleRed, flow.KindWarning: StyleYellow, flow.KindQuestions: StyleYellow} {
 		e := harness.Event{Time: at, Kind: kind, Text: "x"}
-		if style := styleOf(Render(e, 0, true), tag(e)); !slices.Contains(style, color) {
-			t.Errorf("%s is %v, not %s", tag(e), style, color)
+		if style := styleOf(Render(e, 0, true), Tag(e)); !slices.Contains(style, ansiCode[color]) {
+			t.Errorf("%s is %v, not %s", Tag(e), style, ansiCode[color])
 		}
 	}
 	start, end := render(t, flow.KindTurn, "Clarify:"), render(t, flow.KindTurnEnd, "finished")
 	if a, b := styleOf(start, "turn"), styleOf(end, "turn"); a == nil || !slices.Equal(a, b) {
 		t.Errorf("a turn's start is %v and its end %v", a, b)
 	}
-	if style := styleOf(start, "12:54:53"); !slices.Equal(style, []string{styleDim}) {
+	if style := styleOf(start, "12:54:53"); !slices.Equal(style, codes(StyleDim)) {
 		t.Errorf("the clock is %v, not dim", style)
 	}
 }
@@ -157,7 +160,7 @@ func TestKindColumn(t *testing.T) {
 // A span that starts inside an earlier one is left out, rather than
 // printing its text twice.
 func TestPaintSpans(t *testing.T) {
-	got := paintSpans("abcdef", []span{{0, 4, styleBold}, {2, 6, styleDim}, {4, 5, styleRed}})
+	got := paintSpans("abcdef", []span{{0, 4, StyleBold}, {2, 6, StyleDim}, {4, 5, StyleRed}}, ANSI)
 	if want := "\x1b[1mabcd\x1b[0m\x1b[31me\x1b[0mf"; got != want {
 		t.Errorf("%q, want %q", got, want)
 	}
@@ -171,27 +174,27 @@ func TestMarks(t *testing.T) {
 	}{
 		{flow.KindStep, "clarify", "clarify", step},
 		{flow.KindLoop, "at step", "check-fix", step},
-		{flow.KindLoop, "at step", "round 2", []string{styleBold}},
-		{flow.KindTurn, "Clarify:", "turn 1:", []string{styleBold}},
+		{flow.KindLoop, "at step", "round 2", codes(StyleBold)},
+		{flow.KindTurn, "Clarify:", "turn 1:", codes(StyleBold)},
 		{flow.KindTurn, "Clarify:", "Clarify:", step},
-		{flow.KindTurn, "brief 2", "brief 2", []string{styleBold}},
-		{flow.KindTurn, "review round", "round 3", []string{styleBold}},
-		{harness.KindToolCall, "git log", "Bash:", []string{styleBold}},
-		{harness.KindToolResult, "90ad92df9", "90ad92df9 fix(go): split (+48 lines)", []string{styleDim}},
-		{flow.KindTurnEnd, "finished", "turn 1", []string{styleBold}},
-		{flow.KindTurnEnd, "finished", "finished", []string{styleGreen}},
-		{flow.KindTurnEnd, "finished", "· 1.5k in, 20 out, $0.50", []string{styleDim}},
-		{flow.KindTurnEnd, "failed", "failed", []string{styleRed}},
-		{flow.KindTurnEnd, "stopped", "stopped", []string{styleYellow}},
-		{flow.KindStatus, "ready", "ready", []string{styleBold}},
-		{flow.KindChecks, "checks on", "2 pass", []string{styleGreen}},
-		{flow.KindChecks, "checks on", "1 fail", []string{styleRed}},
-		{flow.KindChecks, "checks on", "1 pending", []string{styleYellow}},
-		{flow.KindVerdict, "needs-work", "round 1", []string{styleBold}},
-		{flow.KindVerdict, "needs-work", "needs-work", []string{styleBold, styleYellow}},
-		{flow.KindVerdict, "needs-work", "3 pass", []string{styleGreen}},
+		{flow.KindTurn, "brief 2", "brief 2", codes(StyleBold)},
+		{flow.KindTurn, "review round", "round 3", codes(StyleBold)},
+		{harness.KindToolCall, "git log", "Bash:", codes(StyleBold)},
+		{harness.KindToolResult, "90ad92df9", "90ad92df9 fix(go): split (+48 lines)", codes(StyleDim)},
+		{flow.KindTurnEnd, "finished", "turn 1", codes(StyleBold)},
+		{flow.KindTurnEnd, "finished", "finished", codes(StyleGreen)},
+		{flow.KindTurnEnd, "finished", "· 1.5k in, 20 out, $0.50", codes(StyleDim)},
+		{flow.KindTurnEnd, "failed", "failed", codes(StyleRed)},
+		{flow.KindTurnEnd, "stopped", "stopped", codes(StyleYellow)},
+		{flow.KindStatus, "ready", "ready", codes(StyleBold)},
+		{flow.KindChecks, "checks on", "2 pass", codes(StyleGreen)},
+		{flow.KindChecks, "checks on", "1 fail", codes(StyleRed)},
+		{flow.KindChecks, "checks on", "1 pending", codes(StyleYellow)},
+		{flow.KindVerdict, "needs-work", "round 1", codes(StyleBold)},
+		{flow.KindVerdict, "needs-work", "needs-work", codes(StyleAsk)},
+		{flow.KindVerdict, "needs-work", "3 pass", codes(StyleGreen)},
 		{flow.KindVerdict, "ready-to-merge", "ready-to-merge", step},
-		{harness.KindUsage, "1.5k in", "1.5k in, 20 out, $0.50", []string{styleDim}},
+		{harness.KindUsage, "1.5k in", "1.5k in, 20 out, $0.50", codes(StyleDim)},
 	} {
 		line := render(t, c.kind, c.sample)
 		if got := styleOf(line, c.word); !slices.Equal(got, c.want) {
@@ -224,5 +227,26 @@ func TestTheConsoleColorsOnlyWhenTold(t *testing.T) {
 		if got := strings.Contains(r.out.String(), "\x1b["); got != color {
 			t.Errorf("color %v: styles printed %v: %q", color, got, r.out.String())
 		}
+	}
+}
+
+// Text is an event's whole text, one line, with the same characters painted
+// or not; a question set keeps its lines, and an empty done shows nothing.
+func TestText(t *testing.T) {
+	long := strings.Repeat("word ", 300)
+	e := harness.Event{Time: at, Kind: harness.KindToolCall, Role: profile.Lead, Tool: "Bash", Text: long + "\n  end"}
+	plain, ok := Text(e, Plain)
+	if want := "Bash: " + strings.TrimSpace(long) + " end"; !ok || plain != want {
+		t.Errorf("Text is %d runes (ok %v), want the whole %d", len([]rune(plain)), ok, len([]rune(want)))
+	}
+	if colored, _ := Text(e, ANSI); sgr.ReplaceAllString(colored, "") != plain || !strings.Contains(colored, "\x1b[") {
+		t.Errorf("painted: %q", colored)
+	}
+	q, _ := Text(harness.Event{Time: at, Kind: flow.KindQuestions, Role: profile.Lead, Text: "1. Which?\n   Options: a | b"}, Plain)
+	if want := "the lead asks:\n    1. Which?\n       Options: a | b"; q != want {
+		t.Errorf("questions: %q, want %q", q, want)
+	}
+	if s, ok := Text(harness.Event{Time: at, Kind: harness.KindDone}, Plain); ok || s != "" {
+		t.Errorf("an empty done shows %q (ok %v)", s, ok)
 	}
 }
