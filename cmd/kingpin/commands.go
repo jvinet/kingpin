@@ -401,41 +401,55 @@ func cmdCancel(ctx context.Context, args []string) int {
 	if err != nil {
 		return errf("cancel", "%v", err)
 	}
-	st, err := dir.Load()
+	said, byLoop, err := cancelRun(ctx, dir, os.Stderr)
 	if err != nil {
 		return errf("cancel", "%v", err)
 	}
+	fmt.Println(said)
+	if byLoop {
+		return waitEnded(ctx, dir)
+	}
+	return 0
+}
+
+// cancelRun ends a run, and says what it did. When a loop runs the run, it
+// asks the loop, which stops the running turn and then ends the run: byLoop
+// is true. When none does, it ends the run itself, after stopping the worker
+// a loop that died left behind; it writes to warn when that fails.
+func cancelRun(ctx context.Context, dir *run.Dir, warn io.Writer) (said string, byLoop bool, err error) {
+	st, err := dir.Load()
+	if err != nil {
+		return "", false, err
+	}
 	if st.Status == run.Ended {
-		fmt.Printf("Run %s has already ended: %s\n", st.ID, st.Reason)
-		return 0
+		return fmt.Sprintf("Run %s has already ended: %s", st.ID, st.Reason), false, nil
 	}
 	lock, err := dir.Lock()
 	var locked *run.LockedError
 	if errors.As(err, &locked) {
 		// A loop runs it: it ends the run when it reads the request.
 		if err := dir.Post(run.Message{Kind: run.MsgCancel}); err != nil {
-			return errf("cancel", "%v", err)
+			return "", false, err
 		}
-		fmt.Printf("Asked the loop (pid %d) to end run %s.\n", locked.PID, st.ID)
-		return waitEnded(ctx, dir)
+		return fmt.Sprintf("Asked the loop (pid %d) to end run %s.", locked.PID, st.ID), true, nil
 	}
 	if err != nil {
-		return errf("cancel", "%v", err)
+		return "", false, err
 	}
 	defer lock.Release()
 	if st, err = dir.Load(); err != nil {
-		return errf("cancel", "%v", err)
+		return "", false, err
 	}
 	if t := st.Turn; t != nil && !t.Finished && t.Proc != nil {
 		// The worker a loop that died left behind.
 		if err := harness.StopProc(*t.Proc, harness.DefaultStopGrace); err != nil {
-			fmt.Fprintf(os.Stderr, "kingpin cancel: stopping the %s's worker (pid %d): %v\n", t.Role, t.Proc.PID, err)
+			fmt.Fprintf(warn, "kingpin cancel: stopping the %s's worker (pid %d): %v\n", t.Role, t.Proc.PID, err)
 		}
 	}
 	reason := "canceled by a person"
 	st.Status, st.Reason, st.Ended, st.Waiting = run.Ended, reason, time.Now(), nil
 	if err := dir.Save(st); err != nil {
-		return errf("cancel", "%v", err)
+		return "", false, err
 	}
 	// Filed where the run stands, as a loop files its own events.
 	place := func(e harness.Event) harness.Event {
@@ -449,8 +463,7 @@ func cmdCancel(ctx context.Context, args []string) int {
 	d := flow.Defaults(nil)
 	why := flow.RemoveWorktreeIfDone(ctx, st, d.Git, d.RemoveWorktree)
 	_ = dir.Event(place(harness.Event{Kind: flow.KindInfo, Text: why}))
-	fmt.Printf("Run %s ended: %s.\n%s\n", st.ID, reason, why)
-	return 0
+	return fmt.Sprintf("Run %s ended: %s.\n%s", st.ID, reason, why), false, nil
 }
 
 // waitEnded waits, up to a minute, for a loop to end the run, which stops the
