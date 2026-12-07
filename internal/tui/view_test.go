@@ -1,0 +1,186 @@
+package tui
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/blairham/tuikit/chrome"
+	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/pinpredict/kingpin/internal/harness"
+	"github.com/pinpredict/kingpin/internal/profile"
+)
+
+// Whatever is open, the screen is exactly the terminal's size: a row too
+// many scrolls the frame's top off, and a row too wide wraps.
+func TestTheScreenIsTheTerminalsSize(t *testing.T) {
+	f := newFixture(t).shipRun()
+	f.log(harness.Event{Kind: harness.KindText, Turn: 7, Role: profile.Reviewer, Text: strings.Repeat("a long line, ", 40)})
+	states := map[string]func(a *App){
+		"panes":    func(*App) {},
+		"log":      func(a *App) { press(a, "tab", "w") },
+		"help":     func(a *App) { press(a, "?") },
+		"text":     func(a *App) { press(a, "tab", "enter") },
+		"search":   func(a *App) { press(a, "tab", "enter", "/", "a") },
+		"command":  func(a *App) { press(a, ":", "r") },
+		"filter":   func(a *App) { press(a, "/", "x") },
+		"typing":   func(a *App) { press(a, "i"); typeIn(a, strings.Repeat("y", 300)) },
+		"flash":    func(a *App) { a.say(chrome.LevelWarn, false, "%s", strings.Repeat("a long flash ", 30)) },
+		"modal":    func(a *App) { press(a, ":"); typeIn(a, "cancel"); press(a, "enter") },
+		"noheader": func(a *App) { press(a, "ctrl+e", "ctrl+g") },
+	}
+	sizes := [][2]int{{64, 30}, {80, 24}, {100, 30}, {120, 40}, {200, 60}, {300, 25}, {40, 10}, {64, 12}, {1, 1}}
+	for name, open := range states {
+		for _, size := range sizes {
+			w, h := size[0], size[1]
+			t.Run(fmt.Sprintf("%s/%dx%d", name, w, h), func(t *testing.T) {
+				t.Parallel() // each reads the run, and none writes to it
+				// Opened on one terminal, then resized: what is open has
+				// to fit the new size, not only the one it was drawn for.
+				a := f.app(true, 120, 40)
+				open(a)
+				a.Update(tea.WindowSizeMsg{Width: w, Height: h})
+				lines := strings.Split(a.View().Content, "\n")
+				if len(lines) != h {
+					t.Errorf("%d rows, want %d:\n%s", len(lines), h, ansi.Strip(a.View().Content))
+				}
+				for i, l := range lines {
+					if got := ansi.StringWidth(l); got != w {
+						t.Errorf("row %d is %d cells, want %d: %q", i, got, w, ansi.Strip(l))
+					}
+				}
+			})
+		}
+	}
+}
+
+// On a terminal too small for the frame, the screen says so, and how big a
+// terminal kingpin needs; ctrl-e and ctrl-g make room, and Ctrl-C still
+// works.
+func TestATerminalTooSmall(t *testing.T) {
+	f := newFixture(t).running()
+	a := f.app(true, 80, 14)
+	text := strings.Join(screen(a), "\n")
+	if !strings.Contains(text, "terminal too small") || !strings.Contains(text, "80x14, kingpin needs 64x") {
+		t.Fatalf("screen:\n%s", text)
+	}
+	press(a, "ctrl+e")
+	if text := strings.Join(screen(a), "\n"); strings.Contains(text, "terminal too small") {
+		t.Errorf("without the header, 80x14 is still too small:\n%s", text)
+	}
+	b := f.app(true, 80, 14)
+	press(b, "ctrl+c")
+	if ms := f.inbox(); len(ms) != 1 {
+		t.Errorf("Ctrl-C on a small terminal: inbox %v", ms)
+	}
+}
+
+// The header says where the run stands and what it has cost.
+func TestTheHeader(t *testing.T) {
+	f := newFixture(t).shipRun()
+	f.st.Usage = map[string]harness.Usage{profile.Lead: {CostUSD: 1.25}, profile.Reviewer: {CostUSD: 0.5}}
+	f.save()
+	a := f.app(true, 160, 40)
+	head := strings.Join(screen(a)[:6], "\n")
+	for _, want := range []string{
+		"Run:      123-fix-login (ship)",
+		"PR:       #9, for issue #123",
+		"Roles:    lead=opus sidekick=deepseek reviewer=opus",
+		"Limits:   rounds 3 · block-on med · tasks 20 · default prompts",
+		"Now:      ended: ready to merge: https://github.com/o/r/pull/9",
+		"Last:     round 2: ready-to-merge, 0 blocking · $1.75",
+	} {
+		if !strings.Contains(head, want) {
+			t.Errorf("the header lacks %q:\n%s", want, head)
+		}
+	}
+	// A run that asks says so, and a running turn says what it is for.
+	g := newFixture(t).asking()
+	if head := strings.Join(screen(g.app(true, 160, 40))[:6], "\n"); !strings.Contains(head, "Now:      waits on your answers to questions 1 and 2") {
+		t.Errorf("asking:\n%s", head)
+	}
+	r := newFixture(t).running()
+	if head := strings.Join(screen(r.app(true, 160, 40))[:6], "\n"); !strings.Contains(head, "Now:      turn 1, lead: Clarify: read the issue") {
+		t.Errorf("running:\n%s", head)
+	}
+}
+
+// sgr matches an SGR sequence, and its parameters.
+var sgr = regexp.MustCompile(`\x1b\[([0-9;:]*)m`)
+
+// marked lists the lines that set the SGR attribute attr.
+func marked(lines []string, attr string) []int {
+	var at []int
+	for i, l := range lines {
+		for _, m := range sgr.FindAllStringSubmatch(l, -1) {
+			if slices.Contains(strings.Split(m[1], ";"), attr) {
+				at = append(at, i)
+				break
+			}
+		}
+	}
+	return at
+}
+
+// On a terminal that shows no colors, as under $NO_COLOR, the cursor's row
+// is still marked. Bubble Tea drops the colors and keeps the attributes, so
+// the row is reverse video in the pane that has the keys, and underlined in
+// the other. With colors, its background marks it.
+func TestTheCursorShowsWithoutColors(t *testing.T) {
+	a := newFixture(t).shipRun().app(true, 120, 40)
+	press(a, "]")
+	// colorless is what a terminal with no colors gets of s.
+	colorless := func(s string) []string {
+		var b strings.Builder
+		w := &colorprofile.Writer{Forward: &b, Profile: colorprofile.ASCII}
+		if _, err := w.WriteString(s); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Split(b.String(), "\n")
+	}
+	turn := "1 lead     ready"
+	at := a.tl.events[a.log.current()].Time.Local().Format("15:04:05")
+	for _, p := range []colorprofile.Profile{colorprofile.TrueColor, colorprofile.ASCII} {
+		a.Update(tea.ColorProfileMsg{Profile: p})
+		nav, log := colorless(a.nav.view(true)), colorless(a.log.view(false))
+		reversed, underlined := marked(nav, "7"), marked(log, "4")
+		if p == colorprofile.TrueColor {
+			if len(reversed)+len(underlined) > 0 {
+				t.Errorf("with colors, attributes mark lines %v and %v", reversed, underlined)
+			}
+			continue
+		}
+		if len(reversed) != 1 || !strings.Contains(ansi.Strip(nav[reversed[0]]), turn) {
+			t.Errorf("the list's reverse-video lines are %v, want the one of %q:\n%s", reversed, turn, ansi.Strip(strings.Join(nav, "\n")))
+		}
+		if len(underlined) != 1 || !strings.HasPrefix(ansi.Strip(log[underlined[0]]), at) {
+			t.Errorf("the log's underlined lines are %v, want the one of the event at %s", underlined, at)
+		}
+		for _, l := range append(nav, log...) {
+			if strings.Contains(l, "48;") {
+				t.Fatalf("the colorless lines keep a background: %q", l)
+			}
+		}
+	}
+}
+
+// A line longer than the input scrolls, so the end being typed stays in
+// view, on a terminal that shrinks under it too.
+func TestTheInputLineScrolls(t *testing.T) {
+	a := newFixture(t).running().app(true, 120, 40)
+	press(a, "i")
+	typeIn(a, strings.Repeat("y", 299)+"Z")
+	for _, w := range []int{120, 64} {
+		a.Update(tea.WindowSizeMsg{Width: w, Height: 40})
+		rows := screen(a)
+		line := rows[len(rows)-4] // the input's row, over its frame's bottom, the status line and the footer
+		if !strings.Contains(line, "yZ") || !strings.HasPrefix(strings.TrimLeft(line, "│ "), "lead> ") {
+			t.Errorf("%d wide: the input shows %q", w, line)
+		}
+	}
+}

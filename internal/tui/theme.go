@@ -1,0 +1,192 @@
+package tui
+
+import (
+	"image/color"
+
+	"charm.land/lipgloss/v2"
+	"github.com/blairham/tuikit/theme"
+
+	"github.com/pinpredict/kingpin/internal/console"
+	"github.com/pinpredict/kingpin/internal/profile"
+)
+
+// The TUI keeps tuikit's k9s layout and takes Hangman's colors, which are
+// mdterm's dark theme: Catppuccin Mocha, with mdterm's own grays for frames
+// and rules. Each of k9s's saturated colors gives way to the pastel nearest
+// its role: orange labels to peach, aqua and dodger blue to blue, fuchsia to
+// mauve, yellow, red and green to Catppuccin's own.
+var (
+	colorCrust    = lipgloss.Color("#11111B") // the text on the cursor's bar
+	colorBase     = lipgloss.Color("#1E1E2E") // the background
+	colorSurface1 = lipgloss.Color("#45475A") // tuikit's selection; the cursor's row in the pane without the keys
+	colorOverlay0 = lipgloss.Color("#6C7086")
+	colorOverlay1 = lipgloss.Color("#7F849C") // muted text
+	colorSubtext0 = lipgloss.Color("#A6ADC8")
+	colorText     = lipgloss.Color("#CDD6F4")
+	colorBlue     = lipgloss.Color("#89B4FA")
+	colorSky      = lipgloss.Color("#89DCEB")
+	colorTeal     = lipgloss.Color("#94E2D5")
+	colorMauve    = lipgloss.Color("#CBA6F7")
+	colorMaroon   = lipgloss.Color("#EBA0AC")
+	colorRed      = lipgloss.Color("#F38BA8")
+	colorPeach    = lipgloss.Color("#FAB387")
+	colorYellow   = lipgloss.Color("#F9E2AF")
+	colorGreen    = lipgloss.Color("#A6E3A1")
+	colorFrame    = lipgloss.Color("#6C7086") // the frame of a pane that does not have focus
+)
+
+// newTheme is Hangman's theme.
+func newTheme() theme.Theme {
+	t := theme.Default()
+	t.Bg = colorBase
+	t.Border = colorBlue
+	t.BorderFocus = colorFrame
+	t.Accent = colorBlue
+	t.AccentAlt = colorMauve
+	t.AccentBold = colorPeach
+	t.Logo = colorPeach
+	t.Label = colorPeach
+	t.Value = colorText
+	t.Muted = colorOverlay1
+	t.Prompt = colorPeach
+	t.PromptText = colorBase
+	t.Filter = colorTeal
+	t.CommandBorder = colorSky
+	t.InputText = colorText
+	t.Suggestion = colorOverlay0
+	t.Selection = colorSurface1
+	t.SelectionText = colorText
+	t.Mark = colorGreen
+	t.MenuKey = colorBlue
+	t.MenuNumKey = colorMauve
+	t.MenuText = colorOverlay1
+	t.TableText = colorText
+	t.TableHeader = colorBlue
+	t.LogText = colorText
+	t.BreadcrumbBg = colorBlue
+	t.BreadcrumbFg = colorBase
+	t.BreadcrumbActive = colorPeach
+	t.ChartPrimary = colorGreen
+	t.ChartSecondary = colorPeach
+	t.HelpTitle = colorMaroon
+	t.HelpSection = colorGreen
+	t.HelpDesc = colorSubtext0
+	t.HelpBorder = colorBlue
+	t.DialogText = colorSubtext0
+	t.DialogButtonFocus = colorBlue
+	t.DialogButtonFocusText = colorBase
+	t.DialogLabel = colorText
+	t.DialogField = colorText
+	t.Status = theme.StatusColors{OK: colorGreen, Warn: colorYellow, Error: colorRed, Info: colorBlue}
+	t.Rebuild()
+	return t
+}
+
+// paletteColor is the color the TUI shows each of the console's styles in:
+// the one in Hangman's palette nearest the terminal color it is named for.
+var paletteColor = map[console.Style]color.Color{
+	console.StyleDim:     colorOverlay1,
+	console.StyleRed:     colorRed,
+	console.StyleGreen:   colorGreen,
+	console.StyleYellow:  colorYellow,
+	console.StyleBlue:    colorBlue,
+	console.StyleMagenta: colorMauve,
+	console.StyleCyan:    colorTeal,
+	console.StyleStep:    colorGreen,
+	console.StyleAsk:     colorYellow,
+	console.StyleAlarm:   colorRed,
+}
+
+// bold are the console's styles that are bold.
+var bold = map[console.Style]bool{
+	console.StyleBold:  true,
+	console.StyleStep:  true,
+	console.StyleAsk:   true,
+	console.StyleAlarm: true,
+}
+
+type styles struct {
+	t      theme.Theme
+	normal lipgloss.Style
+	muted  lipgloss.Style
+	accent lipgloss.Style
+	alt    lipgloss.Style
+	label  lipgloss.Style
+	value  lipgloss.Style
+	header lipgloss.Style
+	warn   lipgloss.Style
+	bad    lipgloss.Style
+	good   lipgloss.Style
+	ask    lipgloss.Style
+	// mono is a terminal that shows no colors, as under $NO_COLOR: the
+	// cursor's row is marked with attributes, which Bubble Tea keeps when
+	// it drops the colors.
+	mono bool
+}
+
+func newStyles(t theme.Theme) styles {
+	return styles{
+		t:      t,
+		normal: t.On(colorText),
+		muted:  t.On(colorOverlay1),
+		// Headings are bold, as in Hangman; text, values and warnings
+		// are not, so they read softly.
+		accent: t.On(colorBlue).Bold(true),
+		alt:    t.On(colorMauve).Bold(true),
+		label:  t.InfoLabel,
+		value:  t.On(colorText),
+		header: t.On(colorBlue).Bold(true),
+		warn:   t.On(colorYellow),
+		bad:    t.On(colorRed).Bold(true),
+		good:   t.On(colorGreen),
+		ask:    t.On(colorYellow).Bold(true),
+	}
+}
+
+// painter paints the console's styles in the palette, on bg: the theme's
+// background, or a cursor's.
+func (s *styles) painter(bg color.Color) console.Painter {
+	return func(text string, st console.Style) string {
+		if text == "" {
+			return ""
+		}
+		return s.style(st, bg).Render(text)
+	}
+}
+
+// style is the lipgloss style of one of the console's styles, on bg.
+func (s *styles) style(st console.Style, bg color.Color) lipgloss.Style {
+	fg, ok := paletteColor[st]
+	if !ok {
+		fg = colorText
+	}
+	return lipgloss.NewStyle().Foreground(fg).Background(bg).Bold(bold[st])
+}
+
+// markCursor marks the cursor's row when the terminal shows no colors:
+// reverse video in the pane that has the keys, and an underline in the
+// other. With colors, the row's background marks it.
+func (s *styles) markCursor(line string, focused bool) string {
+	if !s.mono {
+		return line
+	}
+	seq := "\x1b[4m"
+	if focused {
+		seq = "\x1b[1;7m"
+	}
+	return theme.ReassertBackground(seq+line, seq) + "\x1b[m"
+}
+
+// roleColor is a role's color.
+func roleColor(role string) color.Color {
+	if role == "" {
+		role = "kingpin"
+	}
+	if c, ok := paletteColor[console.RoleStyle(role)]; ok {
+		return c
+	}
+	return colorText
+}
+
+// roles are the roles in the order the TUI lists them.
+var roles = []string{profile.Lead, profile.Sidekick, profile.Reviewer}

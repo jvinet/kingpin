@@ -1,0 +1,1047 @@
+// Package tui is kingpin's full-screen terminal interface to a run: the
+// run's timeline in one pane, its events in another, and a line at the
+// bottom to talk to the lead and the sidekick. `kingpin ship`, `review` and
+// `resume` open it on a terminal to drive the run they start; `kingpin
+// watch` opens it on any run.
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/blairham/tuikit/chrome"
+	"github.com/blairham/tuikit/theme"
+	"github.com/charmbracelet/colorprofile"
+
+	"github.com/pinpredict/kingpin/internal/flow"
+	"github.com/pinpredict/kingpin/internal/harness"
+	"github.com/pinpredict/kingpin/internal/profile"
+	"github.com/pinpredict/kingpin/internal/run"
+)
+
+// Options attach the TUI to a run.
+type Options struct {
+	Dir *run.Dir
+	// Foreground says the TUI runs in the process that runs the run's loop:
+	// Ctrl-C stops the running turn, :takeover hands the terminal to a
+	// session, and leaving stops the loop. Otherwise the TUI watches a run
+	// that another process may be running, and leaving ends only the TUI.
+	Foreground bool
+	// Leave stops the loop, in the foreground. The run stops, and kingpin
+	// resume goes on with it.
+	Leave func()
+	// Cancel ends the run, and says what it did: through the loop when one
+	// runs the run, or itself when none does.
+	Cancel func() (string, error)
+}
+
+// Modes of the input line, as the line console has them.
+const (
+	modeNormal    = iota
+	modeAnswering // answers to the lead's questions, one per line
+	modeStopped   // a Ctrl-C stopped a turn: a message, Enter, :takeover or :cancel
+	modeExit      // a Ctrl-C with no turn running: a second one leaves
+)
+
+// Panes that take keys.
+const (
+	focusNav = iota
+	focusLog
+)
+
+type (
+	changedMsg  struct{}
+	tickMsg     struct{}
+	pollMsg     struct{}
+	takeoverMsg struct {
+		ctx  context.Context
+		argv []string
+		dir  string
+		done chan error
+	}
+	takeoverDoneMsg struct {
+		err  error
+		done chan error
+	}
+	interruptMsg struct{}
+	loopDoneMsg  struct{ err error }
+	canceledMsg  struct {
+		said string
+		err  error
+	}
+)
+
+// App is the TUI's Bubble Tea model.
+type App struct {
+	opts   Options
+	dir    *run.Dir
+	t      theme.Theme
+	st     styles
+	chrome chrome.Chrome
+	now    func() time.Time
+
+	tl      *timeline
+	nav     *navPane
+	log     *logPane
+	feed    feed
+	state   *run.State // run.json, as last read
+	loopPID int        // the loop running the run, or 0
+
+	input     *inputLine
+	command   *chrome.CommandBar
+	filter    *chrome.FilterBar
+	modal     *chrome.Modal
+	onModal   func() (string, tea.Cmd)
+	detail    *detail
+	searching bool // the filter bar searches the detail view
+	focus     int
+	typing    bool // the input line has the keys
+	showHelp  bool
+
+	mode    int
+	running string // the role whose turn runs
+	stopped string // the role a Ctrl-C stopped
+	pending *run.Pending
+	open    []int
+	answers []run.Answer
+
+	flash    string
+	flashLvl chrome.StatusBarLevel
+	flashEnd time.Time // when the flash goes; zero: when another replaces it
+
+	width, height int
+	leaving       bool // the loop is stopping, and the TUI ends when it has
+	loopDone      bool // the foreground loop has returned
+	loopErr       error
+
+	handing  atomic.Bool   // the terminal is handed to a session
+	changed  chan struct{} // the loop logged an event
+	wake     chan struct{} // to the loop: a message waits in inbox/
+	msgs     chan tea.Msg  // from other goroutines: Takeover, Interrupt, LoopDone
+	finished chan struct{} // closed when Run returns
+
+	progOpts []tea.ProgramOption // tests run the program on pipes, not a terminal
+}
+
+// New builds the TUI for a run and reads what the run has logged so far.
+func New(opts Options) *App {
+	t := newTheme()
+	a := &App{
+		opts:     opts,
+		dir:      opts.Dir,
+		t:        t,
+		st:       newStyles(t),
+		chrome:   chrome.New(chrome.Config{Theme: t, InfoLabelWidth: maxInfoWidth}),
+		now:      time.Now,
+		tl:       newTimeline(),
+		feed:     feed{path: opts.Dir.File("events.jsonl")},
+		input:    newInput(t),
+		filter:   chrome.NewFilterBar(t, chrome.FilterBarOpts{Prompt: "/"}),
+		modal:    chrome.NewModal(t),
+		changed:  make(chan struct{}, 1),
+		wake:     make(chan struct{}, 1),
+		msgs:     make(chan tea.Msg),
+		finished: make(chan struct{}),
+	}
+	a.nav = newNav(a.tl, &a.st, func() time.Time { return a.now() })
+	a.log = &logPane{tl: a.tl, st: &a.st}
+	a.command = chrome.NewCommandBar(t, chrome.CommandBarOpts{SuggestFn: a.suggestCommands})
+	a.input.suggest = a.suggestInput
+	a.loadState()
+	evs, _ := a.feed.read()
+	for _, e := range evs {
+		a.follow(e, a.tl.add(e), false)
+	}
+	a.nav.rebuild()
+	a.log.show(a.nav.selection())
+	if a.loopPID == 0 && !opts.Foreground {
+		// No loop runs a turn, or waits on a stopped one.
+		a.running, a.mode = "", modeNormal
+	}
+	a.checkQuestions(false)
+	return a
+}
+
+// Init starts the clock, and the reading of the run's events.
+func (a *App) Init() tea.Cmd {
+	cmds := []tea.Cmd{tick(), a.listen()}
+	if a.opts.Foreground {
+		cmds = append(cmds, a.waitChange())
+	} else {
+		cmds = append(cmds, poll())
+	}
+	if a.mode == modeAnswering {
+		cmds = append(cmds, a.startTyping(""))
+	}
+	return tea.Batch(cmds...)
+}
+
+func tick() tea.Cmd {
+	return tea.Tick(time.Second, func(time.Time) tea.Msg { return tickMsg{} })
+}
+
+// pollEvery is how often a TUI that watches a run reads its events.
+const pollEvery = 250 * time.Millisecond
+
+func poll() tea.Cmd {
+	return tea.Tick(pollEvery, func(time.Time) tea.Msg { return pollMsg{} })
+}
+
+func (a *App) waitChange() tea.Cmd {
+	ch, finished := a.changed, a.finished
+	return func() tea.Msg {
+		select {
+		case <-ch:
+			return changedMsg{}
+		case <-finished:
+			return nil
+		}
+	}
+}
+
+// Update handles a message, then fits the panes to the screen.
+func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	cmd := a.update(msg)
+	a.syncInput()
+	a.layout()
+	return a, cmd
+}
+
+func (a *App) update(msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
+	case outsideMsg:
+		return tea.Batch(a.update(msg.m), a.listen())
+	case tea.WindowSizeMsg:
+		a.width, a.height = msg.Width, msg.Height
+		return nil
+	case tea.ColorProfileMsg:
+		a.st.mono = msg.Profile <= colorprofile.ASCII
+		return nil
+	case changedMsg:
+		a.pull()
+		return a.waitChange()
+	case pollMsg:
+		a.pull()
+		return poll()
+	case tickMsg:
+		a.loadState()
+		if !a.flashEnd.IsZero() && a.now().After(a.flashEnd) {
+			a.flash, a.flashEnd = "", time.Time{}
+		}
+		return tick()
+	case takeoverMsg:
+		return a.takeover(msg)
+	case takeoverDoneMsg:
+		a.handing.Store(false)
+		msg.done <- msg.err
+		a.say(chrome.LevelInfo, true, "Back in kingpin.")
+		return nil
+	case interruptMsg:
+		return a.ctrlC()
+	case canceledMsg:
+		if msg.err != nil {
+			a.say(chrome.LevelError, true, "cancel: %v", msg.err)
+			return nil
+		}
+		a.say(chrome.LevelInfo, true, "%s", oneLine(msg.said))
+		a.nudge()
+		return nil
+	case loopDoneMsg:
+		a.loopDone, a.loopErr = true, msg.err
+		a.pull()
+		a.loadState()
+		if a.leaving {
+			return tea.Quit
+		}
+		a.say(chrome.LevelInfo, false, "%s :q quits.", a.outcome())
+		return nil
+	case tea.KeyPressMsg:
+		if a.tooSmall() {
+			return a.tooSmallKey(msg)
+		}
+		return a.key(msg)
+	case tea.PasteMsg:
+		switch {
+		case a.command.Active():
+			_, cmd := a.command.Update(msg, a.runCommand)
+			return cmd
+		case a.filter.Active():
+			_, cmd := a.filter.Update(msg, a.onFilter)
+			return cmd
+		case a.typing:
+			return a.input.update(msg)
+		}
+		return nil
+	}
+	return a.forward(msg)
+}
+
+// forward passes a message that is not a key, such as a cursor's blink, to
+// what has the keys.
+func (a *App) forward(msg tea.Msg) tea.Cmd {
+	switch {
+	case a.command.Active():
+		_, cmd := a.command.Update(msg, a.runCommand)
+		return cmd
+	case a.filter.Active():
+		_, cmd := a.filter.Update(msg, a.onFilter)
+		return cmd
+	case a.typing:
+		return a.input.update(msg)
+	}
+	return nil
+}
+
+// pull reads the events the run logged since the last read.
+func (a *App) pull() {
+	evs, err := a.feed.read()
+	if err != nil {
+		a.say(chrome.LevelError, true, "reading the run's events: %v", err)
+		return
+	}
+	if len(evs) == 0 {
+		return
+	}
+	questions := false
+	for _, e := range evs {
+		i := a.tl.add(e)
+		a.log.added(i, a.nav.holds(i))
+		a.follow(e, i, true)
+		questions = questions || e.Kind == flow.KindQuestions
+	}
+	a.nav.rebuild()
+	a.loadState()
+	if questions {
+		a.checkQuestions(true)
+	}
+}
+
+// follow follows the run in its events: which role's turn runs, and when
+// the run waits on a stopped turn.
+func (a *App) follow(e harness.Event, _ int, live bool) {
+	switch e.Kind {
+	case flow.KindTurn:
+		// A turn starts: the run waits neither on answers nor on a
+		// stopped turn.
+		a.running = e.Role
+		if a.mode != modeNormal {
+			a.mode = modeNormal
+			a.clearSticky()
+		}
+	case flow.KindTurnEnd:
+		a.running = ""
+	case flow.KindAnswers:
+		if a.mode == modeAnswering {
+			a.mode = modeNormal
+			a.clearSticky()
+		}
+	case flow.KindPaused:
+		if a.mode != modeStopped {
+			a.mode, a.stopped = modeStopped, e.Role
+			if live {
+				a.say(chrome.LevelWarn, false, "%s", stoppedHelp(e.Role, a.opts.Foreground))
+			}
+		}
+	case flow.KindLoop, flow.KindStopped, flow.KindEnded:
+		a.running = ""
+		if e.Kind != flow.KindLoop && a.mode != modeNormal {
+			a.mode = modeNormal
+			a.clearSticky()
+		}
+	}
+}
+
+// checkQuestions starts answering when the run waits on open questions it
+// was not already answered on.
+func (a *App) checkQuestions(live bool) {
+	p := a.state.Waiting
+	if p == nil || len(p.Open()) == 0 || a.state.Status == run.Ended {
+		return
+	}
+	if a.mode == modeAnswering && a.pending != nil && a.pending.N == p.N {
+		return
+	}
+	a.pending, a.open, a.answers = p, p.Open(), nil
+	a.mode = modeAnswering
+	a.say(chrome.LevelWarn, false, "The lead asks: answer %s in the line below, one at a time; an empty answer takes the lead's recommendation. :takeover lead talks it through instead.", numbers(a.open))
+	if live && a.detail == nil && !a.command.Active() && !a.filter.Active() && !a.modal.Active() {
+		a.typing = true
+		a.input.focus()
+	}
+}
+
+// loadState reads run.json, and whether a loop runs the run.
+func (a *App) loadState() {
+	if st, err := a.dir.Load(); err == nil {
+		a.state = st
+	} else if a.state == nil {
+		a.state = &run.State{ID: a.dir.ID}
+	}
+	a.loopPID = a.dir.LoopPID()
+}
+
+// say flashes a line in the status bar: for a while, or, sticky, until
+// another replaces it.
+func (a *App) say(level chrome.StatusBarLevel, brief bool, format string, args ...any) {
+	a.flash, a.flashLvl = fmt.Sprintf(format, args...), level
+	a.flashEnd = time.Time{}
+	if brief {
+		a.flashEnd = a.now().Add(flashFor)
+	}
+}
+
+// flashFor is how long a brief flash stays.
+const flashFor = 8 * time.Second
+
+// clearSticky clears a flash that stays until it is replaced: what it said
+// about a mode no longer holds.
+func (a *App) clearSticky() {
+	if a.flashEnd.IsZero() {
+		a.flash = ""
+	}
+}
+
+func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
+	k := msg.String()
+	if k == "ctrl+c" && !a.modal.Active() {
+		return a.ctrlC()
+	}
+	switch {
+	case a.modal.Active():
+		_, cmd := a.modal.Update(msg, a.modalDispatch)
+		return cmd
+	case a.command.Active():
+		_, cmd := a.command.Update(msg, a.runCommand)
+		return cmd
+	case a.filter.Active():
+		_, cmd := a.filter.Update(msg, a.onFilter)
+		return cmd
+	case a.typing:
+		return a.inputKey(msg)
+	}
+	switch k {
+	case chrome.KeyToggleHeader:
+		a.chrome.ToggleHeader()
+		return nil
+	case chrome.KeyToggleCrumbs:
+		a.chrome.ToggleCrumbs()
+		return nil
+	}
+	if a.showHelp {
+		a.showHelp = false // any other key closes the help
+		return nil
+	}
+	switch k {
+	case "?":
+		a.showHelp = true
+		return nil
+	case ":":
+		return a.command.Open()
+	case "/":
+		a.searching = a.detail != nil
+		if a.searching {
+			return a.filter.OpenWith(a.detail.view.SearchExpr())
+		}
+		return a.filter.OpenWith(a.log.expr)
+	case "i":
+		return a.startTyping("")
+	case "@":
+		return a.startTyping("@")
+	}
+	if a.detail != nil {
+		return a.detailKey(k)
+	}
+	switch k {
+	case "tab", "shift+tab":
+		a.focus = 1 - a.focus
+	case "[", "]":
+		d := 1
+		if k == "[" {
+			d = -1
+		}
+		if a.nav.turn(d) {
+			a.selected()
+		}
+	case "w":
+		a.log.wrap = !a.log.wrap
+		a.log.reveal()
+	case "p":
+		a.openTurnFile("prompt.md")
+	case "r":
+		a.openTurnFile("reply.md")
+	case "f":
+		a.openReview()
+	case "esc":
+		if a.log.expr != "" {
+			a.filter.Clear()
+			a.log.setFilter("")
+		}
+	case "q":
+		return a.quitKey()
+	default:
+		if a.focus == focusNav {
+			a.navKey(k)
+		} else {
+			a.logKey(k)
+		}
+	}
+	return nil
+}
+
+// navKey moves in the timeline; the log follows the selection.
+func (a *App) navKey(k string) {
+	half := max(a.nav.height/2, 1)
+	switch k {
+	case "j", "down":
+		a.nav.move(1)
+	case "k", "up":
+		a.nav.move(-1)
+	case "g", "home":
+		a.nav.move(-len(a.nav.items))
+	case "G", "end":
+		a.nav.move(len(a.nav.items))
+	case "ctrl+d", "ctrl+f", "pgdown":
+		a.nav.move(half)
+	case "ctrl+u", "ctrl+b", "pgup":
+		a.nav.move(-half)
+	case "h", "left":
+		a.nav.collapse()
+	case "l", "right":
+		a.nav.expand()
+	case "space":
+		a.nav.toggle()
+	case "enter":
+		if it := a.nav.item(); it.g != nil && it.r == nil && !a.nav.leaf(it.g) {
+			a.nav.toggle()
+		} else {
+			a.focus = focusLog
+		}
+		return
+	default:
+		return
+	}
+	a.selected()
+}
+
+// selected shows the selection's events in the log.
+func (a *App) selected() { a.log.show(a.nav.selection()) }
+
+func (a *App) logKey(k string) {
+	page := a.log.body()
+	switch k {
+	case "j", "down":
+		a.log.move(1)
+	case "k", "up":
+		a.log.move(-1)
+	case "g", "home":
+		a.log.home()
+	case "G", "end":
+		a.log.end()
+	case "ctrl+f", "pgdown":
+		a.log.move(page)
+	case "ctrl+b", "pgup":
+		a.log.move(-page)
+	case "ctrl+d":
+		a.log.move(max(page/2, 1))
+	case "ctrl+u":
+		a.log.move(-max(page/2, 1))
+	case "enter":
+		if i := a.log.current(); i >= 0 {
+			a.detail = eventDetail(&a.st, a.tl.events[i])
+		}
+	}
+}
+
+func (a *App) detailKey(k string) tea.Cmd {
+	switch k {
+	case "esc", "q":
+		if a.detail.view.SearchExpr() != "" && k == "esc" {
+			a.detail.view.SetSearch("")
+			return nil
+		}
+		a.detail = nil
+	case "n":
+		a.detail.view.NextMatch()
+	case "N":
+		a.detail.view.PrevMatch()
+	default:
+		a.detail.view.HandleScrollKey(k)
+	}
+	return nil
+}
+
+// onFilter filters the log, or searches the open text, as it is typed.
+func (a *App) onFilter(v string) {
+	if a.searching && a.detail != nil {
+		a.detail.view.SetSearch(v)
+		if v != "" {
+			a.detail.view.NextMatch()
+		}
+		return
+	}
+	a.log.setFilter(v)
+}
+
+// startTyping gives the keys to the input line, with text typed.
+func (a *App) startTyping(text string) tea.Cmd {
+	a.typing = true
+	if text != "" {
+		a.input.setValue(a.input.value() + text)
+	}
+	return a.input.focus()
+}
+
+func (a *App) inputKey(msg tea.KeyPressMsg) tea.Cmd {
+	switch msg.String() {
+	case "esc":
+		a.typing = false
+		a.input.blur()
+		return nil
+	case ":":
+		// On an empty line, a colon starts a command, as it does when the
+		// line does not have the keys: after a Ctrl-C, :takeover and
+		// :cancel are typed with the line open. Later in a line, it is
+		// text.
+		if a.input.value() == "" {
+			return a.command.Open()
+		}
+	}
+	text, sent, cmd := a.input.key(msg)
+	if sent {
+		a.submit(text)
+	}
+	return cmd
+}
+
+// consoleCommands are the line console's commands, which the TUI takes
+// after : instead.
+var consoleCommands = map[string]bool{"/cancel": true, "/exit": true, "/quit": true, "/takeover": true, "/help": true}
+
+// submit acts on a line typed in the input line, as the line console acts on
+// a line typed at its prompt.
+func (a *App) submit(text string) {
+	if f := strings.Fields(text); len(f) > 0 && consoleCommands[f[0]] {
+		a.input.setValue(text)
+		a.say(chrome.LevelWarn, true, "Commands go after a colon: press esc, then type :%s", strings.TrimPrefix(text, "/"))
+		return
+	}
+	if a.state.Status == run.Ended {
+		if text != "" {
+			a.say(chrome.LevelError, true, "The run has ended: %s", a.state.Reason)
+		}
+		return
+	}
+	switch a.mode {
+	case modeAnswering:
+		a.answer(text)
+		return
+	case modeStopped:
+		a.continueStopped(text)
+		return
+	}
+	a.mode = modeNormal
+	if text == "" {
+		return
+	}
+	to := profile.Lead
+	for _, r := range roles {
+		if rest, ok := strings.CutPrefix(text, "@"+r); ok && (rest == "" || rest[0] == ' ') {
+			to, text = r, strings.TrimSpace(rest)
+		}
+	}
+	switch {
+	case to == profile.Reviewer:
+		a.say(chrome.LevelError, true, "The reviewer takes no messages: a review a person steered is no longer an independent sample.")
+		return
+	case to == profile.Sidekick && a.state.Bindings.Sidekick == nil:
+		a.say(chrome.LevelError, true, "This run has no sidekick.")
+		return
+	case text == "":
+		return
+	}
+	if !a.post(run.Message{Kind: run.MsgSteer, To: to, Text: text}) {
+		return
+	}
+	switch {
+	case a.loopPID == 0 && !a.opts.Foreground:
+		a.say(chrome.LevelInfo, true, "→ %s: no loop runs the run; the message waits for kingpin resume, at the top of its next turn", to)
+	case a.running == to:
+		a.say(chrome.LevelInfo, true, "→ %s: its turn stops, and goes on with your message", to)
+	default:
+		a.say(chrome.LevelInfo, true, "→ %s: the message waits at the top of its next turn", to)
+	}
+}
+
+// answer takes an answer to the open question it is on, and sends them all
+// after the last.
+func (a *App) answer(text string) {
+	a.answers = append(a.answers, run.Answer{Answer: text, Default: text == ""})
+	if len(a.answers) < len(a.open) {
+		return
+	}
+	if !a.post(run.Message{Kind: run.MsgAnswers, Questions: a.pending.N, Answers: a.answers}) {
+		a.answers = a.answers[:len(a.answers)-1]
+		return
+	}
+	a.mode = modeNormal
+	where := "to the lead"
+	if a.loopPID == 0 && !a.opts.Foreground {
+		where = "; no loop runs the run: kingpin resume delivers them"
+	}
+	a.say(chrome.LevelInfo, true, "Sent %s %s.", plural(len(a.answers), "answer", "answers"), where)
+}
+
+// continueStopped goes on with a stopped turn: with a message, or with only
+// the note that it was stopped.
+func (a *App) continueStopped(text string) {
+	if text == "" {
+		if a.post(run.Message{Kind: run.MsgContinue}) {
+			a.mode = modeNormal
+			a.say(chrome.LevelInfo, true, "The %s goes on.", a.stopped)
+		}
+		return
+	}
+	if a.stopped == profile.Reviewer {
+		a.say(chrome.LevelError, true, "The reviewer takes no messages: press Enter on an empty line to continue its turn, or type :cancel.")
+		return
+	}
+	if a.post(run.Message{Kind: run.MsgSteer, To: a.stopped, Text: text}) {
+		a.mode = modeNormal
+		a.say(chrome.LevelInfo, true, "The %s goes on with your message.", a.stopped)
+	}
+}
+
+// post leaves a message for the loop in inbox/, and wakes it.
+func (a *App) post(m run.Message) bool {
+	if err := a.dir.Post(m); err != nil {
+		a.say(chrome.LevelError, true, "kingpin: %v", err)
+		return false
+	}
+	a.nudge()
+	return true
+}
+
+// nudge wakes a foreground loop: a message waits in inbox/.
+func (a *App) nudge() {
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
+}
+
+// ctrlC stops the running turn, and a second one leaves, as at the line
+// console. A TUI that watches a run, or whose loop has returned, leaves at
+// once.
+func (a *App) ctrlC() tea.Cmd {
+	if a.handing.Load() {
+		return nil // it was for the session that has the terminal
+	}
+	switch {
+	case !a.opts.Foreground || a.loopDone:
+		return tea.Quit
+	case a.leaving:
+		return nil
+	case a.mode == modeStopped || a.mode == modeExit:
+		return a.leave()
+	case a.running != "":
+		if !a.post(run.Message{Kind: run.MsgInterrupt}) {
+			return nil
+		}
+		a.mode, a.stopped = modeStopped, a.running
+		a.say(chrome.LevelWarn, false, "%s", stoppedHelp(a.stopped, true))
+		// The input line takes the keys, as the console's prompt does: a
+		// message, or Enter, goes on with the turn.
+		return a.startTyping("")
+	default:
+		a.mode = modeExit
+		a.say(chrome.LevelWarn, false, "No turn is running. Ctrl-C again leaves the run for kingpin resume.")
+	}
+	return nil
+}
+
+func stoppedHelp(role string, foreground bool) string {
+	if role == profile.Reviewer {
+		return "The reviewer's turn is stopped: Enter on an empty line continues it, or :cancel ends the run. The reviewer takes no messages. Ctrl-C again leaves the run for kingpin resume."
+	}
+	takeover := ""
+	if foreground {
+		takeover = ", :takeover hands it to you"
+	}
+	return fmt.Sprintf("The %s's turn is stopped: a message continues it with the message, Enter on an empty line continues it%s, and :cancel ends the run. Ctrl-C again leaves the run for kingpin resume.", role, takeover)
+}
+
+// leave leaves: in the foreground, it stops the loop, and the TUI ends once
+// the loop has.
+func (a *App) leave() tea.Cmd {
+	if !a.opts.Foreground || a.loopDone {
+		return tea.Quit
+	}
+	if !a.leaving {
+		a.leaving = true
+		a.say(chrome.LevelWarn, false, "Leaving: stopping the loop. kingpin resume goes on with the run.")
+		if a.opts.Leave != nil {
+			a.opts.Leave()
+		}
+	}
+	return nil
+}
+
+// quitKey quits on q when quitting stops nothing.
+func (a *App) quitKey() tea.Cmd {
+	if !a.opts.Foreground || a.loopDone {
+		return tea.Quit
+	}
+	a.say(chrome.LevelInfo, true, "The loop is running: :q leaves the run for kingpin resume, and Ctrl-C stops the running turn.")
+	return nil
+}
+
+// runCommand runs a command typed after the colon.
+func (a *App) runCommand(value string) (string, tea.Cmd) {
+	f := strings.Fields(value)
+	arg := ""
+	if len(f) > 1 {
+		arg = f[1]
+	}
+	n, numErr := strconv.Atoi(arg)
+	switch f[0] {
+	case "q", "quit", "exit", "q!":
+		return "", a.leave()
+	case "help", "?":
+		a.showHelp = true
+	case "cancel":
+		a.confirmCancel()
+	case "takeover":
+		return a.takeoverCommand(arg)
+	case "continue":
+		if a.mode != modeStopped {
+			return "no turn is stopped", nil
+		}
+		a.continueStopped("")
+	case "all":
+		a.nav.selectID(allID)
+		a.selected()
+	case "round", "turn", "brief":
+		if numErr != nil {
+			return fmt.Sprintf(":%s takes a number", f[0]), nil
+		}
+		ok := false
+		switch f[0] {
+		case "round":
+			ok = a.nav.selectGroup(fmt.Sprintf("round-%d", n))
+		case "turn":
+			ok = a.nav.selectID("t" + strconv.Itoa(n))
+		case "brief":
+			ok = a.nav.selectBrief(n)
+		}
+		if !ok {
+			return fmt.Sprintf("the run has no %s %d yet", f[0], n), nil
+		}
+		a.selected()
+	case flow.StepSetup, flow.StepClarify, flow.StepImplement, flow.StepPublish:
+		if !a.nav.selectGroup(f[0]) {
+			return fmt.Sprintf("the run has no %s step yet", f[0]), nil
+		}
+		a.selected()
+	case "wrap":
+		a.log.wrap = !a.log.wrap
+	default:
+		return fmt.Sprintf("unknown command %q (try round 2, turn 3, brief 1, all, takeover, cancel, q)", f[0]), nil
+	}
+	return "", nil
+}
+
+// suggestCommands completes what is typed after the colon.
+func (a *App) suggestCommands(string) []string {
+	s := []string{"cancel", "help", "quit", "wrap", "all"}
+	if a.opts.Foreground {
+		s = append(s, "takeover lead")
+		if a.state.Bindings.Sidekick != nil {
+			s = append(s, "takeover sidekick")
+		}
+	}
+	if a.mode == modeStopped {
+		s = append(s, "continue")
+	}
+	for _, g := range a.tl.groups {
+		if g.round > 0 {
+			s = append(s, fmt.Sprintf("round %d", g.round))
+		} else {
+			s = append(s, g.key)
+		}
+	}
+	for _, r := range a.tl.turnRows() {
+		s = append(s, fmt.Sprintf("turn %d", r.turn))
+		if r.role == profile.Sidekick && r.task > 0 {
+			s = append(s, fmt.Sprintf("brief %d", r.task))
+		}
+	}
+	return s
+}
+
+// suggestInput completes the input line: a role to address, or an answer's
+// options and the lead's recommendation.
+func (a *App) suggestInput(string) []string {
+	if a.mode == modeAnswering && len(a.answers) < len(a.open) {
+		q := a.pending.Questions[a.open[len(a.answers)]]
+		s := append([]string(nil), q.Options...)
+		if q.Recommendation != "" && !slices.Contains(s, q.Recommendation) {
+			s = append(s, q.Recommendation)
+		}
+		return s
+	}
+	s := []string{"@lead "}
+	if a.state.Bindings.Sidekick != nil {
+		s = append(s, "@sidekick ")
+	}
+	return s
+}
+
+// syncInput names what Enter on the input line does.
+func (a *App) syncInput() {
+	p := "kingpin> "
+	ph := "press i to message the lead"
+	if a.typing {
+		ph = "a message for the lead; @sidekick for the sidekick"
+	}
+	switch {
+	case a.state.Status == run.Ended:
+		ph = "the run has ended"
+	case a.mode == modeAnswering && len(a.answers) < len(a.open):
+		q := a.pending.Questions[a.open[len(a.answers)]]
+		p = fmt.Sprintf("answer %d> ", a.open[len(a.answers)]+1)
+		ph = "empty takes the recommendation: " + oneLine(q.Recommendation)
+	case a.mode == modeStopped:
+		p = a.stopped + " (stopped)> "
+		ph = "a message continues the turn; Enter on an empty line continues it"
+	case a.running != "":
+		p = a.running + "> "
+	}
+	a.input.setPrompt(p)
+	a.input.in.Placeholder = ph
+}
+
+// confirmCancel asks before it ends the run. The run ends off the event
+// loop: with no loop to ask, ending it removes the worktree, which takes git
+// a moment.
+func (a *App) confirmCancel() {
+	a.ask(fmt.Sprintf("End run %s? It cannot be resumed after.", a.dir.ID), "End the run", func() (string, tea.Cmd) {
+		cancel := a.opts.Cancel
+		if cancel == nil {
+			return "kingpin cannot cancel this run from here", nil
+		}
+		a.say(chrome.LevelInfo, false, "Ending the run…")
+		return "", func() tea.Msg {
+			said, err := cancel()
+			return canceledMsg{said: said, err: err}
+		}
+	})
+}
+
+func (a *App) ask(prompt, ok string, onYes func() (string, tea.Cmd)) {
+	a.onModal = onYes
+	a.modal.Open(prompt, chrome.ModalOpts{Title: "Confirm", OkLabel: ok, CancelLabel: "Cancel"})
+}
+
+func (a *App) modalDispatch(yes bool) (string, tea.Cmd) {
+	f := a.onModal
+	a.onModal = nil
+	if yes && f != nil {
+		return f()
+	}
+	return "", nil
+}
+
+// takeoverCommand asks the loop to hand the terminal to a role's session.
+func (a *App) takeoverCommand(role string) (string, tea.Cmd) {
+	if !a.opts.Foreground {
+		return "a takeover needs the terminal that runs the loop: kingpin ship, review or resume", nil
+	}
+	if role == "" {
+		switch {
+		case a.mode == modeStopped:
+			role = a.stopped
+		case a.running != "":
+			role = a.running
+		default:
+			role = profile.Lead
+		}
+	}
+	if role != profile.Lead && role != profile.Sidekick {
+		return "takeover takes lead or sidekick: the reviewer cannot be taken over", nil
+	}
+	if !a.post(run.Message{Kind: run.MsgTakeover, To: role}) {
+		return "", nil
+	}
+	if a.mode == modeStopped {
+		a.mode = modeNormal
+	}
+	a.say(chrome.LevelInfo, true, "Handing the terminal to the %s's session…", role)
+	return "", nil
+}
+
+// takeover hands the terminal to a session until it exits.
+func (a *App) takeover(m takeoverMsg) tea.Cmd {
+	a.handing.Store(true)
+	h := &handover{ctx: m.ctx, argv: m.argv, dir: m.dir}
+	return tea.Exec(h, func(err error) tea.Msg { return takeoverDoneMsg{err: err, done: m.done} })
+}
+
+// handover runs a session's own interface on the terminal.
+type handover struct {
+	ctx            context.Context
+	argv           []string
+	dir            string
+	stdin          io.Reader
+	stdout, stderr io.Writer
+}
+
+func (h *handover) SetStdin(r io.Reader)  { h.stdin = r }
+func (h *handover) SetStdout(w io.Writer) { h.stdout = w }
+func (h *handover) SetStderr(w io.Writer) { h.stderr = w }
+
+func (h *handover) Run() error {
+	if len(h.argv) == 0 {
+		return errors.New("the session has no command to open it")
+	}
+	fmt.Fprintf(h.stdout, "\n--- %s, in %s. Exit it to give the terminal back to kingpin. ---\n", strings.Join(h.argv, " "), h.dir)
+	cmd := exec.CommandContext(h.ctx, h.argv[0], h.argv[1:]...)
+	cmd.Dir = h.dir
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = h.stdin, h.stdout, h.stderr
+	return cmd.Run()
+}
+
+// outcome says how the foreground loop ended.
+func (a *App) outcome() string {
+	st := a.state
+	switch {
+	case st.Status == run.Ended && st.Ready:
+		return st.Reason + "."
+	case st.Status == run.Ended:
+		return "The run ended: " + st.Reason + "."
+	case a.loopErr != nil && !errors.Is(a.loopErr, context.Canceled):
+		return fmt.Sprintf("The loop failed: %v. kingpin resume goes on with the run.", a.loopErr)
+	}
+	return fmt.Sprintf("The run stopped: %s. kingpin resume goes on with it.", st.Reason)
+}
+
+func numbers(idx []int) string {
+	if len(idx) == 1 {
+		return fmt.Sprintf("question %d", idx[0]+1)
+	}
+	var s []string
+	for _, i := range idx {
+		s = append(s, strconv.Itoa(i+1))
+	}
+	return "questions " + strings.Join(s[:len(s)-1], ", ") + " and " + s[len(s)-1]
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

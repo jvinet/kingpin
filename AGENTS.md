@@ -57,6 +57,7 @@ A run's files live under `$XDG_STATE_HOME/kingpin/runs/` (`$KINGPIN_STATE_DIR` o
 - `internal/review/` — the review contract, ported from ship_issue.py: the reviewer's prompt, the coverage check, findings, the verdict and the review comment.
 - `internal/profile/` — the config: profiles, role bindings, limits and prompt sets. The built-in prompt sets are under `prompts/` (`default`, `strong-lead`, `weak-lead`), embedded in the binary.
 - `internal/console/` — the foreground console of `ship`, `review` and `resume`, and the one-line event renderer that `watch` uses too (`render.go`, with its colors in `color.go`).
+- `internal/tui/` — the full-screen view, on tuikit and Bubble Tea. `tui.go`: what other goroutines call (`Run`, `Sink`, `Takeover`, `Interrupt`, `LoopDone`). `app.go`: the model, its keys, its `:` commands and the input line's modes. `timeline.go`: the events, filed by step, round and brief. `nav.go` and `log.go`: the timeline and events panes. `view.go`: the header, the frames, the help and `Keys`. `detail.go`: an event's, a turn's or a review's whole text. `feed.go`: reads `events.jsonl`. `theme.go`: Hangman's palette. `fixture_test.go` writes the run directories the tests read, and `program_test.go` runs the view as a Bubble Tea program on pipes.
 - `internal/git/` — the git operations kingpin does itself: the worktree and branch, every push, and checks on what agents committed.
 - `internal/github/` — GitHub through the `gh` CLI: the issue, the PR, its changed files, comments and checks.
 - `docs/design/architecture.md` — the design.
@@ -125,7 +126,7 @@ The console and `kingpin watch` color their lines on a terminal. Each role has a
 
 - `gofmt`, and `golangci-lint` v2.15.0 with `.golangci.yml`: errcheck, govet, staticcheck, unused, revive, gocritic, misspell (US spelling) and others. It must report 0 issues.
 - Pre-commit runs on every commit (`pre-commit install` once per clone): hygiene hooks, `go mod tidy`, golangci-lint, the Go version check (`go.mod` and `.tool-versions` must agree), gitleaks and yamllint.
-- Use the standard library first. The only direct dependencies are `golang.org/x/term` (the console) and `go.yaml.in/yaml/v3` (the config). A new one needs a reason in the PR.
+- Use the standard library first. The direct dependencies are `golang.org/x/term` (the console), `go.yaml.in/yaml/v3` (the config), and for the full-screen view, `github.com/blairham/tuikit`, the toolkit Hangman uses, with the Charm libraries it is built on (`charm.land/bubbletea/v2`, `lipgloss/v2` and `bubbles/v2`, `github.com/charmbracelet/x/ansi` and `colorprofile`). A new one needs a reason in the PR.
 - A person reads kingpin's errors in a terminal, often in the middle of a run. An error says what failed and what to do next.
 - Tests are deterministic: wait for a state, never for an interval.
 - Code, comments and messages use American English.
