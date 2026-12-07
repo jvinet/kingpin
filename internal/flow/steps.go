@@ -1,0 +1,983 @@
+package flow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/pinpredict/kingpin/internal/harness"
+	"github.com/pinpredict/kingpin/internal/profile"
+	"github.com/pinpredict/kingpin/internal/review"
+	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/pinpredict/kingpin/internal/status"
+)
+
+// How often the loop asks GitHub about checks.
+const (
+	settlePoll = 5 * time.Second
+	checksPoll = 20 * time.Second
+)
+
+// leadStep is one of the lead's steps: the status that ends it, and what its
+// turns are for.
+type leadStep struct {
+	step     string
+	terminal string
+	purpose  string
+	check    func(status.Reply) []string
+}
+
+func (l *Loop) leadCheck(s leadStep) func(status.Reply) []string {
+	return func(r status.Reply) []string {
+		switch r.Name {
+		case status.Questions:
+			_, p := status.CheckQuestions(r)
+			return p
+		case status.Delegate:
+			return status.CheckDelegate(r, l.st.Bindings.Sidekick != nil)
+		case s.terminal:
+			return s.check(r)
+		}
+		return []string{fmt.Sprintf("the status %q is not one this step takes: end with %s", r.Name, l.allowed(s.terminal))}
+	}
+}
+
+// leadLoop runs the lead's turns in a step, with the questions, delegations
+// and answers between them, until the lead ends with the step's own status.
+func (l *Loop) leadLoop(ctx context.Context, s leadStep) (status.Reply, error) {
+	for {
+		if l.st.Task != nil {
+			if err := l.runTask(ctx, s); err != nil {
+				return status.Reply{}, err
+			}
+			continue
+		}
+		if l.st.Waiting != nil {
+			if err := l.waitAnswers(ctx, s); err != nil {
+				return status.Reply{}, err
+			}
+			continue
+		}
+		r, err := l.exchange(ctx, turnSpec{role: profile.Lead, purpose: s.purpose, prompt: l.st.LeadInput, check: l.leadCheck(s)})
+		if err != nil {
+			return r, err
+		}
+		switch r.Name {
+		case status.Questions:
+			err = l.ask(ctx, r, s)
+		case status.Delegate:
+			err = l.delegate(ctx, r)
+		default:
+			return r, nil
+		}
+		if err != nil {
+			return r, err
+		}
+	}
+}
+
+// ask makes the run wait on the lead's questions. In an unattended run,
+// kingpin takes the lead's recommendation on every question it marked cheap,
+// and only the others wait.
+func (l *Loop) ask(ctx context.Context, r status.Reply, s leadStep) error {
+	qs, _ := status.CheckQuestions(r)
+	n := l.st.Turn.N
+	p := &run.Pending{N: n, Questions: qs.Questions}
+	if err := l.Dir.WriteJSON(filepath.Join(l.Dir.QuestionsDir(n), "questions.json"), p.Questions); err != nil {
+		return err
+	}
+	if l.st.Unattended {
+		p.Auto = make([]*run.Answer, len(qs.Questions))
+		for i, q := range qs.Questions {
+			if q.Cost == status.Cheap {
+				p.Auto[i] = &run.Answer{Answer: q.Recommendation, Default: true}
+			}
+		}
+	}
+	l.st.Turn, l.st.LeadInput = nil, ""
+	if len(p.Open()) == 0 {
+		return l.answered(ctx, p, nil, s)
+	}
+	l.st.Waiting, l.st.Status = p, run.Waiting
+	if err := l.save(); err != nil {
+		return err
+	}
+	l.event(harness.Event{Kind: KindQuestions, Role: profile.Lead, Text: RenderQuestions(p)})
+	return nil
+}
+
+// RenderQuestions prints a question set for a person.
+func RenderQuestions(p *run.Pending) string {
+	var b strings.Builder
+	for i, q := range p.Questions {
+		fmt.Fprintf(&b, "%d. %s\n", i+1, strings.TrimSpace(q.Question))
+		if len(q.Options) > 0 {
+			fmt.Fprintf(&b, "   Options: %s\n", strings.Join(q.Options, " | "))
+		}
+		fmt.Fprintf(&b, "   Recommendation: %s\n", oneLine(q.Recommendation))
+		cost := "a wrong guess is " + q.Cost + " to undo"
+		if q.Why != "" {
+			cost += ": " + oneLine(q.Why)
+		}
+		fmt.Fprintf(&b, "   (%s)\n", cost)
+		if i < len(p.Auto) && p.Auto[i] != nil {
+			b.WriteString("   Unattended: kingpin took the recommendation.\n")
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// waitAnswers waits for a person's answers to the questions the run waits on:
+// from the console or `kingpin answer`, both through inbox/, or by taking the
+// lead over.
+func (l *Loop) waitAnswers(ctx context.Context, s leadStep) error {
+	p := l.st.Waiting
+	if l.st.Status != run.Waiting {
+		l.st.Status = run.Waiting
+		if err := l.save(); err != nil {
+			return err
+		}
+		l.event(harness.Event{Kind: KindQuestions, Role: profile.Lead, Text: RenderQuestions(p)})
+	}
+	for {
+		msgs, err := l.Dir.Inbox()
+		if err != nil {
+			return err
+		}
+		for _, m := range msgs {
+			switch {
+			case m.Kind == run.MsgCancel:
+				return errCancel
+			case m.Kind == run.MsgAnswers && m.Questions == p.N:
+				if err := l.answered(ctx, p, m.Answers, s); err != nil {
+					return err
+				}
+				return l.Dir.Consume(m)
+			case m.Kind == run.MsgTakeover && target(m) == profile.Lead:
+				_ = l.Dir.Consume(m)
+				prompt, ok := l.takeoverWaiting(ctx, s.purpose)
+				if ok {
+					l.st.Waiting, l.st.Status, l.st.LeadInput = nil, run.Running, prompt
+					l.st.LeadTakeover = true
+					return l.save()
+				}
+			}
+		}
+		if err := l.drainInbox(ctx); err != nil {
+			return err
+		}
+		if !l.waitPoll(ctx, l.deps.Poll) {
+			return ctx.Err()
+		}
+	}
+}
+
+// takeoverWaiting hands the terminal to the lead while the run waits on its
+// questions; the conversation answers them.
+func (l *Loop) takeoverWaiting(ctx context.Context, purpose string) (string, bool) {
+	if l.deps.Takeover == nil || !l.established(profile.Lead) {
+		l.info("/takeover lead needs the foreground console and a lead session with a finished turn")
+		return "", false
+	}
+	return l.takeover(ctx, profile.Lead, purpose), true
+}
+
+// answered records the answers as decisions and makes them the lead's next
+// turn.
+func (l *Loop) answered(ctx context.Context, p *run.Pending, answers []run.Answer, s leadStep) error {
+	for i, q := range p.Questions {
+		a := answerFor(p, answers, i)
+		d := run.Decision{Question: oneLine(q.Question), By: run.ByPerson}
+		switch {
+		case i < len(p.Auto) && p.Auto[i] != nil:
+			d.Decision, d.By = q.Recommendation, run.ByLead
+			d.Why = "unattended run: the lead's recommendation, on a question it marked cheap to undo"
+		case a.Default || strings.TrimSpace(a.Answer) == "":
+			d.Decision, d.Why = q.Recommendation, "took the lead's recommendation"
+		default:
+			d.Decision = strings.TrimSpace(a.Answer)
+		}
+		l.st.Decisions = append(l.st.Decisions, d)
+	}
+	if err := l.Dir.WriteJSON(filepath.Join(l.Dir.QuestionsDir(p.N), "answers.json"), answers); err != nil {
+		return err
+	}
+	l.st.LeadInput = answersPrompt(p, answers, l.allowed(s.terminal))
+	l.st.Waiting, l.st.Status = nil, run.Running
+	if err := l.save(); err != nil {
+		return err
+	}
+	l.event(harness.Event{Kind: KindAnswers, Role: profile.Lead, Text: fmt.Sprintf("question set %d answered", p.N)})
+	l.syncDecisions(ctx)
+	return nil
+}
+
+// delegate gives the lead's brief to the sidekick, within --max-tasks.
+func (l *Loop) delegate(ctx context.Context, r status.Reply) error {
+	if l.st.Tasks >= l.st.Limits.MaxTasks {
+		l.st.Turn = nil
+		l.st.LeadInput = fmt.Sprintf("## Your brief was not run\n\n"+
+			"kingpin did not run your last brief: the run reached its limit of %d\n"+
+			"delegations (--max-tasks) and stopped for a person, who has now resumed it. If\n"+
+			"you still need the sidekick, delegate again: kingpin runs the brief if the\n"+
+			"limit was raised, and stops again if not. Otherwise do the work yourself.\n\n"+
+			"Your brief was:\n\n%s", l.st.Limits.MaxTasks, strings.TrimSpace(r.Text))
+		if err := l.save(); err != nil {
+			return err
+		}
+		return stopf("the lead asked for delegation %d, past --max-tasks %d", l.st.Tasks+1, l.st.Limits.MaxTasks)
+	}
+	head, err := l.git().Head(ctx)
+	if err != nil {
+		return err
+	}
+	l.st.Tasks++
+	l.st.Task = &run.Task{N: l.st.Tasks, Brief: r.Text, Base: head}
+	l.st.Turn, l.st.LeadInput = nil, ""
+	if err := l.save(); err != nil {
+		return err
+	}
+	l.info("brief %d goes to the sidekick", l.st.Tasks)
+	return nil
+}
+
+// runTask runs the sidekick on the brief, and makes its report, with what
+// kingpin sees for itself, the lead's next turn.
+func (l *Loop) runTask(ctx context.Context, s leadStep) error {
+	t := l.st.Task
+	r, err := l.exchange(ctx, turnSpec{
+		role:    profile.Sidekick,
+		purpose: fmt.Sprintf("brief %d from the lead", t.N),
+		prompt:  briefPrompt(t),
+		check: func(r status.Reply) []string {
+			switch r.Name {
+			case status.Done, status.Blocked, status.Failed:
+			default:
+				return []string{fmt.Sprintf("the status %q is not a sidekick's: end with done, blocked or failed", r.Name)}
+			}
+			_, p := status.CheckReport(r)
+			return p
+		},
+	})
+	if err != nil {
+		return err
+	}
+	rs, _ := status.CheckReport(r)
+	g := l.git()
+	commits, err := g.Log(ctx, t.Base, "HEAD")
+	if err != nil {
+		return err
+	}
+	porcelain, err := g.Status(ctx)
+	if err != nil {
+		return err
+	}
+	l.st.LeadInput = reportPrompt(t, r, rs, commits, porcelain, l.allowed(s.terminal))
+	l.st.Task, l.st.Turn = nil, nil
+	return l.save()
+}
+
+// addDecisions records the decisions in a lead's status: the lead's own, or a
+// person's when they came out of a takeover.
+func (l *Loop) addDecisions(ds []status.Decision) {
+	by := run.ByLead
+	if l.st.LeadTakeover {
+		by = run.ByPerson
+	}
+	for _, d := range ds {
+		l.st.Decisions = append(l.st.Decisions, run.Decision{Decision: d.Decision, Why: d.Why, By: by})
+	}
+	l.st.LeadTakeover = false
+}
+
+func (l *Loop) commits(ctx context.Context) status.Commits {
+	return func(ref string) (string, bool) { return l.git().OnBranch(ctx, l.baseRef(), ref) }
+}
+
+// requireClean gives the lead one turn to commit what it left uncommitted
+// before kingpin pushes; it reports false when that turn is still to come.
+func (l *Loop) requireClean(ctx context.Context, terminal string) (bool, error) {
+	porcelain, err := l.git().Status(ctx)
+	if err != nil {
+		return false, err
+	}
+	if porcelain == "" {
+		return true, nil
+	}
+	if l.st.CleanAsked {
+		return false, stopf("the worktree still has uncommitted changes after the lead's turn to commit them:\n%s", porcelain)
+	}
+	l.st.CleanAsked, l.st.Turn = true, nil
+	l.st.LeadInput = uncommittedPrompt(porcelain, terminal)
+	l.warn("the worktree has uncommitted changes; the lead gets one turn to commit them")
+	return false, l.save()
+}
+
+// setup makes the run's worktree.
+func (l *Loop) setup(ctx context.Context) error {
+	l.enter(StepSetup)
+	head, err := l.deps.MakeWorktree(ctx, l.st)
+	if err != nil {
+		return stopf("setting up the worktree %s: %v", l.st.Worktree, err)
+	}
+	if l.st.Kind == run.KindReview {
+		if l.st.Pushed != "" && head != l.st.Pushed {
+			return stopf("the worktree's HEAD %s is not the pull request's head %s", short(head), short(l.st.Pushed))
+		}
+		l.st.Pushed, l.st.Step = head, StepChecks
+		if l.st.Round == 0 {
+			l.st.Round = 1
+		}
+	} else {
+		l.st.Step, l.st.LeadInput = StepClarify, l.clarifyPrompt()
+	}
+	return l.save()
+}
+
+func (l *Loop) clarify(ctx context.Context) error {
+	l.enter(StepClarify)
+	r, err := l.leadLoop(ctx, leadStep{
+		step:     StepClarify,
+		terminal: status.Ready,
+		purpose:  "Clarify: read the issue and the code, change nothing, and end with your plan (ready) or questions",
+		check: func(r status.Reply) []string {
+			_, p := status.CheckReady(r)
+			return p
+		},
+	})
+	if err != nil {
+		return err
+	}
+	rs, _ := status.CheckReady(r)
+	l.addDecisions(rs.Decisions)
+	l.st.Plan, l.st.Turn = r.Text, nil
+	l.st.Step, l.st.LeadInput = StepImplement, l.implementPrompt()
+	return l.save()
+}
+
+func (l *Loop) implement(ctx context.Context) error {
+	l.enter(StepImplement)
+	r, err := l.leadLoop(ctx, leadStep{
+		step:     StepImplement,
+		terminal: status.Done,
+		purpose:  "Implement: do the work to the bar, and end with done and the requirement map",
+		check: func(r status.Reply) []string {
+			_, p := status.CheckDone(r, l.commits(ctx))
+			if cs, err := l.git().Log(ctx, l.baseRef(), "HEAD"); err == nil && len(cs) == 0 {
+				p = append(p, fmt.Sprintf("done: the branch has no commits past %s: commit your work first", l.baseRef()))
+			}
+			return p
+		},
+	})
+	if err != nil {
+		return err
+	}
+	ds, _ := status.CheckDone(r, l.commits(ctx))
+	if ok, err := l.requireClean(ctx, status.Done); !ok {
+		return err
+	}
+	l.addDecisions(ds.Decisions)
+	l.st.Done = &ds
+	l.st.Turn, l.st.LeadInput = nil, ""
+	l.st.Step = StepPublish
+	return l.save()
+}
+
+// publish pushes the branch and opens the pull request, or finds the one an
+// earlier loop opened.
+func (l *Loop) publish(ctx context.Context) error {
+	l.enter(StepPublish)
+	g := l.git()
+	head, err := g.Head(ctx)
+	if err != nil {
+		return err
+	}
+	if err := l.push(ctx, head); err != nil {
+		return err
+	}
+	body := l.prBody()
+	gh := l.deps.GitHub
+	pr, err := gh.OpenPRFor(ctx, l.st.Branch)
+	if err != nil {
+		return stopf("looking for an open pull request from %s: %v", l.st.Branch, err)
+	}
+	if pr == nil {
+		l.crash("pr:before")
+		created, err := gh.CreatePR(ctx, l.st.Base, l.st.Branch, l.st.Done.Title, body)
+		if err != nil {
+			return stopf("opening the pull request: %v", err)
+		}
+		pr = &created
+		l.crash("pr:after")
+	} else if pr.Body != body {
+		if err := gh.EditBody(ctx, pr.Number, body); err != nil {
+			l.warn("updating the description of %s: %v", pr.URL, err)
+		}
+	}
+	l.st.PR = &run.PR{Number: pr.Number, URL: pr.URL}
+	if l.st.Round == 0 {
+		l.st.Round = 1
+	}
+	l.st.Step = StepChecks
+	if err := l.save(); err != nil {
+		return err
+	}
+	l.event(harness.Event{Kind: KindPR, Text: pr.URL})
+	l.checkClosing(ctx)
+	return nil
+}
+
+// checkClosing checks that GitHub links the pull request to the issue it
+// closes: the link is what moves the issue on the board.
+func (l *Loop) checkClosing(ctx context.Context) {
+	if l.st.Issue == nil || l.st.Issue.Local || l.st.Issue.Number == 0 {
+		return
+	}
+	pr, err := l.deps.GitHub.PR(ctx, l.st.PR.Number)
+	if err != nil {
+		l.warn("reading %s to check its closing issue: %v", l.prURL(), err)
+		return
+	}
+	for _, c := range pr.Closing {
+		if c.Number == l.st.Issue.Number {
+			return
+		}
+	}
+	l.warn("GitHub does not list %s among the issues %s closes", l.st.Issue.URL, l.prURL())
+}
+
+// push pushes HEAD to the run's branch. It never forces.
+func (l *Loop) push(ctx context.Context, head string) error {
+	l.crash("push:before")
+	if err := l.git().Push(ctx, l.st.Branch); err != nil {
+		return stopf("pushing %s: %v", l.st.Branch, err)
+	}
+	l.crash("push:after")
+	from := l.st.Pushed
+	l.st.Pushed = head
+	if err := l.save(); err != nil {
+		return err
+	}
+	text := "pushed " + short(head) + " to " + l.st.Branch
+	if from != "" && from != head {
+		text = fmt.Sprintf("pushed %s..%s to %s", short(from), short(head), l.st.Branch)
+	}
+	l.event(harness.Event{Kind: KindPush, Text: text})
+	return nil
+}
+
+// checks waits for the pushed commit's checks, and sends failing ones to the
+// lead before any review.
+func (l *Loop) checks(ctx context.Context) error {
+	l.enter(StepChecks)
+	checks, err := l.waitChecks(ctx)
+	if err != nil {
+		return err
+	}
+	var failing []review.CheckRun
+	for _, c := range checks {
+		if c.Failed() {
+			failing = append(failing, c)
+		}
+	}
+	if len(failing) > 0 {
+		return l.toCheckFix(ctx, failing)
+	}
+	l.st.CheckFixes = 0
+	l.st.Step = StepReview
+	return l.save()
+}
+
+func (l *Loop) toCheckFix(ctx context.Context, failing []review.CheckRun) error {
+	if l.st.CheckFixes >= l.st.Limits.MaxCheckFixes {
+		return stopf("%s still failing on %s after %s in a row (--max-check-fixes %d)",
+			plural(len(failing), "check", "checks"), short(l.st.Pushed), plural(l.st.CheckFixes, "fix", "fixes"), l.st.Limits.MaxCheckFixes)
+	}
+	head, err := l.git().Head(ctx)
+	if err != nil {
+		return err
+	}
+	l.st.CheckFixes++
+	l.st.CheckFixSeq++
+	l.st.Failing, l.st.FixBase = failing, head
+	l.st.Step = StepCheckFix
+	l.st.LeadInput = l.checkFixPrompt()
+	return l.save()
+}
+
+// waitChecks waits until the PR's head is the pushed commit and a check is
+// listed for it, or --checks-settle has passed with none; then until no check
+// is pending, for at most --checks-wait.
+func (l *Loop) waitChecks(ctx context.Context) ([]review.CheckRun, error) {
+	gh, n := l.deps.GitHub, l.st.PR.Number
+	settle := l.st.Limits.ChecksSettle.D()
+	deadline := time.Now().Add(settle)
+	for {
+		pr, err := gh.PR(ctx, n)
+		if err != nil {
+			return nil, stopf("reading %s: %v", l.prURL(), err)
+		}
+		if pr.HeadRefOid == l.st.Pushed {
+			checks, err := gh.Checks(ctx, n)
+			if err != nil {
+				return nil, stopf("reading the checks on %s: %v", l.prURL(), err)
+			}
+			if len(checks) > 0 {
+				break
+			}
+		}
+		if !time.Now().Before(deadline) {
+			if pr.HeadRefOid != l.st.Pushed {
+				l.warn("the pull request's head is %s, not the pushed %s, after %s: going on without its checks", short(pr.HeadRefOid), short(l.st.Pushed), settle)
+			} else {
+				l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("no checks reported for %s after %s: going on without them", short(l.st.Pushed), settle)})
+			}
+			return nil, l.saveChecks(nil)
+		}
+		if err := l.sleep(ctx, min(settlePoll, time.Until(deadline))); err != nil {
+			return nil, err
+		}
+	}
+	checks, err := l.waitPending(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return checks, l.saveChecks(checks)
+}
+
+// waitPending waits until no check on the PR is pending, for at most
+// --checks-wait, and returns the checks as they then stand.
+func (l *Loop) waitPending(ctx context.Context) ([]review.CheckRun, error) {
+	gh, n := l.deps.GitHub, l.st.PR.Number
+	wait := l.st.Limits.ChecksWait.D()
+	deadline := time.Now().Add(wait)
+	announced := false
+	for {
+		checks, err := gh.Checks(ctx, n)
+		if err != nil {
+			return nil, stopf("reading the checks on %s: %v", l.prURL(), err)
+		}
+		pending := 0
+		for _, c := range checks {
+			if c.Pending() {
+				pending++
+			}
+		}
+		if pending == 0 {
+			l.event(harness.Event{Kind: KindChecks, Text: "checks on " + short(l.st.Pushed) + ": " + checksSummary(checks)})
+			return checks, nil
+		}
+		if !time.Now().Before(deadline) {
+			l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("%s still pending after %s: %s", plural(pending, "check", "checks"), wait, checksSummary(checks))})
+			return checks, nil
+		}
+		if !announced {
+			l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("waiting for %s on %s (at most %s)", plural(pending, "pending check", "pending checks"), short(l.st.Pushed), wait)})
+			announced = true
+		}
+		if err := l.sleep(ctx, min(checksPoll, time.Until(deadline))); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func checksSummary(checks []review.CheckRun) string {
+	if len(checks) == 0 {
+		return "none"
+	}
+	count := map[string]int{}
+	var failing []string
+	for _, c := range checks {
+		count[c.Bucket]++
+		if c.Failed() {
+			failing = append(failing, c.Name)
+		}
+	}
+	var parts []string
+	for _, b := range []string{review.BucketPass, review.BucketFail, review.BucketCancel, review.BucketPending, review.BucketSkipping} {
+		if count[b] > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", count[b], b))
+		}
+	}
+	s := strings.Join(parts, ", ")
+	if len(failing) > 0 {
+		s += " (failing: " + strings.Join(failing, ", ") + ")"
+	}
+	return s
+}
+
+func (l *Loop) saveChecks(checks []review.CheckRun) error {
+	if checks == nil {
+		checks = []review.CheckRun{}
+	}
+	return l.Dir.WriteJSON(filepath.Join(l.Dir.RoundDir(l.st.Round), "checks.json"), checks)
+}
+
+func names(checks []review.CheckRun) []string {
+	var out []string
+	for _, c := range checks {
+		out = append(out, c.Name)
+	}
+	return out
+}
+
+func (l *Loop) fixedCheck(ctx context.Context, items []string) func(status.Reply) []string {
+	return func(r status.Reply) []string {
+		_, p := status.CheckFixed(r, items, l.commits(ctx))
+		return p
+	}
+}
+
+func (l *Loop) checkFix(ctx context.Context) error {
+	l.enter(StepCheckFix)
+	items := names(l.st.Failing)
+	r, err := l.leadLoop(ctx, leadStep{
+		step:     StepCheckFix,
+		terminal: status.Fixed,
+		purpose:  "fix the failing checks (" + strings.Join(items, ", ") + "), and end with fixed",
+		check:    l.fixedCheck(ctx, items),
+	})
+	if err != nil {
+		return err
+	}
+	fs, _ := status.CheckFixed(r, items, l.commits(ctx))
+	if ok, err := l.requireClean(ctx, status.Fixed); !ok {
+		return err
+	}
+	title := fmt.Sprintf("kingpin: check fix %d, before round %d's review", l.st.CheckFixSeq, l.st.Round)
+	if l.st.RoundReviewed {
+		title = fmt.Sprintf("kingpin: check fix %d, after round %d's review", l.st.CheckFixSeq, l.st.Round)
+	}
+	return l.pushFix(ctx, fs, items, review.KindCheckFix, title, func() {
+		if l.st.RoundReviewed {
+			l.st.Round++
+			l.st.RoundReviewed, l.st.Verdict = false, ""
+		}
+	})
+}
+
+func (l *Loop) fix(ctx context.Context) error {
+	l.enter(StepFix)
+	rev, err := l.findings(l.st.Round)
+	if err != nil {
+		return err
+	}
+	var items []string
+	for _, f := range rev.Blocking(l.st.Limits.BlockOn) {
+		items = append(items, f.ID)
+	}
+	items = append(items, names(l.st.Failing)...)
+	r, err := l.leadLoop(ctx, leadStep{
+		step:     StepFix,
+		terminal: status.Fixed,
+		purpose:  fmt.Sprintf("fix round %d's findings (%s), and end with fixed", l.st.Round, strings.Join(items, ", ")),
+		check:    l.fixedCheck(ctx, items),
+	})
+	if err != nil {
+		return err
+	}
+	fs, _ := status.CheckFixed(r, items, l.commits(ctx))
+	if ok, err := l.requireClean(ctx, status.Fixed); !ok {
+		return err
+	}
+	return l.pushFix(ctx, fs, items, review.KindFix, fmt.Sprintf("kingpin: fixes for round %d's review", l.st.Round), func() {
+		l.st.Round++
+		l.st.RoundReviewed, l.st.Verdict = false, ""
+	})
+}
+
+// pushFix pushes a fix and posts its map as a comment. A fix that made no
+// commit is still posted, for its rejections, and stops the run: the lead and
+// the reviewer disagree, and a person settles it.
+func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []string, kind, title string, advance func()) error {
+	l.addDecisions(fs.Decisions)
+	// The fix's own turn names its comment, so a fix after a resume is not
+	// mistaken for the one before it.
+	kind = fmt.Sprintf("%s-t%d", kind, l.st.Turn.N)
+	head, err := l.git().Head(ctx)
+	if err != nil {
+		return err
+	}
+	from := l.st.FixBase
+	if head == from {
+		body := review.RenderFix(l.st.ID, l.st.Round, kind, title+": nothing pushed", fs, "", "")
+		if err := l.postOnce(ctx, l.st.Round, kind, body); err != nil {
+			return err
+		}
+		l.st.Turn, l.st.CleanAsked = nil, false
+		l.st.LeadInput = nothingPushedPrompt(items)
+		if err := l.save(); err != nil {
+			return err
+		}
+		return stopf("the lead's fix made no commit, so nothing was pushed (%s rejected); a person settles it", plural(len(items), "item", "items"))
+	}
+	if err := l.push(ctx, head); err != nil {
+		return err
+	}
+	body := review.RenderFix(l.st.ID, l.st.Round, kind, title, fs, from, head)
+	if err := l.postOnce(ctx, l.st.Round, kind, body); err != nil {
+		return err
+	}
+	advance()
+	l.st.Failing, l.st.FixBase = nil, ""
+	l.st.Turn, l.st.LeadInput, l.st.CleanAsked = nil, "", false
+	l.st.Step = StepChecks
+	if err := l.save(); err != nil {
+		return err
+	}
+	l.syncDecisions(ctx)
+	return nil
+}
+
+// review runs the round's review, posts it, and decides what follows.
+func (l *Loop) review(ctx context.Context) error {
+	l.enter(StepReview)
+	round := l.st.Round
+	rev, err := l.findings(round)
+	if errors.Is(err, os.ErrNotExist) {
+		rev, err = l.runReview(ctx)
+	}
+	if err != nil {
+		return err
+	}
+	checks, v, err := l.verdict(ctx, rev)
+	if err != nil {
+		return err
+	}
+	if !l.st.RoundReviewed {
+		body := review.RenderReview(review.Input{
+			Run: l.st.ID, Round: round, Rev: rev, Verdict: v, Checks: checks, HeadSHA: l.st.Reviewed,
+			Reviewer: "`" + l.st.Bindings.Reviewer.String() + "`", BlockOn: l.st.Limits.BlockOn, Previous: l.previousBlocking(round),
+		})
+		if err := os.WriteFile(filepath.Join(l.Dir.RoundDir(round), "review.md"), []byte(body), 0o600); err != nil {
+			return err
+		}
+		if err := l.postOnce(ctx, round, review.KindReview, body); err != nil {
+			return err
+		}
+		l.st.RoundReviewed, l.st.Verdict = true, v.Label()
+		if err := l.save(); err != nil {
+			return err
+		}
+	} else if v.Label() != l.st.Verdict {
+		// A resumed run whose checks have moved since its review was posted.
+		body := fmt.Sprintf("%s\n## kingpin: round %d's verdict is now %s\n\nChecks on `%s`: %s\n",
+			review.Marker(l.st.ID, round, "verdict"), round, v.Label(), short(l.st.Reviewed), checksSummary(checks))
+		if err := l.postOnce(ctx, round, "verdict", body); err != nil {
+			return err
+		}
+		l.st.Verdict = v.Label()
+		if err := l.save(); err != nil {
+			return err
+		}
+	}
+	l.event(harness.Event{Kind: KindVerdict, Text: fmt.Sprintf("round %d: %s (%s blocking; checks: %s)", round, v.Label(), plural(len(v.Blocking), "finding", "findings"), checksSummary(checks))})
+	return l.decide(ctx, rev, v)
+}
+
+// runReview runs the reviewer in a fresh session on the whole pull request,
+// checks its reply against the contract, and checks that it changed nothing.
+func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
+	g, gh, round := l.git(), l.deps.GitHub, l.st.Round
+	if l.st.Turn == nil {
+		head, err := g.Head(ctx)
+		if err != nil {
+			return nil, err
+		}
+		porcelain, err := g.Status(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if head != l.st.Pushed {
+			return nil, stopf("the worktree's HEAD %s is not the pushed %s", short(head), short(l.st.Pushed))
+		}
+		l.st.Reviewed, l.st.ReviewStatus = head, porcelain
+		if err := l.save(); err != nil {
+			return nil, err
+		}
+	}
+	files, err := gh.Files(ctx, l.st.PR.Number)
+	if err != nil {
+		return nil, stopf("listing the files %s changes: %v", l.prURL(), err)
+	}
+	checks, err := gh.Checks(ctx, l.st.PR.Number)
+	if err != nil {
+		return nil, stopf("reading the checks on %s: %v", l.prURL(), err)
+	}
+	var paths []string
+	for _, f := range files {
+		paths = append(paths, f.Path)
+	}
+	prev := l.previousBlocking(round)
+	rctx := review.Context{Round: round, Files: paths, Previous: prev}
+	reply, err := l.exchange(ctx, turnSpec{
+		role:    profile.Reviewer,
+		purpose: fmt.Sprintf("review round %d of %s", round, l.prURL()),
+		prompt: review.Prompt(review.PromptInput{
+			PR: l.st.PR.Number, URL: l.st.PR.URL, Round: round, Branch: l.st.Branch,
+			BaseSHA: l.baseRef(), HeadSHA: l.st.Reviewed, Issue: l.issueRef(), Files: files,
+			Checks: checks, Previous: prev, BlockOn: l.st.Limits.BlockOn,
+		}),
+		check: func(r status.Reply) []string {
+			_, p, _ := review.Check(r, rctx)
+			return p
+		},
+		retry: review.RetryPrompt,
+	})
+	if err != nil {
+		return nil, err
+	}
+	rev, _, warnings := review.Check(reply, rctx)
+	for _, w := range warnings {
+		l.warn("review round %d: %s", round, w)
+	}
+	head, err := g.Head(ctx)
+	if err != nil {
+		return nil, err
+	}
+	branch, err := g.Branch(ctx)
+	if err != nil {
+		return nil, err
+	}
+	porcelain, err := g.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if head != l.st.Reviewed || branch != l.st.Branch || porcelain != l.st.ReviewStatus {
+		return nil, stopf("the reviewer changed the worktree: it was on %s at %s with status %q, and is now on %q at %s with status %q",
+			l.st.Branch, short(l.st.Reviewed), l.st.ReviewStatus, branch, short(head), porcelain)
+	}
+	dir := l.Dir.RoundDir(round)
+	if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte(rev.Notes), 0o600); err != nil {
+		return nil, err
+	}
+	if err := l.Dir.WriteJSON(filepath.Join(dir, "findings.json"), rev); err != nil {
+		return nil, err
+	}
+	l.st.Turn = nil
+	return rev, l.save()
+}
+
+// findings reads a round's validated review.
+func (l *Loop) findings(round int) (*review.Reviewed, error) {
+	dir := l.Dir.RoundDir(round)
+	var rev review.Reviewed
+	if err := l.Dir.ReadJSON(filepath.Join(dir, "findings.json"), &rev); err != nil {
+		return nil, err
+	}
+	notes, _ := os.ReadFile(filepath.Join(dir, "notes.md"))
+	rev.Notes = string(notes)
+	return &rev, nil
+}
+
+// previousBlocking returns the previous round's blocking findings: the ledger
+// the reviewer re-checks against the current code.
+func (l *Loop) previousBlocking(round int) []review.Finding {
+	if round <= 1 {
+		return nil
+	}
+	prev, err := l.findings(round - 1)
+	if err != nil {
+		return nil
+	}
+	return prev.Blocking(l.st.Limits.BlockOn)
+}
+
+func (l *Loop) issueRef() string {
+	st := l.st
+	switch {
+	case st.Issue != nil && st.Issue.Local:
+		return "written for this run and never filed; it is quoted word for word under \"## Issue\" in the pull request's description"
+	case st.Issue != nil && st.Issue.URL != "":
+		return st.Issue.URL + " (read it with `gh issue view " + st.Issue.URL + "`)"
+	case st.Kind == run.KindReview:
+		return "the issues the pull request closes, if any, and its description"
+	}
+	return "the pull request's description"
+}
+
+// verdict computes the round's verdict. With no blocking finding but checks
+// still pending, it waits for them first.
+func (l *Loop) verdict(ctx context.Context, rev *review.Reviewed) ([]review.CheckRun, review.Verdict, error) {
+	checks, err := l.deps.GitHub.Checks(ctx, l.st.PR.Number)
+	if err != nil {
+		return nil, review.Verdict{}, stopf("reading the checks on %s: %v", l.prURL(), err)
+	}
+	v := review.Decide(rev, checks, l.st.Limits.BlockOn)
+	if len(v.Blocking) == 0 && len(v.Failing) == 0 && len(v.Pending) > 0 {
+		if checks, err = l.waitPending(ctx); err != nil {
+			return nil, review.Verdict{}, err
+		}
+		v = review.Decide(rev, checks, l.st.Limits.BlockOn)
+	}
+	return checks, v, l.saveChecks(checks)
+}
+
+// decide says what follows a round's review.
+func (l *Loop) decide(ctx context.Context, rev *review.Reviewed, v review.Verdict) error {
+	switch {
+	case v.Ready:
+		return &End{Ready: true, Reason: fmt.Sprintf("ready to merge: %s, round %d", l.prURL(), l.st.Round)}
+	case len(v.Blocking) == 0 && len(v.Failing) == 0:
+		return stopf("%s still pending on %s after --checks-wait %s, after a review with no blocking finding",
+			plural(len(v.Pending), "check", "checks"), short(l.st.Reviewed), l.st.Limits.ChecksWait)
+	case l.st.Round >= l.st.Limits.MaxRounds:
+		return stopf("round %d is needs-work, and --max-rounds is %d: no fix starts that no review would check", l.st.Round, l.st.Limits.MaxRounds)
+	}
+	if len(v.Blocking) == 0 {
+		// Only failing checks: a check fix, and the next round reviews it.
+		return l.toCheckFix(ctx, v.Failing)
+	}
+	l.st.Failing, l.st.FixBase = v.Failing, l.st.Reviewed
+	l.st.Step, l.st.LeadInput = StepFix, l.fixPrompt(rev, v)
+	return l.save()
+}
+
+// postOnce posts a comment unless one with its marker is already on the PR.
+func (l *Loop) postOnce(ctx context.Context, round int, kind, body string) error {
+	gh, n := l.deps.GitHub, l.st.PR.Number
+	comments, err := gh.Comments(ctx, n)
+	if err != nil {
+		return stopf("reading the comments on %s: %v", l.prURL(), err)
+	}
+	for _, c := range comments {
+		if review.HasMarker(c.Body, l.st.ID, round, kind) {
+			l.info("the %s comment for round %d is already posted: %s", kind, round, c.URL)
+			return nil
+		}
+	}
+	if len(body) > review.MaxComment {
+		body = strings.ToValidUTF8(body[:review.MaxComment], "") + "\n\n(truncated: the whole text is in the run directory)\n"
+	}
+	l.crash("comment:before")
+	c, err := gh.Comment(ctx, n, body)
+	if err != nil {
+		return stopf("posting the %s comment on %s: %v", kind, l.prURL(), err)
+	}
+	l.crash("comment:after")
+	l.event(harness.Event{Kind: KindComment, Text: c.URL})
+	return nil
+}
+
+// syncDecisions writes the run's decisions into the PR description.
+func (l *Loop) syncDecisions(ctx context.Context) {
+	if l.st.PR == nil || len(l.st.Decisions) == 0 {
+		return
+	}
+	pr, err := l.deps.GitHub.PR(ctx, l.st.PR.Number)
+	if err != nil {
+		l.warn("reading %s to update its decisions: %v", l.prURL(), err)
+		return
+	}
+	body := WithDecisions(pr.Body, l.st.Decisions)
+	if body == pr.Body {
+		return
+	}
+	if err := l.deps.GitHub.EditBody(ctx, pr.Number, body); err != nil {
+		l.warn("updating the decisions in %s: %v", l.prURL(), err)
+	}
+}

@@ -1,0 +1,424 @@
+package flow
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/pinpredict/kingpin/internal/git"
+	"github.com/pinpredict/kingpin/internal/profile"
+	"github.com/pinpredict/kingpin/internal/review"
+	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/pinpredict/kingpin/internal/status"
+)
+
+// The fixed part of every prompt: what no prompt set changes. It says what
+// kingpin does itself, and that this replaces any repository or user
+// instruction to do it: the org's AGENTS.md tells an agent to create a
+// worktree, open the PR and remove the worktree, and ~/.claude/CLAUDE.md
+// tells claude to comment on the PR after every round.
+
+const kingpinDoes = `## What kingpin does, and you do not
+
+kingpin created this worktree and its branch. kingpin pushes, opens the pull
+request, waits for its checks, runs the review and posts every comment on the
+pull request. That replaces any instruction, in the repository's AGENTS.md or
+CLAUDE.md or in your own configuration, to create a worktree or a branch, to
+push, to open, edit or comment on a pull request, to remove the worktree, to
+merge, or to run a skill or command that does any of these. Do none of them,
+even when a hook or an instruction says you must.
+
+Do commit your work on this branch, as logical commits whose messages follow
+the repository's conventions. Let its pre-commit hooks run and fix what they
+reject; never bypass them.
+
+Stop what you start: a server, a database or a background job you start must
+be stopped before your turn ends. Your scratch files may not last from one turn
+to the next: put what a later turn needs in your reply or in the worktree.`
+
+const questionsFormat = "- `questions`: you need a person's decision before you can go on. Each\n" +
+	"  question gives the options, your recommendation, and what a wrong guess would\n" +
+	"  cost to undo: `cheap` or `expensive`. The answers are your next turn.\n" +
+	"  There is no other way to reach a person: ask only through this status.\n\n" +
+	"  ```json\n" +
+	"  {\"status\": \"questions\", \"questions\": [\n" +
+	"    {\"question\": \"...\", \"options\": [\"...\", \"...\"], \"recommendation\": \"...\",\n" +
+	"     \"cost\": \"cheap\", \"why\": \"what a wrong guess would cost\"}]}\n" +
+	"  ```"
+
+const delegateFormat = "- `delegate`: the reply's text is a brief for your sidekick, and the status\n" +
+	"  block is only `{\"status\": \"delegate\"}`. The sidekick works on it in this\n" +
+	"  worktree while you wait; its report is your next turn. You never see its\n" +
+	"  transcript; kingpin adds to the report the commits made since the brief and\n" +
+	"  whether the worktree is clean."
+
+const unattendedNote = `## Nobody is watching this run
+
+This run is unattended. Take the cautious option and keep going; ask only when
+every way forward is a guess that would be expensive to undo. kingpin takes
+your recommendation on every question you mark cheap, and records it under the
+pull request's "## Decisions" for a person to veto in review.`
+
+func (l *Loop) runFacts(role string) string {
+	st := l.st
+	var b strings.Builder
+	fmt.Fprintf(&b, "- Repository: %s; base branch %s.\n", st.Slug, st.Base)
+	switch {
+	case st.Kind == run.KindReview && st.PR != nil:
+		fmt.Fprintf(&b, "- Pull request: %s\n", st.PR.URL)
+	case st.Issue != nil && st.Issue.Local:
+		fmt.Fprintf(&b, "- Issue: %q, written for this run and never filed on GitHub.\n", st.Issue.Title)
+	case st.Issue != nil:
+		fmt.Fprintf(&b, "- Issue: %s (%s)\n", st.Issue.URL, st.Issue.Title)
+	}
+	fmt.Fprintf(&b, "- Your working directory is the run's worktree, %s, on branch %s. Work only there.\n", st.Worktree, st.Branch)
+	fmt.Fprintf(&b, "- Lead: %s.", st.Bindings.Lead)
+	if st.Bindings.Sidekick != nil {
+		fmt.Fprintf(&b, " Sidekick: %s.", st.Bindings.Sidekick)
+	} else {
+		b.WriteString(" No sidekick: the lead does all the work.")
+	}
+	fmt.Fprintf(&b, " Reviewer: %s, a fresh session every round.", st.Bindings.Reviewer)
+	return b.String()
+}
+
+// fixedPart opens the first turn of a lead's or a sidekick's session.
+func (l *Loop) fixedPart(role string) string {
+	var b strings.Builder
+	switch role {
+	case profile.Lead:
+		b.WriteString("# You are the lead in a kingpin run\n\n" +
+			"kingpin is a program that runs a coding workflow with three roles: the lead,\n" +
+			"which is you; ")
+		if l.st.Bindings.Sidekick != nil {
+			b.WriteString("a sidekick, another agent that works on the briefs you write; ")
+		}
+		b.WriteString("and a reviewer, which reviews the pull request in a fresh session every round.\n" +
+			"The lead plans, asks a person what it cannot decide, judges the work, and\n" +
+			"decides when it is done. A program reads your replies; nobody watches your\n" +
+			"turn while it runs.\n\n")
+		b.WriteString(l.runFacts(role) + "\n\n")
+		if l.st.Kind == run.KindReview {
+			fmt.Fprintf(&b, "You did not write this pull request. Before you change anything, read its\n"+
+				"description (`gh pr view %d`) and its whole diff (`git diff %s...HEAD`).\n\n", l.st.PR.Number, l.baseRef())
+		}
+		b.WriteString(kingpinDoes + "\n\n")
+		b.WriteString("## How every turn ends\n\n" +
+			"End every reply with a status: one fenced JSON block, the last thing in the\n" +
+			"reply. The text before it is for whoever reads the reply next. Each step says\n" +
+			"which statuses it takes. Any step also takes:\n\n" + questionsFormat + "\n")
+		if l.st.Bindings.Sidekick != nil {
+			b.WriteString("\n" + delegateFormat + "\n")
+		}
+		if l.st.Unattended {
+			b.WriteString("\n" + unattendedNote + "\n")
+		}
+		b.WriteString("\n" + strings.TrimSpace(l.set.Lead))
+	case profile.Sidekick:
+		b.WriteString("# You are the sidekick in a kingpin run\n\n" +
+			"kingpin is a program that runs a coding workflow. Your lead, another agent,\n" +
+			"gives you one brief at a time and reads your report when your turn ends. A\n" +
+			"program carries the messages between you; nobody watches your turn while it\n" +
+			"runs.\n\n")
+		b.WriteString(l.runFacts(role) + "\n\n")
+		b.WriteString(kingpinDoes + "\n\n")
+		b.WriteString("## How every turn ends\n\n" +
+			"End every reply with your report, then a status: one fenced JSON block, the\n" +
+			"last thing in the reply.\n\n" +
+			"```json\n" +
+			"{\"status\": \"done\", \"commits\": [\"<sha>\"],\n" +
+			" \"verified\": [{\"what\": \"...\", \"how\": \"the command you ran, and what it printed\"}]}\n" +
+			"```\n\n" +
+			"- `done`: the brief is done. `commits` lists the commits you made.\n" +
+			"- `blocked`: you need an answer before you can go on. Put the question in\n" +
+			"  `question`; the lead answers it in its next brief.\n" +
+			"- `failed`: you could not do it. Say why in `reason`.\n\n")
+		b.WriteString(strings.TrimSpace(l.set.Sidekick))
+	}
+	return b.String()
+}
+
+// allowed names the statuses a lead's turn may end with in a step.
+func (l *Loop) allowed(terminal string) string {
+	names := []string{"`" + terminal + "`", "`questions`"}
+	if l.st.Bindings.Sidekick != nil {
+		names = append(names, "`delegate`")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
+}
+
+func (l *Loop) issueBlock() string {
+	b, err := l.Dir.ReadFile("issue.md")
+	if err != nil {
+		return "(issue.md is missing from the run directory)"
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func (l *Loop) clarifyPrompt() string {
+	var b strings.Builder
+	b.WriteString("## Step: Clarify\n\n" +
+		"Read the issue below and the code it concerns. Change nothing in this step:\n" +
+		"no edits and no commits.")
+	if l.st.Bindings.Sidekick != nil {
+		b.WriteString(" You may delegate reading whose answer your plan depends\non.")
+	}
+	b.WriteString("\n\nThen end your turn with `ready`: your plan in the reply's text, and any\n" +
+		"decisions you made in the status:\n\n" +
+		"```json\n{\"status\": \"ready\", \"decisions\": [{\"decision\": \"...\", \"why\": \"...\"}]}\n```\n\n" +
+		"Or end it with `questions`, for decisions you need from a person first.")
+	if l.st.Issue != nil && l.st.Issue.Local {
+		b.WriteString(" This\nissue was written in a minute for this run: where it leaves a choice open that\n" +
+			"would be expensive to get wrong, ask.")
+	}
+	b.WriteString("\n\n## The issue\n\n" + l.issueBlock())
+	return b.String()
+}
+
+func (l *Loop) implementPrompt() string {
+	var b strings.Builder
+	b.WriteString("## Step: Implement\n\nImplement your plan.")
+	if l.st.Bindings.Sidekick != nil {
+		b.WriteString(" Do the work yourself, or delegate it a brief at a time.\n" +
+			"Every brief says what the work must meet: which behavior needs a test, and the\n" +
+			"command that shows it passing.")
+	}
+	b.WriteString(" Commit as you go.\n\n")
+	b.WriteString(review.LeadBar(l.baseRef(), l.st.Limits.BlockOn))
+	b.WriteString("\n\nThen end your turn with `done`:\n\n" +
+		"```json\n" +
+		"{\"status\": \"done\",\n" +
+		" \"title\": \"the pull request's title, in the repository's commit convention\",\n" +
+		" \"summary\": \"the pull request's description: what changed, and why\",\n" +
+		" \"requirements\": [\n" +
+		"   {\"requirement\": \"one requirement of the issue\", \"commits\": [\"<sha>\"], \"test\": \"the test that shows it\"},\n" +
+		"   {\"requirement\": \"...\", \"commits\": [\"<sha>\"], \"no_test\": \"why it has no test\"}],\n" +
+		" \"decisions\": [{\"decision\": \"...\", \"why\": \"...\"}]}\n" +
+		"```\n\n" +
+		"Every commit you name must be on this branch. kingpin puts the summary, the\n" +
+		"requirement map and the decisions in the pull request's description, where the\n" +
+		"reviewer checks them against the issue and the code. You can still end with ")
+	b.WriteString(strings.Replace(l.allowed(status.Done), "`done`, ", "", 1) + ".")
+	return b.String()
+}
+
+func checkList(checks []review.CheckRun) string {
+	var b strings.Builder
+	for _, c := range checks {
+		link := c.Link
+		if link == "" {
+			link = "no link"
+		}
+		fmt.Fprintf(&b, "- %s (%s): %s\n", c.Name, c.Bucket, link)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func (l *Loop) checkFixPrompt() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "## Step: fix failing checks\n\n"+
+		"These checks fail on %s, the commit kingpin pushed to %s:\n\n%s\n\n",
+		short(l.st.Pushed), l.prURL(), checkList(l.st.Failing))
+	b.WriteString("Read each failure from its log (`gh run view <run-id> --log-failed`, or the\n" +
+		"link), fix it")
+	if l.st.Bindings.Sidekick != nil {
+		b.WriteString(" or delegate the fix")
+	}
+	b.WriteString(", and commit. A failure can be unrelated to this change, such as a\n" +
+		"flaky test or an outage: then reject it, with your evidence.\n\n" +
+		"Make the narrowest change that fixes each failure. Do not restructure, rename,\n" +
+		"extend or improve anything else.\n\n" +
+		"Then end your turn with `fixed`: one entry for each failing check, by its name.\n\n" +
+		"```json\n" +
+		"{\"status\": \"fixed\", \"fixes\": [\n" +
+		"  {\"item\": \"<check name>\", \"commit\": \"<sha>\", \"note\": \"...\"},\n" +
+		"  {\"item\": \"<check name>\", \"rejected\": \"why, with the evidence\"}]}\n" +
+		"```\n\n" +
+		"You can still end with ")
+	b.WriteString(strings.Replace(l.allowed(status.Fixed), "`fixed`, ", "", 1) + ".")
+	return b.String()
+}
+
+func findingLine(f review.Finding) string {
+	s := fmt.Sprintf("- %s [%s] `%s`: %s", f.ID, f.Severity, f.Where(), oneLine(f.What))
+	for _, part := range [][2]string{{"Trigger", f.Trigger}, {"Consequence", f.Consequence}, {"Evidence", f.Evidence}} {
+		if strings.TrimSpace(part[1]) != "" {
+			s += fmt.Sprintf(" %s: %s", part[0], oneLine(part[1]))
+		}
+	}
+	return s
+}
+
+func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
+	var b strings.Builder
+	blockOn := l.st.Limits.BlockOn
+	fmt.Fprintf(&b, "## Step: fix the review's findings (round %d)\n\n"+
+		"The reviewer reviewed %s in a fresh session and posted its review on %s.\n",
+		l.st.Round, short(l.st.Reviewed), l.prURL())
+	if len(v.Blocking) > 0 {
+		fmt.Fprintf(&b, "These findings rank %s (--block-on %s), so they block the merge:\n\n",
+			review.GateNames(blockOn), blockOn)
+		for _, f := range v.Blocking {
+			b.WriteString(findingLine(f) + "\n")
+		}
+	}
+	if len(v.Failing) > 0 {
+		b.WriteString("\nThese checks fail on that commit:\n\n" + checkList(v.Failing) + "\n")
+	}
+	var below []review.Finding
+	for _, f := range rev.Findings {
+		if !review.Blocks(f.Severity, blockOn) {
+			below = append(below, f)
+		}
+	}
+	if len(below) > 0 {
+		b.WriteString("\nThese findings rank below the gate:\n\n")
+		for _, f := range below {
+			b.WriteString(findingLine(f) + "\n")
+		}
+	}
+	b.WriteString("\n" + review.FixRules(blockOn) + "\n\n")
+	b.WriteString("Then end your turn with `fixed`: one entry for each blocking finding, by its ID")
+	if len(v.Failing) > 0 {
+		b.WriteString(", and\none for each failing check, by its name")
+	}
+	b.WriteString(".\n\n```json\n" +
+		"{\"status\": \"fixed\", \"fixes\": [\n" +
+		"  {\"item\": \"R1-F1\", \"commit\": \"<sha>\", \"note\": \"...\"},\n" +
+		"  {\"item\": \"R1-F2\", \"rejected\": \"why the finding is wrong, with the evidence\"}]}\n" +
+		"```\n\nYou can still end with ")
+	b.WriteString(strings.Replace(l.allowed(status.Fixed), "`fixed`, ", "", 1) + ".")
+	return b.String()
+}
+
+func (l *Loop) prURL() string {
+	if l.st.PR == nil {
+		return "the pull request"
+	}
+	return l.st.PR.URL
+}
+
+func briefPrompt(t *run.Task) string {
+	return fmt.Sprintf("## Brief %d, from your lead\n\n%s", t.N, strings.TrimSpace(t.Brief))
+}
+
+// reportPrompt gives the lead the sidekick's report, with what kingpin sees
+// for itself, so the lead need not take the report's word for either.
+func reportPrompt(t *run.Task, r status.Reply, rs status.ReportStatus, commits []git.Commit, porcelain, allowed string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "## The sidekick's report on brief %d: %s\n\n%s\n", t.N, rs.Status, strings.TrimSpace(r.Text))
+	if rs.Question != "" {
+		fmt.Fprintf(&b, "\nIts question: %s\n", rs.Question)
+	}
+	if rs.Reason != "" {
+		fmt.Fprintf(&b, "\nWhy it failed: %s\n", rs.Reason)
+	}
+	if len(rs.Verified) > 0 {
+		b.WriteString("\nWhat it says it verified:\n")
+		for _, v := range rs.Verified {
+			fmt.Fprintf(&b, "- %s: %s\n", oneLine(v.What), oneLine(v.How))
+		}
+	}
+	b.WriteString("\n## What kingpin sees\n\n")
+	if len(commits) == 0 {
+		fmt.Fprintf(&b, "No commits since the brief (HEAD is still %s).\n", short(t.Base))
+	} else {
+		fmt.Fprintf(&b, "Commits since the brief (`git log %s..HEAD`):\n", short(t.Base))
+		for _, c := range commits {
+			fmt.Fprintf(&b, "- %s %s\n", short(c.SHA), c.Subject)
+		}
+	}
+	if porcelain == "" {
+		b.WriteString("The worktree is clean.\n")
+	} else {
+		b.WriteString("The worktree has uncommitted changes:\n\n```\n" + porcelain + "\n```\n")
+	}
+	if len(t.Steered) > 0 {
+		b.WriteString("\nA person sent the sidekick these messages during the task:\n")
+		for _, m := range t.Steered {
+			b.WriteString("- " + oneLine(m) + "\n")
+		}
+	}
+	b.WriteString("\nCheck the work against the bar, not against the report. Then end your turn\nwith " + allowed + ".")
+	return b.String()
+}
+
+func answersPrompt(p *run.Pending, answers []run.Answer, allowed string) string {
+	var b strings.Builder
+	b.WriteString("## Answers to your questions\n\n")
+	for i, q := range p.Questions {
+		fmt.Fprintf(&b, "%d. %s\n", i+1, oneLine(q.Question))
+		a := answerFor(p, answers, i)
+		switch {
+		case i < len(p.Auto) && p.Auto[i] != nil:
+			fmt.Fprintf(&b, "   This run is unattended and you marked it cheap: kingpin took your\n   recommendation: %s\n", oneLine(q.Recommendation))
+		case a.Default || strings.TrimSpace(a.Answer) == "":
+			fmt.Fprintf(&b, "   A person took your recommendation: %s\n", oneLine(q.Recommendation))
+		default:
+			fmt.Fprintf(&b, "   Answer: %s\n", strings.TrimSpace(a.Answer))
+		}
+	}
+	b.WriteString("\nGo on with the step, and end your turn with " + allowed + ".")
+	return b.String()
+}
+
+// answerFor returns the answer to question i: kingpin's own in an unattended
+// run, or the person's, which are given in the order of the open questions.
+func answerFor(p *run.Pending, answers []run.Answer, i int) run.Answer {
+	if i < len(p.Auto) && p.Auto[i] != nil {
+		return *p.Auto[i]
+	}
+	for k, idx := range p.Open() {
+		if idx == i && k < len(answers) {
+			return answers[k]
+		}
+	}
+	return run.Answer{Default: true}
+}
+
+func messagesBlock(msgs []string) string {
+	var b strings.Builder
+	b.WriteString("## A person's messages for you\n\nA person sent these while you had no turn running. They come first:\n\n")
+	for _, m := range msgs {
+		b.WriteString(indent(strings.TrimSpace(m), "> ") + "\n\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+const checkHalfDone = "Check the worktree for anything a stopped command left half done (`git status`;\n" +
+	"an unfinished commit, merge or rebase), then"
+
+func interruptedPrompt(purpose, why string) string {
+	return fmt.Sprintf("## Your previous turn did not finish\n\nYour previous turn did not finish: %s. It was for: %s.\n\n%s go on with it, and end it with a status, as\nbefore.", why, purpose, checkHalfDone)
+}
+
+func steeredPrompt(msg, purpose string) string {
+	return fmt.Sprintf("## A message from a person\n\n%s\n\nThe person stopped your turn to send this. Your turn was for: %s.\n\n%s go on with the message in mind, and end your turn\nwith a status, as before.", strings.TrimSpace(msg), purpose, checkHalfDone)
+}
+
+func continuePrompt(purpose string) string {
+	return fmt.Sprintf("## Your turn was stopped\n\nA person stopped your turn, and asked you to go on. It was for: %s.\n\n%s go on, and end your turn with a status, as before.", purpose, checkHalfDone)
+}
+
+func takeoverPrompt(purpose string) string {
+	return fmt.Sprintf("## After the takeover\n\nA person worked with you in your own interface. Your turn is for: %s.\n\nNow end your turn with your status for this step, as before. Put every\ndecision you and the person reached in the status's \"decisions\", so it goes on\nrecord under the pull request's \"## Decisions\".", purpose)
+}
+
+func correctionPrompt(problems []string) string {
+	var b strings.Builder
+	b.WriteString("## kingpin could not accept your status\n\n")
+	for _, p := range problems {
+		b.WriteString("- " + p + "\n")
+	}
+	b.WriteString("\nDo not redo work that is done. Reply again, and end with the corrected status\nblock as the last thing in your reply.")
+	return b.String()
+}
+
+func uncommittedPrompt(porcelain, terminal string) string {
+	return fmt.Sprintf("## Uncommitted changes\n\nkingpin pushes only commits, and the worktree has changes that are not\ncommitted:\n\n```\n%s\n```\n\nCommit what belongs to the change, and remove what does not, such as a scratch\nfile or a build output that is not ignored. Then end your turn with `%s` again.", porcelain, terminal)
+}
+
+func nothingPushedPrompt(items []string) string {
+	return fmt.Sprintf("## Your fix made no commit\n\nYour last fix made no new commit, so kingpin pushed nothing and stopped the run,\nand a person resumed it. These items are still open:\n\n- %s\n\nFix them, or reject them again with your reasons and evidence, and end your\nturn with `fixed`.", strings.Join(items, "\n- "))
+}
+
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

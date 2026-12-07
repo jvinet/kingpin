@@ -1,0 +1,667 @@
+package flow
+
+import (
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/pinpredict/kingpin/internal/git"
+	"github.com/pinpredict/kingpin/internal/github"
+	"github.com/pinpredict/kingpin/internal/harness"
+	"github.com/pinpredict/kingpin/internal/profile"
+	"github.com/pinpredict/kingpin/internal/review"
+	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/pinpredict/kingpin/internal/status"
+)
+
+func sha(s string) string {
+	h := sha1.Sum([]byte(s))
+	return hex.EncodeToString(h[:])
+}
+
+// fakeRepo is the run's worktree and its origin, in memory.
+type fakeRepo struct {
+	mu       sync.Mutex
+	base     string
+	commits  []git.Commit
+	dirty    string
+	branch   string
+	remote   map[string]string
+	pushedAt map[string]time.Time
+	pushes   int // pushes that moved the remote
+}
+
+func newFakeRepo(branch string) *fakeRepo {
+	return &fakeRepo{base: sha("base"), branch: branch, remote: map[string]string{}, pushedAt: map[string]time.Time{}}
+}
+
+func (r *fakeRepo) headLocked() string {
+	if n := len(r.commits); n > 0 {
+		return r.commits[n-1].SHA
+	}
+	return r.base
+}
+
+func (r *fakeRepo) Head(context.Context) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.headLocked(), nil
+}
+
+func (r *fakeRepo) Branch(context.Context) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.branch, nil
+}
+
+func (r *fakeRepo) Status(context.Context) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.dirty, nil
+}
+
+func (r *fakeRepo) OnBranch(_ context.Context, _, ref string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.commits {
+		if len(ref) >= 7 && strings.HasPrefix(c.SHA, ref) {
+			return c.SHA, true
+		}
+	}
+	return "", false
+}
+
+func (r *fakeRepo) Log(_ context.Context, from, _ string) ([]git.Commit, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	start := 0
+	for i, c := range r.commits {
+		if c.SHA == from {
+			start = i + 1
+		}
+	}
+	return append([]git.Commit(nil), r.commits[start:]...), nil
+}
+
+func (r *fakeRepo) Push(_ context.Context, branch string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if h := r.headLocked(); r.remote[branch] != h {
+		r.remote[branch] = h
+		r.pushedAt[h] = time.Now()
+		r.pushes++
+	}
+	return nil
+}
+
+func (r *fakeRepo) Unpushed(_ context.Context, branch string) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for i := len(r.commits) - 1; i >= 0 && r.commits[i].SHA != r.remote[branch]; i-- {
+		n++
+	}
+	return n, nil
+}
+
+// commit makes a commit once: an agent that is continued after a stop checks
+// the worktree before it redoes anything.
+func (r *fakeRepo) commit(subject string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.commits {
+		if c.Subject == subject {
+			return c.SHA
+		}
+	}
+	c := git.Commit{SHA: sha(subject), Subject: subject}
+	r.commits = append(r.commits, c)
+	return c.SHA
+}
+
+func (r *fakeRepo) shas() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, c := range r.commits {
+		out = append(out, c.SHA[:10])
+	}
+	return out
+}
+
+// fakeGH is GitHub, in memory.
+type fakeGH struct {
+	mu       sync.Mutex
+	repo     *fakeRepo
+	issueURL string
+	prs      []*github.PR
+	comments []github.Comment
+	creates  int
+	edits    int
+	files    []review.File
+	// checksFor gives the checks on a commit, given how long ago it was
+	// pushed; nil means none.
+	checksFor func(sha string, since time.Duration) []review.CheckRun
+}
+
+func (g *fakeGH) Issue(_ context.Context, n int) (github.Issue, error) {
+	return github.Issue{Number: n, Title: "Do X", URL: g.issueURL}, nil
+}
+
+func (g *fakeGH) livePR(p *github.PR) github.PR {
+	c := *p
+	g.repo.mu.Lock()
+	c.HeadRefOid = g.repo.remote[c.HeadRefName]
+	g.repo.mu.Unlock()
+	if g.issueURL != "" && strings.Contains(c.Body, "Closes "+g.issueURL) {
+		c.Closing = []github.IssueRef{{Number: 1, URL: g.issueURL}}
+	}
+	return c
+}
+
+func (g *fakeGH) PR(_ context.Context, n int) (github.PR, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, p := range g.prs {
+		if p.Number == n {
+			return g.livePR(p), nil
+		}
+	}
+	return github.PR{}, fmt.Errorf("no PR %d", n)
+}
+
+func (g *fakeGH) OpenPRFor(_ context.Context, branch string) (*github.PR, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, p := range g.prs {
+		if p.HeadRefName == branch {
+			c := g.livePR(p)
+			return &c, nil
+		}
+	}
+	return nil, nil
+}
+
+func (g *fakeGH) CreatePR(_ context.Context, base, head, title, body string) (github.PR, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.creates++
+	n := 6 + g.creates
+	p := &github.PR{Number: n, URL: fmt.Sprintf("https://github.com/o/r/pull/%d", n), Title: title, Body: body, HeadRefName: head, BaseRefName: base, State: "OPEN"}
+	g.prs = append(g.prs, p)
+	return g.livePR(p), nil
+}
+
+func (g *fakeGH) EditBody(_ context.Context, n int, body string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, p := range g.prs {
+		if p.Number == n {
+			p.Body = body
+			g.edits++
+			return nil
+		}
+	}
+	return fmt.Errorf("no PR %d", n)
+}
+
+func (g *fakeGH) Files(context.Context, int) ([]review.File, error) { return g.files, nil }
+
+func (g *fakeGH) Comments(context.Context, int) ([]github.Comment, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]github.Comment(nil), g.comments...), nil
+}
+
+func (g *fakeGH) Comment(_ context.Context, n int, body string) (github.Comment, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	id := int64(len(g.comments) + 1)
+	c := github.Comment{ID: id, URL: fmt.Sprintf("https://github.com/o/r/pull/%d#issuecomment-%d", n, id), Body: body}
+	g.comments = append(g.comments, c)
+	return c, nil
+}
+
+func (g *fakeGH) Checks(_ context.Context, n int) ([]review.CheckRun, error) {
+	g.mu.Lock()
+	var branch string
+	for _, p := range g.prs {
+		if p.Number == n {
+			branch = p.HeadRefName
+		}
+	}
+	g.mu.Unlock()
+	g.repo.mu.Lock()
+	head := g.repo.remote[branch]
+	at := g.repo.pushedAt[head]
+	g.repo.mu.Unlock()
+	if g.checksFor == nil {
+		return nil, nil
+	}
+	return g.checksFor(head, time.Since(at)), nil
+}
+
+func (g *fakeGH) markers() map[string]int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	m := map[string]int{}
+	re := regexp.MustCompile(`<!-- kingpin run=\S+ round=(\d+) kind=(\S+) -->`)
+	for _, c := range g.comments {
+		for _, mm := range re.FindAllStringSubmatch(c.Body, -1) {
+			m["round="+mm[1]+" kind="+mm[2]]++
+		}
+	}
+	return m
+}
+
+// world is everything a loop runs against, shared by the loops of one run, so
+// a loop that dies and the one that resumes it see the same repository,
+// GitHub and agents.
+type world struct {
+	t     *testing.T
+	repo  *fakeRepo
+	gh    *fakeGH
+	root  string
+	wt    string
+	agent *script
+
+	mu        sync.Mutex
+	completed map[string]int // finished turns per role
+	prompts   map[string][]string
+	points    []string
+	crashAt   int
+	removed   int
+	takeovers int
+	stopProcs int
+	events    []harness.Event
+}
+
+type crashPanic struct{ point string }
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	base := t.TempDir()
+	repo := newFakeRepo("kingpin/1-do-x")
+	w := &world{
+		t:         t,
+		repo:      repo,
+		root:      filepath.Join(base, "runs"),
+		wt:        filepath.Join(base, "r-1-do-x"),
+		completed: map[string]int{},
+		prompts:   map[string][]string{},
+	}
+	w.gh = &fakeGH{repo: repo, issueURL: "https://github.com/o/r/issues/1",
+		files: []review.File{{Path: "a.go", Additions: 3}, {Path: "b.go", Additions: 1}}}
+	w.agent = &script{w: w}
+	return w
+}
+
+func (w *world) deps() Deps {
+	return Deps{
+		GitHub: w.gh,
+		Git:    func(string) Git { return w.repo },
+		RemoveWorktree: func(_ context.Context, _, path string) error {
+			w.mu.Lock()
+			w.removed++
+			w.mu.Unlock()
+			return os.RemoveAll(path)
+		},
+		MakeWorktree: func(ctx context.Context, st *run.State) (string, error) {
+			if err := os.MkdirAll(st.Worktree, 0o700); err != nil {
+				return "", err
+			}
+			return w.repo.Head(ctx)
+		},
+		Open: w.open,
+		StopProc: func(harness.Proc, time.Duration) error {
+			w.mu.Lock()
+			w.stopProcs++
+			w.mu.Unlock()
+			return nil
+		},
+		Takeover: func(context.Context, []string, string) error {
+			w.mu.Lock()
+			w.takeovers++
+			w.mu.Unlock()
+			return nil
+		},
+		Crash: w.crash,
+		Sink: func(e harness.Event) {
+			w.mu.Lock()
+			w.events = append(w.events, e)
+			w.mu.Unlock()
+		},
+	}
+}
+
+func (w *world) crash(point string) {
+	w.mu.Lock()
+	w.points = append(w.points, point)
+	hit := w.crashAt > 0 && len(w.points) == w.crashAt
+	w.mu.Unlock()
+	if hit {
+		panic(crashPanic{point})
+	}
+}
+
+// newRun writes a run directory as `kingpin ship` would, without git.
+func (w *world) newRun(mod func(*run.State)) *run.Dir {
+	w.t.Helper()
+	st := &run.State{
+		ID: "r-1", Kind: run.KindShip, Created: time.Now(), Repo: filepath.Dir(w.wt), Slug: "o/r", Base: "main",
+		Issue:    &run.Issue{Number: 1, URL: w.gh.issueURL, Title: "Do X"},
+		Worktree: w.wt, Branch: w.repo.branch,
+		Bindings: profile.Bindings{
+			Lead:     profile.Binding{Name: "lead", Profile: harness.Profile{Harness: "claude", Model: "opus"}},
+			Reviewer: profile.Binding{Name: "rev", Profile: harness.Profile{Harness: "pi", Model: "x/y"}},
+		},
+		Prompts: "default", Limits: profile.DefaultLimits, Status: run.Running, Step: StepSetup,
+	}
+	if mod != nil {
+		mod(st)
+	}
+	d, err := run.Create(w.root, st.ID)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if err := d.WriteFile("issue.md", []byte("# Do X\n\nhttps://github.com/o/r/issues/1\n\nMake X work.\n")); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := d.Save(st); err != nil {
+		w.t.Fatal(err)
+	}
+	return d
+}
+
+func withSidekick(st *run.State) {
+	st.Bindings.Sidekick = &profile.Binding{Name: "side", Profile: harness.Profile{Harness: "hax", Model: "m"}}
+}
+
+// loop runs a loop on the run until it stops, ends or crashes.
+func (w *world) loop(ctx context.Context, d *run.Dir) (crashed string, err error) {
+	w.t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			cp, ok := r.(crashPanic)
+			if !ok {
+				panic(r)
+			}
+			crashed = cp.point
+		}
+	}()
+	l, err := New(d, w.deps())
+	if err != nil {
+		return "", err
+	}
+	// A loop that waits on something that never comes fails here, after six
+	// hours of virtual time, rather than at go test's timeout.
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Hour)
+	defer cancel()
+	return "", l.Run(ctx)
+}
+
+func (w *world) state(d *run.Dir) *run.State {
+	w.t.Helper()
+	st, err := d.Load()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return st
+}
+
+// fakeSession answers turns from the world's script.
+type fakeSession struct {
+	w    *world
+	role string
+	spec harness.Spec
+	id   string
+}
+
+func (w *world) open(spec harness.Spec) (harness.Session, error) {
+	s := &fakeSession{w: w, spec: spec, id: spec.ID}
+	for _, e := range spec.Env {
+		if r, ok := strings.CutPrefix(e, "KINGPIN_ROLE="); ok {
+			s.role = r
+		}
+	}
+	if s.id == "" {
+		s.id = fmt.Sprintf("%s-%d", s.role, time.Now().UnixNano())
+		if spec.OnID != nil {
+			spec.OnID(s.id)
+		}
+	}
+	return s, nil
+}
+
+func (s *fakeSession) ID() string        { return s.id }
+func (s *fakeSession) Established() bool { return false }
+func (s *fakeSession) ResumeArgs() []string {
+	return []string{s.spec.Profile.Harness, "--resume", s.id}
+}
+
+func (s *fakeSession) Turn(ctx context.Context, prompt string, tio harness.TurnIO) (harness.Result, error) {
+	if tio.Started != nil {
+		tio.Started(harness.Proc{})
+	}
+	s.w.mu.Lock()
+	s.w.prompts[s.role] = append(s.w.prompts[s.role], prompt)
+	s.w.mu.Unlock()
+	reply, block := s.w.agent.reply(s.role, prompt)
+	if block {
+		<-ctx.Done()
+		return harness.Result{}, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return harness.Result{}, err
+	}
+	s.spec.Sink(harness.Event{Kind: harness.KindText, Text: firstLine(reply)})
+	s.w.mu.Lock()
+	s.w.completed[s.role]++
+	s.w.mu.Unlock()
+	return harness.Result{Text: reply, Usage: harness.Usage{OutputTokens: 10}}, nil
+}
+
+// script is the agents' behavior: a lead, a sidekick and a reviewer that do
+// what their prompts ask, and remember what their sessions did.
+type script struct {
+	w *world
+
+	mu       sync.Mutex
+	step     string // the lead's step, as its last prompt with a step named it
+	asked    bool
+	question string // "", "cheap" or "expensive": the lead asks one question in Clarify
+	delegate bool   // the lead delegates the implementation once
+	gave     bool
+	// round -> findings the reviewer reports in that round; default: one med
+	// finding in round 1 and none after.
+	findings map[int][]review.Finding
+	round    int
+	fixRound string
+	// override replaces the script for one role's replies when it returns ok.
+	override func(role, prompt string) (reply string, block, ok bool)
+}
+
+func reply(text string, v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return text + "\n\n```json\n" + string(b) + "\n```"
+}
+
+var (
+	purposeRE = regexp.MustCompile(`(?:It was for|Your turn (?:was|is) for): ([^\n]+)`)
+	roundRE   = regexp.MustCompile(`round (\d+)`)
+	idRE      = regexp.MustCompile(`R\d+-F\d+`)
+	checkRE   = regexp.MustCompile(`(?m)^- (\S+) \((?:fail|cancel)\)`)
+)
+
+func (sc *script) reply(role, prompt string) (string, bool) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if role == profile.Lead {
+		sc.noteStep(prompt)
+	}
+	if sc.override != nil {
+		if r, block, ok := sc.override(role, prompt); ok {
+			return r, block
+		}
+	}
+	switch role {
+	case profile.Lead:
+		return sc.lead(prompt), false
+	case profile.Sidekick:
+		c := sc.w.repo.commit("feat: the sidekick's part")
+		return reply("Done: implemented the part, ran go test ./...", status.ReportStatus{
+			Status: "done", Commits: []string{c[:10]}, Verified: []status.Verification{{What: "tests", How: "go test ./... printed ok"}},
+		}), false
+	case profile.Reviewer:
+		return sc.reviewer(prompt), false
+	}
+	panic("unknown role " + role)
+}
+
+// noteStep records the lead's step from a prompt that names one, as a lead
+// remembers it from its session's context.
+func (sc *script) noteStep(prompt string) {
+	text := prompt
+	if m := purposeRE.FindStringSubmatch(prompt); m != nil {
+		text = m[1] + "\n" + prompt
+	}
+	for _, s := range []string{"Step: Clarify", "Clarify:", "Step: Implement", "Implement:", "Step: fix the review's findings", "findings (", "Step: fix failing checks", "failing checks ("} {
+		if strings.Contains(text, s) {
+			sc.step = s
+			return
+		}
+	}
+}
+
+func (sc *script) lead(prompt string) string {
+	text := prompt
+	if m := purposeRE.FindStringSubmatch(prompt); m != nil {
+		text = m[1] + "\n" + prompt
+	}
+	switch sc.step {
+	case "Step: Clarify", "Clarify:":
+		if sc.question != "" && !sc.asked {
+			sc.asked = true
+			return reply("I need one decision.", status.QuestionsStatus{Status: "questions", Questions: []status.Question{
+				{Question: "Which way?", Options: []string{"a", "b"}, Recommendation: "a", Cost: sc.question, Why: "a rewrite"},
+			}})
+		}
+		return reply("The plan: make X work, with a test.", status.ReadyStatus{Status: "ready",
+			Decisions: []status.Decision{{Decision: "keep the API", Why: "callers depend on it"}}})
+	case "Step: Implement", "Implement:":
+		if sc.delegate && !sc.gave {
+			sc.gave = true
+			return reply("Brief: implement X in a.go, with a test; `go test ./...` must pass.", map[string]string{"status": "delegate"})
+		}
+		if !sc.delegate {
+			sc.w.repo.commit("feat: implement X")
+		}
+		cs := sc.w.repo.shas()
+		return reply("Done.", status.DoneStatus{Status: "done", Title: "feat: X", Summary: "Makes X work.",
+			Requirements: []status.Requirement{{Requirement: "X works", Commits: cs, Test: "TestX"}}})
+	case "Step: fix the review's findings", "findings (":
+		if r := roundRE.FindStringSubmatch(text); r != nil {
+			sc.fixRound = r[1]
+		}
+		c := sc.w.repo.commit("fix: round " + sc.fixRound)
+		var fixes []status.Fix
+		seen := map[string]bool{}
+		block := prompt
+		if i := strings.Index(prompt, "block the merge:"); i >= 0 {
+			block = prompt[i:]
+			if j := strings.Index(block, "\n\n"+"These findings rank below"); j >= 0 {
+				block = block[:j]
+			}
+		}
+		ids := idRE.FindAllString(block, -1)
+		if m := purposeRE.FindStringSubmatch(prompt); m != nil && strings.Contains(m[1], "findings (") {
+			ids = idRE.FindAllString(m[1], -1)
+		}
+		for _, id := range ids {
+			if !seen[id] {
+				seen[id] = true
+				fixes = append(fixes, status.Fix{Item: id, Commit: c[:10]})
+			}
+		}
+		for _, m := range checkRE.FindAllStringSubmatch(prompt, -1) {
+			if !seen[m[1]] {
+				seen[m[1]] = true
+				fixes = append(fixes, status.Fix{Item: m[1], Commit: c[:10]})
+			}
+		}
+		return reply("Fixed.", status.FixedStatus{Status: "fixed", Fixes: fixes})
+	case "Step: fix failing checks", "failing checks (":
+		c := sc.w.repo.commit(fmt.Sprintf("fix: checks %d", len(sc.w.repo.shas())))
+		var fixes []status.Fix
+		names := map[string]bool{}
+		for _, m := range checkRE.FindAllStringSubmatch(prompt, -1) {
+			names[m[1]] = true
+		}
+		if m := purposeRE.FindStringSubmatch(prompt); m != nil {
+			if i := strings.Index(m[1], "("); i >= 0 {
+				for _, n := range strings.Split(strings.TrimSuffix(strings.Split(m[1][i+1:], ")")[0], ")"), ", ") {
+					names[n] = true
+				}
+			}
+		}
+		for n := range names {
+			fixes = append(fixes, status.Fix{Item: n, Commit: c[:10]})
+		}
+		return reply("Fixed the build.", status.FixedStatus{Status: "fixed", Fixes: fixes})
+	}
+	panic("the fake lead cannot tell its step from: " + prompt)
+}
+
+func (sc *script) reviewer(prompt string) string {
+	if m := roundRE.FindStringSubmatch(prompt); m != nil {
+		sc.round, _ = strconv.Atoi(m[1])
+	}
+	findings, ok := sc.findings[sc.round]
+	if !ok && sc.round == 1 {
+		findings = []review.Finding{{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"}}
+	}
+	per := map[string]int{}
+	for _, f := range findings {
+		per[f.Path]++
+	}
+	var cov []review.Coverage
+	for _, f := range sc.w.gh.files {
+		cov = append(cov, review.Coverage{Path: f.Path, Findings: per[f.Path]})
+	}
+	n, z := 3, 0
+	rev := review.Reviewed{Status: "reviewed", Findings: findings, Coverage: cov, ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: &z}
+	if i := strings.Index(prompt, "**Ledger.**"); i >= 0 {
+		seen := map[string]bool{}
+		for _, id := range idRE.FindAllString(prompt[i:], -1) {
+			if !seen[id] && !strings.Contains(id, fmt.Sprintf("R%d-", sc.round)) {
+				seen[id] = true
+				rev.Previous = append(rev.Previous, review.Ledger{ID: id, State: review.StateFixed})
+			}
+		}
+	}
+	if rev.Findings == nil {
+		rev.Findings = []review.Finding{}
+	}
+	return reply("Reviewed every hunk.", rev)
+}
+
+// passing is a CI check that runs for a minute after each push and passes.
+func passing(_ string, since time.Duration) []review.CheckRun {
+	if since < time.Minute {
+		return []review.CheckRun{{Name: "ci", Bucket: review.BucketPending}}
+	}
+	return []review.CheckRun{{Name: "ci", Bucket: review.BucketPass}}
+}

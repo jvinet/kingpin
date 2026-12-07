@@ -1,0 +1,391 @@
+// Package flow is kingpin's loop: each status and what follows it, the wait
+// for checks, every push and every PR comment.
+//
+// The loop records where it is in run.json before each step and each turn,
+// so a new loop (`kingpin resume`) starts where an old one stopped: a turn
+// that was cut off is continued, not repeated; a turn that finished but was
+// not acted on is acted on without asking again; and every outward action is
+// safe to repeat (a push of the same commits changes nothing, an open PR from
+// the branch is looked for before one is opened, and every comment carries a
+// marker that is looked for before posting).
+package flow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/pinpredict/kingpin/internal/git"
+	"github.com/pinpredict/kingpin/internal/github"
+	"github.com/pinpredict/kingpin/internal/harness"
+	"github.com/pinpredict/kingpin/internal/profile"
+	"github.com/pinpredict/kingpin/internal/review"
+	"github.com/pinpredict/kingpin/internal/run"
+)
+
+// Steps.
+const (
+	StepSetup     = "setup"
+	StepClarify   = "clarify"
+	StepImplement = "implement"
+	StepPublish   = "publish"
+	StepChecks    = "checks"
+	StepCheckFix  = "check-fix"
+	StepReview    = "review"
+	StepFix       = "fix"
+)
+
+// Event kinds kingpin adds to the harnesses' own (harness.Kind*).
+const (
+	KindLoop      = "loop"      // a loop started or exited
+	KindStep      = "step"      // the loop entered a step
+	KindTurn      = "turn"      // a turn started
+	KindTurnEnd   = "turn_end"  // a turn finished, was stopped, or failed
+	KindStatus    = "status"    // a reply's status was accepted
+	KindRejected  = "rejected"  // a reply's status was rejected
+	KindQuestions = "questions" // the run waits on a person's answers
+	KindAnswers   = "answers"   // the answers arrived
+	KindSteer     = "steer"     // a person's message: Tool says whether it stopped a turn or waits
+	KindPaused    = "paused"    // a turn was stopped on Ctrl-C; the loop waits for what next
+	KindTakeover  = "takeover"  // the terminal went to a role's session
+	KindPush      = "push"
+	KindPR        = "pr"
+	KindChecks    = "checks"
+	KindVerdict   = "verdict"
+	KindComment   = "comment"
+	KindWarning   = "warning"
+	KindInfo      = "info"
+	KindStopped   = "stopped" // the run stopped; resume goes on
+	KindEnded     = "ended"   // the run ended
+)
+
+// GitHub is what the loop asks of GitHub. *github.Client implements it.
+type GitHub interface {
+	Issue(ctx context.Context, n int) (github.Issue, error)
+	PR(ctx context.Context, n int) (github.PR, error)
+	OpenPRFor(ctx context.Context, branch string) (*github.PR, error)
+	CreatePR(ctx context.Context, base, head, title, body string) (github.PR, error)
+	EditBody(ctx context.Context, n int, body string) error
+	Files(ctx context.Context, n int) ([]review.File, error)
+	Comments(ctx context.Context, n int) ([]github.Comment, error)
+	Comment(ctx context.Context, n int, body string) (github.Comment, error)
+	Checks(ctx context.Context, n int) ([]review.CheckRun, error)
+}
+
+// Git is what the loop does in the run's worktree. git.Repo implements it.
+type Git interface {
+	Head(ctx context.Context) (string, error)
+	Branch(ctx context.Context) (string, error)
+	Status(ctx context.Context) (string, error)
+	OnBranch(ctx context.Context, base, ref string) (string, bool)
+	Log(ctx context.Context, from, to string) ([]git.Commit, error)
+	Push(ctx context.Context, branch string) error
+	Unpushed(ctx context.Context, branch string) (int, error)
+}
+
+// Deps is what a loop runs against. Tests replace every field.
+type Deps struct {
+	GitHub GitHub
+	// Git returns the git operations for a directory: the worktree, or the
+	// primary checkout for removing the worktree.
+	Git            func(dir string) Git
+	RemoveWorktree func(ctx context.Context, primary, path string) error
+	// MakeWorktree creates the run's worktree, or checks the one that is
+	// there, and returns its HEAD; default MakeWorktree.
+	MakeWorktree func(ctx context.Context, st *run.State) (string, error)
+	// Open opens a harness session; default harness.Open.
+	Open func(harness.Spec) (harness.Session, error)
+	// StopProc stops a worker an earlier loop left running; default
+	// harness.StopProc.
+	StopProc func(harness.Proc, time.Duration) error
+	// Sink also receives every event, for the foreground console.
+	Sink harness.EventSink
+	// Wake, when it receives, makes the loop read inbox/ at once instead of at
+	// its next poll.
+	Wake <-chan struct{}
+	// Takeover runs a role's session in its harness's own interface, attached
+	// to the terminal, and returns when it exits. Nil when there is no
+	// foreground console.
+	Takeover func(ctx context.Context, argv []string, dir string) error
+	// Crash is called at every point where a killed loop must leave a run that
+	// resumes cleanly. Tests panic there. May be nil.
+	Crash func(point string)
+	// Poll is how often the loop reads inbox/ while it waits; default 1s.
+	Poll time.Duration
+	// StopGrace is a stopped harness's grace before SIGKILL; default 10s.
+	StopGrace time.Duration
+	// Env is added to every worker's environment, after KINGPIN_RUN and
+	// KINGPIN_ROLE.
+	Env []string
+}
+
+// Loop runs one run.
+type Loop struct {
+	Dir  *run.Dir
+	deps Deps
+	set  profile.PromptSet
+
+	mu sync.Mutex // guards st and the files the loop writes; callbacks run on other goroutines
+	st *run.State
+}
+
+// New prepares a loop for the run in dir. The caller holds the run's lock.
+func New(dir *run.Dir, deps Deps) (*Loop, error) {
+	st, err := dir.Load()
+	if err != nil {
+		return nil, err
+	}
+	set, err := profile.LoadPromptSet(st.Prompts)
+	if err != nil {
+		return nil, err
+	}
+	if deps.Open == nil {
+		deps.Open = harness.Open
+	}
+	if deps.StopProc == nil {
+		deps.StopProc = harness.StopProc
+	}
+	if deps.Poll <= 0 {
+		deps.Poll = time.Second
+	}
+	if deps.StopGrace <= 0 {
+		deps.StopGrace = harness.DefaultStopGrace
+	}
+	if deps.Sink == nil {
+		deps.Sink = func(harness.Event) {}
+	}
+	if deps.MakeWorktree == nil {
+		deps.MakeWorktree = MakeWorktree
+	}
+	return &Loop{Dir: dir, deps: deps, set: set, st: st}, nil
+}
+
+// State returns a copy of the run's state.
+func (l *Loop) State() run.State {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return *l.st
+}
+
+// Stop is a stop condition: the run stops and `kingpin resume` goes on.
+type Stop struct{ Reason string }
+
+func (s *Stop) Error() string { return s.Reason }
+
+func stopf(format string, a ...any) error { return &Stop{Reason: fmt.Sprintf(format, a...)} }
+
+// End ends the run: a ready verdict or a cancel.
+type End struct {
+	Reason string
+	Ready  bool
+}
+
+func (e *End) Error() string { return e.Reason }
+
+var errCancel = &End{Reason: "canceled by a person"}
+
+// Run runs the loop until the run stops or ends, or ctx is canceled. It
+// returns nil when the run stopped or ended in an orderly way: the state says
+// which. It returns ctx's error when the loop was told to exit, after it has
+// stopped the running turn.
+func (l *Loop) Run(ctx context.Context) error {
+	if l.st.Status == run.Ended {
+		return fmt.Errorf("run %s has ended: %s", l.st.ID, l.st.Reason)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	l.mu.Lock()
+	l.st.Status, l.st.Reason = run.Running, ""
+	if l.st.Waiting != nil {
+		l.st.Status = run.Waiting
+	}
+	err := l.saveLocked()
+	l.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	// A resume grants the lead one more turn to commit what it left
+	// uncommitted.
+	l.st.CleanAsked = false
+	l.event(harness.Event{Kind: KindLoop, Text: fmt.Sprintf("loop started (pid %d) at step %s, round %d", os.Getpid(), l.st.Step, l.st.Round)})
+	if l.st.Waiting != nil {
+		// Shown again, so the console and watch of this loop show what the run
+		// waits on.
+		l.event(harness.Event{Kind: KindQuestions, Role: profile.Lead, Text: RenderQuestions(l.st.Waiting)})
+	}
+	if t := l.st.Turn; t != nil && !t.Finished && t.Proc != nil {
+		// The worker an earlier loop left: stop it before its session is used.
+		if err := l.deps.StopProc(*t.Proc, l.deps.StopGrace); err != nil {
+			l.warn("stopping the %s's worker that an earlier loop left (pid %d): %v", t.Role, t.Proc.PID, err)
+		}
+	}
+	for {
+		if err := l.drainInbox(ctx); err != nil {
+			return l.finish(ctx, err)
+		}
+		l.crash("step:" + l.st.Step)
+		var err error
+		switch l.st.Step {
+		case StepSetup:
+			err = l.setup(ctx)
+		case StepClarify:
+			err = l.clarify(ctx)
+		case StepImplement:
+			err = l.implement(ctx)
+		case StepPublish:
+			err = l.publish(ctx)
+		case StepChecks:
+			err = l.checks(ctx)
+		case StepCheckFix:
+			err = l.checkFix(ctx)
+		case StepReview:
+			err = l.review(ctx)
+		case StepFix:
+			err = l.fix(ctx)
+		default:
+			err = fmt.Errorf("run.json names an unknown step %q", l.st.Step)
+		}
+		if err != nil {
+			return l.finish(ctx, err)
+		}
+	}
+}
+
+// finish records how the loop came to an end.
+func (l *Loop) finish(ctx context.Context, err error) error {
+	var stop *Stop
+	var end *End
+	switch {
+	case errors.As(err, &end):
+		l.end(context.WithoutCancel(ctx), end)
+		return nil
+	case ctx.Err() != nil:
+		l.mu.Lock()
+		l.st.Status = run.Stopped
+		l.st.Reason = "the loop exited before the run finished; kingpin resume goes on"
+		_ = l.saveLocked()
+		l.mu.Unlock()
+		l.event(harness.Event{Kind: KindStopped, Text: l.st.Reason})
+		return ctx.Err()
+	case errors.As(err, &stop):
+	default:
+		stop = &Stop{Reason: err.Error()}
+	}
+	l.mu.Lock()
+	l.st.Status, l.st.Reason = run.Stopped, stop.Reason
+	_ = l.saveLocked()
+	l.mu.Unlock()
+	l.event(harness.Event{Kind: KindStopped, Text: stop.Reason + " (kingpin resume goes on)"})
+	return nil
+}
+
+// end ends the run and removes its worktree, unless something in it is
+// uncommitted or unpushed. The branch stays.
+func (l *Loop) end(ctx context.Context, e *End) {
+	why := RemoveWorktreeIfDone(ctx, l.st, l.deps.Git, l.deps.RemoveWorktree)
+	l.mu.Lock()
+	l.st.Status, l.st.Reason, l.st.Ended, l.st.Ready = run.Ended, e.Reason, time.Now(), e.Ready
+	l.st.Waiting = nil
+	_ = l.saveLocked()
+	l.mu.Unlock()
+	l.event(harness.Event{Kind: KindEnded, Text: e.Reason})
+	l.event(harness.Event{Kind: KindInfo, Text: why})
+}
+
+// RemoveWorktreeIfDone removes a run's worktree when nothing in it is
+// uncommitted or unpushed, and says what it did.
+func RemoveWorktreeIfDone(ctx context.Context, st *run.State, gitFor func(string) Git, remove func(context.Context, string, string) error) string {
+	if st.Worktree == "" {
+		return "the run has no worktree"
+	}
+	if _, err := os.Stat(st.Worktree); err != nil {
+		return "the worktree " + st.Worktree + " is already gone"
+	}
+	g := gitFor(st.Worktree)
+	porcelain, err := g.Status(ctx)
+	if err != nil {
+		return fmt.Sprintf("kept the worktree %s: git status failed: %v", st.Worktree, err)
+	}
+	if porcelain != "" {
+		return fmt.Sprintf("kept the worktree %s: it has uncommitted changes:\n%s", st.Worktree, porcelain)
+	}
+	n, err := g.Unpushed(ctx, st.Branch)
+	if err != nil {
+		return fmt.Sprintf("kept the worktree %s: could not tell whether it is pushed: %v", st.Worktree, err)
+	}
+	if n > 0 {
+		return fmt.Sprintf("kept the worktree %s: %d commit(s) on it are not pushed", st.Worktree, n)
+	}
+	if err := remove(ctx, st.Repo, st.Worktree); err != nil {
+		return fmt.Sprintf("kept the worktree %s: removing it failed: %v", st.Worktree, err)
+	}
+	return fmt.Sprintf("removed the worktree %s; the branch %s stays", st.Worktree, st.Branch)
+}
+
+func (l *Loop) git() Git { return l.deps.Git(l.st.Worktree) }
+
+// baseRef is what the branch's own commits are counted from.
+func (l *Loop) baseRef() string { return "origin/" + l.st.Base }
+
+func (l *Loop) crash(point string) {
+	if l.deps.Crash != nil {
+		l.deps.Crash(point)
+	}
+}
+
+// save writes run.json.
+func (l *Loop) save() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.saveLocked()
+}
+
+func (l *Loop) saveLocked() error { return l.Dir.Save(l.st) }
+
+// event logs an event and passes it to the console.
+func (l *Loop) event(e harness.Event) {
+	if e.Time.IsZero() {
+		e.Time = time.Now()
+	}
+	e.Run = l.Dir.ID
+	_ = l.Dir.Event(e)
+	l.deps.Sink(e)
+}
+
+func (l *Loop) info(format string, a ...any) {
+	l.event(harness.Event{Kind: KindInfo, Text: fmt.Sprintf(format, a...)})
+}
+
+func (l *Loop) warn(format string, a ...any) {
+	l.event(harness.Event{Kind: KindWarning, Text: fmt.Sprintf(format, a...)})
+}
+
+func (l *Loop) enter(step string) {
+	l.event(harness.Event{Kind: KindStep, Text: step})
+}
+
+func short(sha string) string {
+	if len(sha) > 10 {
+		return sha[:10]
+	}
+	return sha
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, one)
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+func indent(s, prefix string) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	for i, l := range lines {
+		lines[i] = prefix + l
+	}
+	return strings.Join(lines, "\n")
+}

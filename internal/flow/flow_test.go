@@ -1,0 +1,607 @@
+package flow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/pinpredict/kingpin/internal/profile"
+	"github.com/pinpredict/kingpin/internal/review"
+	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/pinpredict/kingpin/internal/status"
+)
+
+func mustLoop(t *testing.T, w *world, d *run.Dir) *run.State {
+	t.Helper()
+	if crashed, err := w.loop(t.Context(), d); crashed != "" || err != nil {
+		t.Fatalf("loop: crashed at %q, err %v", crashed, err)
+	}
+	return w.state(d)
+}
+
+// The whole loop with no sidekick: clarify, implement, publish, checks,
+// review round 1 with a blocking finding, a fix, and a clean round 2.
+func TestShipToReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !strings.HasPrefix(st.Reason, "ready to merge") {
+			t.Fatalf("status %s: %s", st.Status, st.Reason)
+		}
+		if st.Round != 2 || w.gh.creates != 1 {
+			t.Errorf("round %d, PRs created %d", st.Round, w.gh.creates)
+		}
+		body := w.gh.prs[0].Body
+		for _, want := range []string{"Makes X work.", "| X works |", "| TestX |", "Closes https://github.com/o/r/issues/1",
+			"**keep the API**", "_The lead's own choice._", "Opened by kingpin run `r-1`"} {
+			if !strings.Contains(body, want) && (want != "**keep the API**" || !strings.Contains(body, "keep the API")) {
+				t.Errorf("PR body lacks %q:\n%s", want, body)
+			}
+		}
+		m := w.gh.markers()
+		if m["round=1 kind=review"] != 1 || m["round=2 kind=review"] != 1 || len(m) != 3 {
+			t.Errorf("comment markers: %v", m)
+		}
+		if w.removed != 1 {
+			t.Errorf("worktree removed %d times", w.removed)
+		}
+		// The fix answered R1-F1, and the second review checked it against the code.
+		if !strings.Contains(w.prompts["reviewer"][1], "R1-F1 [med] `a.go:3`") {
+			t.Errorf("round 2's reviewer was not given round 1's blocking finding:\n%s", w.prompts["reviewer"][1])
+		}
+		// Each round's review is a fresh session.
+		s, _ := d.Sessions()
+		if s["reviewer"].Round != 2 {
+			t.Errorf("reviewer session %+v", s["reviewer"])
+		}
+		// The lead's first turn carries the fixed part, later turns do not.
+		lead := w.prompts["lead"]
+		if !strings.Contains(lead[0], "## What kingpin does, and you do not") || strings.Contains(lead[1], "## What kingpin does") {
+			t.Error("the fixed part is not on the lead's first turn only")
+		}
+	})
+}
+
+// A run killed at any point resumes and finishes with nothing done twice: one
+// PR, each comment once, and no finished turn run again.
+func TestKillAtEveryPoint(t *testing.T) {
+	setup := func(w *world) *run.Dir {
+		w.agent.delegate = true
+		w.agent.question = status.Cheap
+		failedOnce := map[string]bool{}
+		w.gh.checksFor = func(sha string, since time.Duration) []review.CheckRun {
+			if since < time.Minute {
+				return []review.CheckRun{{Name: "ci", Bucket: review.BucketPending}}
+			}
+			// The first pushed commit fails its check once.
+			if len(failedOnce) == 0 || failedOnce[sha] {
+				failedOnce[sha] = true
+				return []review.CheckRun{{Name: "ci", Bucket: review.BucketFail, Link: "https://ci/1"}}
+			}
+			return []review.CheckRun{{Name: "ci", Bucket: review.BucketPass}}
+		}
+		return w.newRun(func(st *run.State) {
+			withSidekick(st)
+			st.Unattended = true
+		})
+	}
+	var baseline *world
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d := setup(w)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || st.Round != 2 || st.CheckFixSeq != 1 || st.Tasks != 1 {
+			t.Fatalf("baseline: %s %q round %d check fixes %d tasks %d", st.Status, st.Reason, st.Round, st.CheckFixSeq, st.Tasks)
+		}
+		baseline = w
+	})
+	if t.Failed() {
+		return
+	}
+	t.Logf("%d crash points: %s", len(baseline.points), strings.Join(baseline.points, " "))
+	for k := 1; k <= len(baseline.points); k++ {
+		t.Run(fmt.Sprintf("%02d-%s", k, baseline.points[k-1]), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				d := setup(w)
+				w.crashAt = k
+				crashed, err := w.loop(t.Context(), d)
+				if crashed == "" {
+					t.Fatalf("no crash at point %d (err %v)", k, err)
+				}
+				w.crashAt = 0
+				st := mustLoop(t, w, d)
+				if st.Status != run.Ended || !strings.HasPrefix(st.Reason, "ready to merge") {
+					t.Fatalf("after a crash at %s: %s %q", crashed, st.Status, st.Reason)
+				}
+				if w.gh.creates != 1 {
+					t.Errorf("%d PRs created", w.gh.creates)
+				}
+				m, bm := w.gh.markers(), baseline.gh.markers()
+				for k, n := range m {
+					if n != 1 {
+						t.Errorf("comment %s posted %d times", k, n)
+					}
+				}
+				if len(m) != len(bm) {
+					t.Errorf("comments %v, baseline %v", m, bm)
+				}
+				for role, n := range baseline.completed {
+					if w.completed[role] != n {
+						t.Errorf("%s: %d finished turns, baseline %d", role, w.completed[role], n)
+					}
+				}
+				if got, want := strings.Join(w.repo.shas(), " "), strings.Join(baseline.repo.shas(), " "); got != want {
+					t.Errorf("commits %s, baseline %s", got, want)
+				}
+				if w.removed != 1 {
+					t.Errorf("worktree removed %d times", w.removed)
+				}
+			})
+		})
+	}
+}
+
+// A question the lead marks expensive waits for a person's answer, which
+// becomes the lead's next turn and a person's decision in the PR body.
+func TestQuestionsWaitForAnswers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.question = status.Expensive
+		d := w.newRun(func(st *run.State) { st.Unattended = true })
+		done := make(chan *run.State)
+		go func() { done <- mustLoop(t, w, d) }()
+		synctest.Wait()
+		st := w.state(d)
+		if st.Status != run.Waiting || st.Waiting == nil || len(st.Waiting.Open()) != 1 {
+			t.Fatalf("not waiting: %s %+v", st.Status, st.Waiting)
+		}
+		if err := d.Post(run.Message{Kind: run.MsgAnswers, Questions: st.Waiting.N, Answers: []run.Answer{{Answer: "b, because of the rewrite"}}}); err != nil {
+			t.Fatal(err)
+		}
+		st = <-done
+		if st.Status != run.Ended {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if !strings.Contains(w.prompts["lead"][1], "Answer: b, because of the rewrite") {
+			t.Errorf("the lead's next turn lacks the answer:\n%s", w.prompts["lead"][1])
+		}
+		if body := w.gh.prs[0].Body; !strings.Contains(body, "**Which way?** b, because of the rewrite _A person's decision._") {
+			t.Errorf("PR body lacks the person's decision:\n%s", body)
+		}
+	})
+}
+
+// A loop that resumes a run waiting on questions shows them again, so the
+// console that starts with it can take the answers; and the questions are
+// still answered once.
+func TestResumeShowsTheQuestionsAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.question = status.Expensive
+		d := w.newRun(nil)
+		ctx, cancel := context.WithCancel(context.Background())
+		exited := make(chan error)
+		go func() { _, err := w.loop(ctx, d); exited <- err }()
+		synctest.Wait()
+		if st := w.state(d); st.Status != run.Waiting {
+			t.Fatalf("not waiting: %s", st.Status)
+		}
+		cancel()
+		if err := <-exited; !errors.Is(err, context.Canceled) {
+			t.Fatalf("the loop returned %v", err)
+		}
+		asked := func() int {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			n := 0
+			for _, e := range w.events {
+				if e.Kind == KindQuestions {
+					n++
+				}
+			}
+			return n
+		}
+		if n := asked(); n != 1 {
+			t.Fatalf("the first loop showed the questions %d times", n)
+		}
+		done := make(chan *run.State)
+		go func() { done <- mustLoop(t, w, d) }()
+		synctest.Wait()
+		if n := asked(); n != 2 {
+			t.Fatalf("the resumed loop did not show the questions again (%d events)", n)
+		}
+		st := w.state(d)
+		if err := d.Post(run.Message{Kind: run.MsgAnswers, Questions: st.Waiting.N, Answers: []run.Answer{{Default: true}}}); err != nil {
+			t.Fatal(err)
+		}
+		if st = <-done; st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+	})
+}
+
+// In an unattended run, a question marked cheap takes the lead's
+// recommendation without waiting.
+func TestUnattendedTakesCheapRecommendation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.question = status.Cheap
+		d := w.newRun(func(st *run.State) { st.Unattended = true })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if !strings.Contains(w.prompts["lead"][1], "kingpin took your\n   recommendation: a") {
+			t.Errorf("the lead was not told kingpin took its recommendation:\n%s", w.prompts["lead"][1])
+		}
+		if d := st.Decisions[0]; d.By != run.ByLead || d.Decision != "a" {
+			t.Errorf("decision %+v", d)
+		}
+	})
+}
+
+// A message for the role whose turn runs stops the turn, and its session
+// goes on with the message.
+func TestSteerStopsTheRunningTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		first := true
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && first {
+				first = false
+				return "", true, true // a long turn: runs until it is stopped
+			}
+			return "", false, false
+		}
+		d := w.newRun(nil)
+		done := make(chan *run.State)
+		go func() { done <- mustLoop(t, w, d) }()
+		synctest.Wait()
+		if st := w.state(d); st.Turn == nil || st.Turn.Role != profile.Lead || st.Turn.Finished {
+			t.Fatalf("the lead's turn is not running: %+v", st.Turn)
+		}
+		if err := d.Post(run.Message{Kind: run.MsgSteer, To: profile.Lead, Text: "use the v2 API"}); err != nil {
+			t.Fatal(err)
+		}
+		st := <-done
+		if st.Status != run.Ended {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		p := w.prompts["lead"][1]
+		if !strings.Contains(p, "## A message from a person\n\nuse the v2 API") || !strings.Contains(p, "Your turn was for: Clarify") {
+			t.Errorf("the continued turn's prompt:\n%s", p)
+		}
+		// No turn of the lead's session had finished, so the stopped turn's
+		// whole prompt goes again, the fixed part and the issue included.
+		if !strings.Contains(p, "## The issue") || strings.Count(p, "## What kingpin does, and you do not") != 1 {
+			t.Errorf("the continued turn lost the stopped turn's prompt, or repeats the fixed part:\n%s", p)
+		}
+		inbox, _ := d.Inbox()
+		if len(inbox) != 0 {
+			t.Errorf("inbox not consumed: %+v", inbox)
+		}
+	})
+}
+
+// A message for a role with no turn running waits, and goes at the top of
+// that role's next prompt.
+func TestSteerWaitsForTheNextTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.delegate = true
+		d := w.newRun(withSidekick)
+		if err := d.Post(run.Message{Kind: run.MsgSteer, To: profile.Sidekick, Text: "keep it small"}); err != nil {
+			t.Fatal(err)
+		}
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		p := w.prompts["sidekick"][0]
+		if !strings.Contains(p, "## A person's messages for you") || !strings.Contains(p, "> keep it small") {
+			t.Errorf("the sidekick's prompt lacks the queued message:\n%s", p)
+		}
+		if strings.Index(p, "keep it small") > strings.Index(p, "## Brief 1") {
+			t.Error("the queued message is not above the brief")
+		}
+		// The report carries what kingpin sees, not only the sidekick's word.
+		r := w.prompts["lead"][2]
+		if !strings.Contains(r, "## The sidekick's report on brief 1: done") || !strings.Contains(r, "feat: the sidekick's part") || !strings.Contains(r, "The worktree is clean.") {
+			t.Errorf("the lead's report prompt:\n%s", r)
+		}
+	})
+}
+
+// A reply whose status is rejected gets one correction turn; a second
+// rejection stops the run, and a resume grants one more correction.
+func TestCorrectionThenStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		bad := 2
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && bad > 0 {
+				bad--
+				return "no status block here", false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "failed validation twice") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if p := w.prompts["lead"][1]; !strings.Contains(p, "## kingpin could not accept your status") {
+			t.Errorf("no correction prompt:\n%s", p)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended {
+			t.Fatalf("after resume: %s: %s", st.Status, st.Reason)
+		}
+		if p := w.prompts["lead"][2]; !strings.Contains(p, "## kingpin could not accept your status") {
+			t.Errorf("the resume did not grant a correction:\n%s", p)
+		}
+	})
+}
+
+// --max-rounds stops after that round's review, without starting a fix that
+// no review would check; a resume with a higher limit goes on to the fix.
+func TestMaxRounds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		d := w.newRun(func(st *run.State) { st.Limits.MaxRounds = 1 })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "--max-rounds is 1") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if w.repo.shas()[len(w.repo.shas())-1] != sha("feat: implement X")[:10] {
+			t.Error("a fix started past --max-rounds")
+		}
+		if m := w.gh.markers(); m["round=1 kind=review"] != 1 || len(m) != 1 {
+			t.Errorf("comments %v", m)
+		}
+		st.Limits.MaxRounds = 3
+		if err := d.Save(st); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || st.Round != 2 {
+			t.Fatalf("after resume: %s %q round %d", st.Status, st.Reason, st.Round)
+		}
+		if m := w.gh.markers(); m["round=1 kind=review"] != 1 {
+			t.Errorf("round 1's review was posted again: %v", m)
+		}
+	})
+}
+
+// A fix that makes no commit is posted, for its rejections, and stops the
+// run; the resumed lead is told the items are still open.
+func TestFixThatPushesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		reject := true
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && reject && strings.Contains(prompt, "Step: fix the review's findings") {
+				reject = false
+				return reply("The finding is wrong.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{{Item: "R1-F1", Rejected: "the map is made on line 2"}}}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "made no commit") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		var fixComment string
+		for _, c := range w.gh.comments {
+			if strings.Contains(c.Body, "kind=fix-") {
+				fixComment = c.Body
+			}
+		}
+		if !strings.Contains(fixComment, "rejected: the map is made on line 2") || !strings.Contains(fixComment, "nothing pushed") {
+			t.Errorf("fix comment:\n%s", fixComment)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended {
+			t.Fatalf("after resume: %s: %s", st.Status, st.Reason)
+		}
+		last := w.prompts["lead"][len(w.prompts["lead"])-1]
+		if !strings.Contains(last, "## Your fix made no commit") || !strings.Contains(last, "- R1-F1") {
+			t.Errorf("resumed lead prompt:\n%s", last)
+		}
+	})
+}
+
+// With no blocking finding, the verdict waits for pending checks, and a run
+// whose checks are still pending at the bound stops.
+func TestPendingChecksAfterCleanReview(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = func(string, time.Duration) []review.CheckRun {
+			return []review.CheckRun{{Name: "slow", Bucket: review.BucketPending}}
+		}
+		w.agent.findings = map[int][]review.Finding{1: nil}
+		d := w.newRun(nil)
+		start := time.Now()
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "still pending") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		// One --checks-wait before the review, one after it.
+		if took := time.Since(start); took < 60*time.Minute || took > 62*time.Minute {
+			t.Errorf("took %s of virtual time", took)
+		}
+	})
+}
+
+// The reviewer must leave the worktree as it found it.
+func TestReviewerMustNotChangeTheWorktree(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Reviewer {
+				w.repo.mu.Lock()
+				w.repo.dirty = "?? notes.txt"
+				w.repo.mu.Unlock()
+			}
+			return "", false, false
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "the reviewer changed the worktree") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if m := w.gh.markers(); len(m) != 0 {
+			t.Errorf("a review was posted: %v", m)
+		}
+	})
+}
+
+// A cancel ends the run from any point; a worktree with unpushed work stays.
+func TestCancelDuringTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && strings.Contains(prompt, "Step: Implement") {
+				w.repo.commit("feat: half of X")
+				return "", true, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(nil)
+		done := make(chan *run.State)
+		go func() { done <- mustLoop(t, w, d) }()
+		synctest.Wait()
+		if err := d.Post(run.Message{Kind: run.MsgCancel}); err != nil {
+			t.Fatal(err)
+		}
+		st := <-done
+		if st.Status != run.Ended || st.Reason != "canceled by a person" {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if _, err := os.Stat(w.wt); err != nil || w.removed != 0 {
+			t.Errorf("a worktree with unpushed work was removed (removed %d, stat %v)", w.removed, err)
+		}
+	})
+}
+
+// Ctrl-C stops the turn and waits for what next; a continue resumes the
+// session with only the note that it was stopped.
+func TestInterruptThenContinue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		first := true
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && first {
+				first = false
+				return "", true, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(nil)
+		done := make(chan *run.State)
+		go func() { done <- mustLoop(t, w, d) }()
+		synctest.Wait()
+		if err := d.Post(run.Message{Kind: run.MsgInterrupt}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		if st := w.state(d); st.Turn == nil || st.Turn.Stopped != run.MsgInterrupt {
+			t.Fatalf("not paused: %+v", st.Turn)
+		}
+		if n := len(w.prompts["lead"]); n != 1 {
+			t.Fatalf("a turn ran while paused: %d lead prompts", n)
+		}
+		if err := d.Post(run.Message{Kind: run.MsgContinue}); err != nil {
+			t.Fatal(err)
+		}
+		st := <-done
+		if st.Status != run.Ended {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if p := w.prompts["lead"][1]; !strings.Contains(p, "## Your turn was stopped") {
+			t.Errorf("continued prompt:\n%s", p)
+		}
+	})
+}
+
+// After --max-tasks delegations the run stops; the brief that was not run
+// goes back to the lead on resume.
+func TestMaxTasks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.delegate = true
+		d := w.newRun(func(st *run.State) {
+			withSidekick(st)
+			st.Limits.MaxTasks = 1
+		})
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && strings.Contains(prompt, "## The sidekick's report on brief 1") {
+				return reply("Brief: one more part.", map[string]string{"status": "delegate"}), false, true
+			}
+			return "", false, false
+		}
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "past --max-tasks 1") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if !strings.Contains(st.LeadInput, "Brief: one more part.") {
+			t.Errorf("the brief is not kept for the lead: %q", st.LeadInput)
+		}
+	})
+}
+
+// The decisions section is replaced in place, and appended when absent.
+func TestWithDecisions(t *testing.T) {
+	ds := []run.Decision{{Question: "Q?", Decision: "a", By: run.ByPerson}}
+	b := WithDecisions("body", ds)
+	if !strings.HasPrefix(b, "body\n\n<!-- kingpin:decisions -->\n## Decisions\n\n- **Q?** a _A person's decision._") {
+		t.Fatalf("appended: %q", b)
+	}
+	ds = append(ds, run.Decision{Decision: "b", Why: "w", By: run.ByLead})
+	b2 := WithDecisions(b+"\ntail", ds)
+	if strings.Count(b2, "## Decisions") != 1 || !strings.Contains(b2, "- b (w) _The lead's own choice._") || !strings.HasSuffix(b2, "\ntail") {
+		t.Fatalf("replaced: %q", b2)
+	}
+}
+
+func TestParseLocalIssue(t *testing.T) {
+	li, err := ParseLocalIssue("# Add a flag\n\nIt does *this*.\n## Detail\nmore\n"+IssueTemplate, true)
+	if err != nil || li.Title != "Add a flag" || li.Body != "It does *this*.\n## Detail\nmore" {
+		t.Fatalf("%+v %v", li, err)
+	}
+	if _, err := ParseLocalIssue(IssueTemplate, true); err == nil {
+		t.Fatal("an empty issue was accepted")
+	}
+}
+
+func TestSlugify(t *testing.T) {
+	for in, want := range map[string]string{
+		"Fix the thing!": "fix-the-thing",
+		"  ---  ":        "",
+		"A very long title that goes on and on beyond forty bytes": "a-very-long-title-that-goes-on-and-on",
+	} {
+		if got := Slugify(in, 40); got != want {
+			t.Errorf("Slugify(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
