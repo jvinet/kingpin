@@ -651,7 +651,11 @@ Watching:
   or `$TERM` is `dumb`. `--role` limits them to one role's events.
 - `kingpin status` prints a snapshot of each run: the role bindings, the step and
   round, the last event, whether a loop is running, and for a stopped run the
-  reason.
+  reason. On a terminal, by the same rule as `watch`, it colors a status by what it
+  asks of a person (green while a loop runs it, yellow when it stopped or its loop
+  died, bold yellow when it waits on answers, and green or red once it ended ready
+  or not), each role in its color, and the last event as `watch` does, and dims the
+  rows of the runs that ended.
 
 Steering:
 
