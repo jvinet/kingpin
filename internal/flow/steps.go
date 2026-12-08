@@ -342,23 +342,54 @@ func (l *Loop) setup(ctx context.Context) error {
 
 func (l *Loop) clarify(ctx context.Context) error {
 	l.enter(StepClarify)
+	sidekick := l.st.Bindings.Sidekick != nil
 	r, err := l.leadLoop(ctx, leadStep{
 		step:     StepClarify,
 		terminal: status.Ready,
 		purpose:  "Clarify: read the issue and the code, change nothing, and end with your plan (ready) or questions",
 		check: func(r status.Reply) []string {
-			_, p := status.CheckReady(r)
+			_, p := status.CheckReady(r, sidekick)
 			return p
 		},
 	})
 	if err != nil {
 		return err
 	}
-	rs, _ := status.CheckReady(r)
+	rs, _ := status.CheckReady(r, sidekick)
+	turn := l.st.Turn.N
 	l.addDecisions(rs.Decisions)
-	l.st.Plan, l.st.Turn = r.Text, nil
+	l.st.Plan, l.st.Work, l.st.Turn = r.Text, rs.Work, nil
 	l.st.Step, l.st.LeadInput = StepImplement, l.implementPrompt()
-	return l.save()
+	if err := l.save(); err != nil {
+		return err
+	}
+	l.logWork(turn)
+	return nil
+}
+
+// logWork shows the person running the run who does each piece of the lead's
+// plan, with the lead's reason for each piece it keeps, and warns when the
+// sidekick gets none. Whether to delegate is the lead's decision; the person
+// sees it as it is made, while a message can still change it.
+func (l *Loop) logWork(turn int) {
+	sk := l.st.Bindings.Sidekick
+	if sk == nil || len(l.st.Work) == 0 {
+		return
+	}
+	given := 0
+	for _, w := range l.st.Work {
+		if w.By == status.BySidekick {
+			given++
+		}
+		text := w.By + ": " + oneLine(w.Piece)
+		if why := oneLine(w.Why); why != "" {
+			text += " (" + why + ")"
+		}
+		l.event(harness.Event{Kind: KindPlan, Role: profile.Lead, Turn: turn, Text: text})
+	}
+	if given == 0 {
+		l.warn("the lead will do the whole plan itself: no piece goes to the sidekick (%s)", sk.Name)
+	}
 }
 
 func (l *Loop) implement(ctx context.Context) error {

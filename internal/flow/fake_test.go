@@ -482,6 +482,9 @@ type script struct {
 	question string // "", "cheap" or "expensive": the lead asks one question in Clarify
 	delegate bool   // the lead delegates the implementation once
 	gave     bool
+	// work is who does each piece of the lead's plan; default: the sidekick
+	// gets X when delegate is set, and the lead keeps the rest.
+	work []status.Piece
 	// round -> findings the reviewer reports in that round; default: one med
 	// finding in round 1 and none after.
 	findings map[int][]review.Finding
@@ -559,7 +562,16 @@ func (sc *script) lead(prompt string) string {
 				{Question: "Which way?", Options: []string{"a", "b"}, Recommendation: "a", Cost: sc.question, Why: "a rewrite"},
 			}})
 		}
-		return reply("The plan: make X work, with a test.", status.ReadyStatus{Status: "ready",
+		work := sc.work
+		if work == nil {
+			work = []status.Piece{{Piece: "X in a.go", By: status.ByLead, Why: "a one-line change"}}
+			if sc.delegate {
+				work = []status.Piece{{Piece: "X in a.go, with its test", By: status.BySidekick},
+					{Piece: "the doc line", By: status.ByLead, Why: "one line"}}
+			}
+		}
+		// The split goes in every plan: without a sidekick, kingpin drops it.
+		return reply("The plan: make X work, with a test.", status.ReadyStatus{Status: "ready", Work: work,
 			Decisions: []status.Decision{{Decision: "keep the API", Why: "callers depend on it"}}})
 	case "Step: Implement", "Implement:":
 		if sc.delegate && !sc.gave {

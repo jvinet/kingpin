@@ -90,6 +90,7 @@ var kindStyle = map[string]Style{
 	harness.KindToolResult: StyleDim,
 	harness.KindUsage:      StyleDim,
 	flow.KindStatus:        StyleBold,
+	flow.KindPlan:          StyleBold,
 	flow.KindVerdict:       StyleBold,
 	flow.KindQuestions:     StyleAsk,
 	flow.KindWarning:       StyleYellow,
@@ -130,9 +131,9 @@ type span struct {
 
 // marks finds the words in a line's text that get a style of their own: a
 // step, a turn and how it ended, a round or a brief, the tool a worker
-// calls, a verdict and the checks' counts. A tool's output and usage are
-// dimmed whole. A worker's own words are never marked, so a step's name or a
-// number in what it says stays plain.
+// calls, who does a piece of the plan, a verdict and the checks' counts. A
+// tool's output and usage are dimmed whole. A worker's own words are never
+// marked, so a step's name or a number in what it says stays plain.
 func marks(e harness.Event, text string) []span {
 	var s []span
 	add := func(re *regexp.Regexp, group int, style func(string) Style) {
@@ -168,6 +169,14 @@ func marks(e harness.Event, text string) []span {
 		s = append(s, span{0, len(text), StyleDim})
 	case flow.KindStatus:
 		s = append(s, span{0, len(text), StyleBold})
+	case flow.KindPlan:
+		// "lead:" or "sidekick:" is kingpin's word, in the role's color; the
+		// piece and the reason after it are the lead's own.
+		if who, _, ok := strings.Cut(text, ": "); ok {
+			if style, ok := roleStyle[who]; ok && who != "kingpin" {
+				s = append(s, span{0, len(who) + 1, style})
+			}
+		}
 	case flow.KindVerdict:
 		add(numbered, 0, fixed(StyleBold))
 		add(verdict, 1, byLastWord)

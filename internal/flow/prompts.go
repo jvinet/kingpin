@@ -51,6 +51,22 @@ const delegateFormat = "- `delegate`: the reply's text is a brief for your sidek
 	"  transcript; kingpin adds to the report the commits made since the brief and\n" +
 	"  whether the worktree is clean."
 
+// readyWithWork is how Clarify ends when a sidekick is bound: the plan says
+// who does each piece of it, which kingpin shows the person running the run.
+const readyWithWork = "Then end your turn with `ready`: your plan in the reply's text, and in the\n" +
+	"status, who does each piece of the plan and any decisions you made:\n\n" +
+	"```json\n" +
+	"{\"status\": \"ready\",\n" +
+	" \"work\": [\n" +
+	"   {\"piece\": \"...\", \"by\": \"sidekick\"},\n" +
+	"   {\"piece\": \"...\", \"by\": \"lead\", \"why\": \"...\"}],\n" +
+	" \"decisions\": [{\"decision\": \"...\", \"why\": \"...\"}]}\n" +
+	"```\n\n" +
+	"`work` names every piece of the plan in a few words, and who does it: the\n" +
+	"`sidekick`, on a brief, or the `lead`, which is you. For each piece you keep,\n" +
+	"say why in `why`, in one short sentence. kingpin shows this list to the person\n" +
+	"running the run as soon as your turn ends."
+
 const unattendedNote = `## Nobody is watching this run
 
 This run is unattended. Take the cautious option and keep going; ask only when
@@ -160,12 +176,13 @@ func (l *Loop) clarifyPrompt() string {
 		"Read the issue below and the code it concerns. Change nothing in this step:\n" +
 		"no edits and no commits.")
 	if l.st.Bindings.Sidekick != nil {
-		b.WriteString(" You may delegate reading whose answer your plan depends\non.")
+		b.WriteString(" You may delegate reading whose answer your plan depends\non.\n\n" + readyWithWork)
+	} else {
+		b.WriteString("\n\nThen end your turn with `ready`: your plan in the reply's text, and any\n" +
+			"decisions you made in the status:\n\n" +
+			"```json\n{\"status\": \"ready\", \"decisions\": [{\"decision\": \"...\", \"why\": \"...\"}]}\n```")
 	}
-	b.WriteString("\n\nThen end your turn with `ready`: your plan in the reply's text, and any\n" +
-		"decisions you made in the status:\n\n" +
-		"```json\n{\"status\": \"ready\", \"decisions\": [{\"decision\": \"...\", \"why\": \"...\"}]}\n```\n\n" +
-		"Or end it with `questions`, for decisions you need from a person first.")
+	b.WriteString("\n\nOr end it with `questions`, for decisions you need from a person first.")
 	if l.st.Issue != nil && l.st.Issue.Local {
 		b.WriteString(" This\nissue was written in a minute for this run: where it leaves a choice open that\n" +
 			"would be expensive to get wrong, ask.")

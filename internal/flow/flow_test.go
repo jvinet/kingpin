@@ -68,6 +68,106 @@ func TestShipToReady(t *testing.T) {
 		if !strings.Contains(lead[0], "## What kingpin does, and you do not") || strings.Contains(lead[1], "## What kingpin does") {
 			t.Error("the fixed part is not on the lead's first turn only")
 		}
+		// With no sidekick, the lead does all the work: the plan is not asked
+		// who does each piece, and the split this lead sends anyway is dropped.
+		if strings.Contains(lead[0], `"work"`) || st.Work != nil {
+			t.Errorf("a run with no sidekick asks for the split, or keeps it: %+v", st.Work)
+		}
+		for _, e := range w.events {
+			if e.Kind == KindPlan || (e.Kind == KindWarning && strings.Contains(e.Text, "sidekick")) {
+				t.Errorf("a run with no sidekick logs %s %q", e.Kind, e.Text)
+			}
+		}
+	})
+}
+
+// workEvents are the run's plan lines, and its warnings that name the
+// sidekick, in order, each with where it is filed.
+func workEvents(t *testing.T, w *world) (plan, warnings []string) {
+	t.Helper()
+	for _, e := range w.events {
+		switch {
+		case e.Kind == KindPlan:
+			if e.Role != profile.Lead || e.Turn == 0 || placeOf(e) != (place{StepClarify, 0, 0}) {
+				t.Errorf("plan line %q is the %q's, turn %d, filed at %+v", e.Text, e.Role, e.Turn, placeOf(e))
+			}
+			plan = append(plan, e.Text)
+		case e.Kind == KindWarning && strings.Contains(e.Text, "sidekick"):
+			warnings = append(warnings, fmt.Sprintf("%s: %s", e.Step, e.Text))
+		}
+	}
+	return plan, warnings
+}
+
+// With a sidekick bound, the plan says who does each piece of it, and the
+// person running the run sees that as the plan is accepted, a line a piece,
+// under the lead's Clarify turn.
+func TestThePlanShowsWhoDoesEachPiece(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.delegate = true
+		d := w.newRun(withSidekick)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || len(st.Work) != 2 || st.Tasks != 1 {
+			t.Fatalf("%s %q work %+v tasks %d", st.Status, st.Reason, st.Work, st.Tasks)
+		}
+		if !strings.Contains(w.prompts["lead"][0], `"work": [`) {
+			t.Errorf("the Clarify prompt does not ask who does each piece:\n%s", w.prompts["lead"][0])
+		}
+		plan, warnings := workEvents(t, w)
+		if want := []string{"sidekick: X in a.go, with its test", "lead: the doc line (one line)"}; !slices.Equal(plan, want) {
+			t.Errorf("plan lines %q, want %q", plan, want)
+		}
+		if len(warnings) != 0 {
+			t.Errorf("a plan that gives the sidekick work, delegated, warns: %q", warnings)
+		}
+	})
+}
+
+// A plan that keeps every piece for the lead gives its reasons, and warns
+// that the sidekick gets nothing, before Implement starts.
+func TestAPlanThatKeepsEveryPieceWarns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		d := w.newRun(withSidekick)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || st.Tasks != 0 {
+			t.Fatalf("%s %q tasks %d", st.Status, st.Reason, st.Tasks)
+		}
+		plan, warnings := workEvents(t, w)
+		if want := []string{"lead: X in a.go (a one-line change)"}; !slices.Equal(plan, want) {
+			t.Errorf("plan lines %q, want %q", plan, want)
+		}
+		if len(warnings) == 0 || warnings[0] != "clarify: the lead will do the whole plan itself: no piece goes to the sidekick (side)" {
+			t.Errorf("warnings %q", warnings)
+		}
+	})
+}
+
+// With a sidekick bound, a plan that does not say who does each piece is sent
+// back for a correction, like any status that fails validation.
+func TestAPlanWithoutTheSplitIsSentBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		sent := false
+		w.agent.override = func(role, _ string) (string, bool, bool) {
+			if role == profile.Lead && !sent {
+				sent = true
+				return reply("The plan: make X work.", status.ReadyStatus{Status: "ready"}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(withSidekick)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || len(st.Work) != 1 {
+			t.Fatalf("%s %q work %+v", st.Status, st.Reason, st.Work)
+		}
+		if p := w.prompts["lead"][1]; !strings.Contains(p, "## kingpin could not accept your status") || !strings.Contains(p, `"work" is missing or empty`) {
+			t.Errorf("the correction does not ask for the split:\n%s", p)
+		}
 	})
 }
 

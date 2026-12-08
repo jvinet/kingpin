@@ -1,6 +1,7 @@
 package status
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -108,5 +109,37 @@ func TestCheckQuestionsAndReport(t *testing.T) {
 	}
 	if p := CheckDelegate(parse(t, "```json\n{\"status\":\"delegate\"}\n```"), true); len(p) != 1 {
 		t.Fatalf("delegate with no brief: %v", p)
+	}
+}
+
+// With a sidekick bound, ready says who does each piece of the plan, and why
+// the lead keeps each piece it keeps. With none, work is not asked for, and is
+// dropped when a lead sends it anyway.
+func TestCheckReady(t *testing.T) {
+	ready := func(work string) Reply {
+		return parse(t, "The plan.\n```json\n{\"status\":\"ready\""+work+"}\n```")
+	}
+	if s, p := CheckReady(ready(""), false); len(p) != 0 || s.Work != nil {
+		t.Errorf("no sidekick, no work: %+v %v", s, p)
+	}
+	if s, p := CheckReady(ready(`,"work":[{"piece":"x","by":"sidekick"}]`), false); len(p) != 0 || s.Work != nil {
+		t.Errorf("no sidekick: work is kept: %+v %v", s, p)
+	}
+	if _, p := CheckReady(ready(""), true); len(p) != 1 || !strings.Contains(p[0], `"work" is missing or empty`) {
+		t.Errorf("a sidekick and no work: %v", p)
+	}
+	s, p := CheckReady(ready(`,"work":[{"piece":"probe.sh and its tests","by":"sidekick"},`+
+		`{"piece":"the skills' paths","by":" Lead ","why":"a brief would be longer than the edit"}]`), true)
+	if len(p) != 0 || len(s.Work) != 2 || s.Work[1].By != ByLead {
+		t.Errorf("valid work: %+v %v", s.Work, p)
+	}
+	_, p = CheckReady(ready(`,"work":[{"piece":" ","by":"sidekick"},{"piece":"docs","by":"lead"},{"piece":"x","by":"reviewer"}]`), true)
+	want := []string{
+		"work[1]: no piece",
+		`work[2]: you keep this piece, so say why in "why"`,
+		`work[3]: "by" must be "lead" or "sidekick", not "reviewer"`,
+	}
+	if !slices.Equal(p, want) {
+		t.Errorf("problems\n%q, want\n%q", p, want)
 	}
 }

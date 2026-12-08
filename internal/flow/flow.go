@@ -46,6 +46,7 @@ const (
 	KindTurn      = "turn"      // a turn started
 	KindTurnEnd   = "turn_end"  // a turn finished, was stopped, or failed
 	KindStatus    = "status"    // a reply's status was accepted
+	KindPlan      = "plan"      // one piece of the lead's plan, and who does it
 	KindRejected  = "rejected"  // a reply's status was rejected
 	KindQuestions = "questions" // the run waits on a person's answers
 	KindAnswers   = "answers"   // the answers arrived

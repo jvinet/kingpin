@@ -33,6 +33,8 @@ func samples() []harness.Event {
 		{Kind: flow.KindTurnEnd, Role: profile.Sidekick, Turn: 4, Text: "failed: exit status 1"},
 		{Kind: flow.KindTurnEnd, Role: profile.Lead, Turn: 6, Text: "stopped by a person (ctrl-c)"},
 		{Kind: flow.KindStatus, Role: profile.Lead, Turn: 1, Text: "ready"},
+		{Kind: flow.KindPlan, Role: profile.Lead, Turn: 1, Text: "sidekick: probe.sh's scratch directory, and its tests"},
+		{Kind: flow.KindPlan, Role: profile.Lead, Turn: 1, Text: "lead: the skills' paths (a brief would be longer than the change)"},
 		{Kind: flow.KindChecks, Text: "checks on 90ad92d: 2 pass, 1 fail, 1 pending (failing: lint)"},
 		{Kind: flow.KindVerdict, Text: "round 1: needs-work (1 finding blocking; checks: 3 pass)"},
 		{Kind: flow.KindVerdict, Text: "round 2: ready-to-merge (0 findings blocking; checks: 3 pass)"},
@@ -187,6 +189,9 @@ func TestMarks(t *testing.T) {
 		{flow.KindTurnEnd, "failed", "failed", codes(StyleRed)},
 		{flow.KindTurnEnd, "stopped", "stopped", codes(StyleYellow)},
 		{flow.KindStatus, "ready", "ready", codes(StyleBold)},
+		{flow.KindPlan, "sidekick: probe.sh", "plan", codes(StyleBold)},
+		{flow.KindPlan, "sidekick: probe.sh", "sidekick:", codes(StyleMagenta)},
+		{flow.KindPlan, "lead: the skills'", "lead:", codes(StyleCyan)},
 		{flow.KindChecks, "checks on", "2 pass", codes(StyleGreen)},
 		{flow.KindChecks, "checks on", "1 fail", codes(StyleRed)},
 		{flow.KindChecks, "checks on", "1 pending", codes(StyleYellow)},
@@ -211,6 +216,7 @@ func TestTheirWordsAreNotMarked(t *testing.T) {
 		{Kind: harness.KindText, Role: profile.Lead, Text: text},
 		{Kind: flow.KindSteer, Role: profile.Lead, Tool: "waits for its next turn", Text: text},
 		{Kind: harness.KindError, Role: profile.Sidekick, Text: text},
+		{Kind: flow.KindPlan, Role: profile.Lead, Text: "sidekick: " + text},
 	} {
 		e.Time = at
 		if line := Render(e, 0, true); !strings.HasSuffix(line, text) {

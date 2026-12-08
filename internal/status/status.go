@@ -115,11 +115,27 @@ type QuestionsStatus struct {
 	Questions []Question `json:"questions"`
 }
 
-// ReadyStatus ends Clarify: the reply's text is the plan.
+// ReadyStatus ends Clarify: the reply's text is the plan. With a sidekick
+// bound, Work says who does each piece of it.
 type ReadyStatus struct {
 	Status    string     `json:"status"`
+	Work      []Piece    `json:"work,omitempty"`
 	Decisions []Decision `json:"decisions,omitempty"`
 }
+
+// Piece is one piece of the lead's plan and who does it: the sidekick, on a
+// brief, or the lead itself, which says why it keeps the piece.
+type Piece struct {
+	Piece string `json:"piece"`
+	By    string `json:"by"`
+	Why   string `json:"why,omitempty"`
+}
+
+// Who does a piece of the plan.
+const (
+	ByLead     = "lead"
+	BySidekick = "sidekick"
+)
 
 // Requirement maps one requirement of the issue to the commits that meet it
 // and the test that shows it, or to the reason it has no test.
@@ -200,8 +216,11 @@ func CheckQuestions(r Reply) (QuestionsStatus, []string) {
 	return s, p
 }
 
-// CheckReady validates a ready status: its text is the plan.
-func CheckReady(r Reply) (ReadyStatus, []string) {
+// CheckReady validates a ready status: its text is the plan. With a sidekick
+// bound, its work must say who does each piece of the plan, and why the lead
+// keeps each piece it keeps. With none, the lead does all the work, and work
+// is dropped.
+func CheckReady(r Reply, sidekickBound bool) (ReadyStatus, []string) {
 	var s ReadyStatus
 	if err := r.Decode(&s); err != nil {
 		return s, []string{err.Error()}
@@ -209,6 +228,29 @@ func CheckReady(r Reply) (ReadyStatus, []string) {
 	var p []string
 	if r.Text == "" {
 		p = append(p, "ready: the plan goes in the reply's text, before the status block, and it is empty")
+	}
+	if !sidekickBound {
+		s.Work = nil
+		return s, append(p, checkDecisions(s.Decisions)...)
+	}
+	if len(s.Work) == 0 {
+		p = append(p, `ready: "work" is missing or empty: list each piece of the plan and who does it, as {"piece": "...", "by": "sidekick"}, or {"piece": "...", "by": "lead", "why": "..."} for a piece you keep`)
+	}
+	for i := range s.Work {
+		w, n := &s.Work[i], i+1
+		w.By = strings.ToLower(strings.TrimSpace(w.By))
+		if strings.TrimSpace(w.Piece) == "" {
+			p = append(p, fmt.Sprintf("work[%d]: no piece", n))
+		}
+		switch w.By {
+		case BySidekick:
+		case ByLead:
+			if strings.TrimSpace(w.Why) == "" {
+				p = append(p, fmt.Sprintf(`work[%d]: you keep this piece, so say why in "why"`, n))
+			}
+		default:
+			p = append(p, fmt.Sprintf(`work[%d]: "by" must be "lead" or "sidekick", not %q`, n, w.By))
+		}
 	}
 	return s, append(p, checkDecisions(s.Decisions)...)
 }

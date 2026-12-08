@@ -423,7 +423,7 @@ lead's hand-off to the sidekick looks like this:
 |---|---|---|---|
 | lead | `questions` | the questions, each with its options, the lead's recommendation, and what a wrong guess would cost | waits for a person; the answers are the lead's next turn ([Questions for a person](#questions-for-a-person)) |
 | lead | `delegate` | nothing: the reply's text is the brief | runs one sidekick turn with the brief; the report is the lead's next turn ([Delegation](#delegation)) |
-| lead | `ready` | nothing: the reply's text is the plan | starts Implement |
+| lead | `ready` | its decisions, and with a sidekick bound, who does each piece of the plan (`work`): the sidekick, or the lead, which says why it keeps the piece. The reply's text is the plan | logs who does each piece ([Delegation](#delegation)), and starts Implement |
 | lead | `done` | a PR title, a summary, the requirement map, its decisions | publishes |
 | lead | `fixed` | a map from each failing check or finding to the commit that fixes it, or to the reason for rejecting it | pushes and posts the map |
 | sidekick | `done`, `blocked` or `failed` | its commits, what it verified and how, its question when blocked | gives the reply to the lead as the report |
@@ -476,6 +476,15 @@ Rules:
   two share a worktree, so in its next turn the lead can read the diff and run the
   tests itself, and it can do a piece of work itself instead of delegating it. That
   needs no protocol.
+- **The plan says who does each piece, and a person sees it.** Whether to delegate
+  is the lead's decision. With a sidekick bound, `ready` lists each piece of the
+  plan and who does it, and a piece the lead keeps says why. kingpin rejects a
+  `ready` without that list, like any invalid status. It logs a `plan` line for
+  each piece as the lead's Clarify turn ends, while a message can still change the
+  split, and warns when no piece goes to the sidekick. Before this, the decision
+  was only a sentence in the plan: on 2026-12-07 a magellan run's lead wrote "I'll
+  do it myself: a brief would be longer than the change", the console cut the
+  plan's line off before that sentence, and the run sent its sidekick no brief.
 - **kingpin adds what it can see.** To the report it adds the commits made since
   the brief and whether the worktree is clean, so the lead does not have to take
   the report's word for either.
@@ -618,12 +627,13 @@ Watching:
 - `kingpin watch` follows `events.jsonl`. On a terminal it opens
   [the full-screen view](#the-full-screen-view) on the run. With `--plain`,
   `--role` or `--no-follow`, or off a terminal, it prints one line per event,
-  tagged with its role: assistant text, tool calls, turn starts and ends, round
-  verdicts, usage, and every steering message. Every adapter emits the same event
-  kinds, so one renderer serves every harness, and the view uses it for its rows.
-  The lines are colored on a terminal: each role, each kind of event, and the
-  words kingpin writes that mark the run's progress (a step, a turn and how it
-  ended, a round, a verdict, the checks' counts), but not when `$NO_COLOR` is set
+  tagged with its role: assistant text, tool calls, turn starts and ends, who does
+  each piece of the lead's plan, round verdicts, usage, and every steering message.
+  Every adapter emits the same event kinds, so one renderer serves every harness,
+  and the view uses it for its rows. The lines are colored on a terminal: each
+  role, each kind of event, and the words kingpin writes that mark the run's
+  progress (a step, a turn and how it ended, who does a piece of the plan, a round,
+  a verdict, the checks' counts), but not when `$NO_COLOR` is set
   or `$TERM` is `dumb`. `--role` limits them to one role's events.
 - `kingpin status` prints a snapshot of each run: the role bindings, the step and
   round, the last event, whether a loop is running, and for a stopped run the
@@ -798,7 +808,8 @@ pushback allowed), and evaluation decides (see
 2. **Clarify.** Lead turns, the first with the issue. The lead reads the issue and
    the code and changes nothing. It ends a turn with `questions` for a person (see
    [Questions for a person](#questions-for-a-person)), with `delegate` for reading
-   it wants done, or with `ready` and its plan.
+   it wants done, or with `ready`: its plan, and with a sidekick bound, who does
+   each piece of it, which kingpin logs (see [Delegation](#delegation)).
 3. **Implement.** More lead turns, in the same session. The lead does the work or
    delegates it, a brief at a time, and ends with `done`: a PR title, a summary and
    a requirement map (see [What done means](#what-done-means)).

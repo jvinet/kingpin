@@ -75,6 +75,12 @@ With no sidekick, or `sidekick: none`, the lead does all the work itself. One
 profile can fill more than one role, and the reviewer gets a fresh session every
 round either way.
 
+With a sidekick, the lead decides what to delegate. When its plan is ready, the
+run shows a `plan` line for each piece of it: who does the piece, and for a
+piece the lead keeps, why. When no piece goes to the sidekick, a warning says
+so. Implement starts at once, and a message to the lead can still change the
+split while it works.
+
 `--lead`, `--sidekick` and `--reviewer` bind a role for one run, and take the
 same values: `--lead claude:opus:high`, `--sidekick none`.
 

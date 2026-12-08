@@ -167,6 +167,7 @@ type State struct {
 	Task       *Task              `json:"task,omitempty"`
 	Turn       *Turn              `json:"turn,omitempty"`
 	Plan       string             `json:"plan,omitempty"`
+	Work       []status.Piece     `json:"work,omitempty"` // who does each piece of the plan, with a sidekick bound
 	Done       *status.DoneStatus `json:"done,omitempty"`
 	Pushed     string             `json:"pushed,omitempty"` // the last commit kingpin pushed
 	FixBase    string             `json:"fix_base,omitempty"`
