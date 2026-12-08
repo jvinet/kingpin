@@ -1,9 +1,6 @@
 package highlight
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 // A here-document that python reads is colored as python, and bash takes
 // back over at the line that ends it. The commands are the shape workers
@@ -120,92 +117,4 @@ func TestNamed(t *testing.T) {
 			t.Errorf("Named(%q) = %q, want %q", name, got, want)
 		}
 	}
-}
-
-// markdownClasses returns the class of each byte of src, from runs that
-// must join back to src.
-func markdownClasses(t *testing.T, src string) []Class {
-	t.Helper()
-	var out []Class
-	var joined strings.Builder
-	for _, s := range Markdown(src) {
-		joined.WriteString(s.Text)
-		for range len(s.Text) {
-			out = append(out, s.Class)
-		}
-	}
-	if joined.String() != src {
-		t.Fatalf("the spans join to %q, not the source", joined.String())
-	}
-	return out
-}
-
-// expectMarkdown is expect, for Markdown.
-func expectMarkdown(t *testing.T, src string, wants []want) {
-	t.Helper()
-	got := markdownClasses(t, src)
-	from := 0
-	for _, w := range wants {
-		at := strings.Index(src[from:], w.sub)
-		if at < 0 {
-			t.Fatalf("%q is not in the source after byte %d", w.sub, from)
-		}
-		at += from
-		for i := at; i < at+len(w.sub); i++ {
-			if got[i] != w.class {
-				t.Errorf("%q: byte %d (%q) is %s, want %s", w.sub, i-at, src[i], name(got[i]), name(w.class))
-				break
-			}
-		}
-		from = at + len(w.sub)
-	}
-}
-
-func TestMarkdownColorsFencedCode(t *testing.T) {
-	src := "Run this, then `if` it:\n\n```bash\nif true; then echo hi; fi\n```\n\nand this:\n" +
-		"~~~ python title=x\ndef f(): return 1\n~~~~\n\n```sql\nSELECT 1;\n```\n"
-	expectMarkdown(t, src, []want{
-		{"Run this, then `if` it:\n\n", Plain},
-		{"```bash", Comment},
-		{"if", Keyword},
-		{"echo", Command},
-		{"fi", Keyword},
-		{"```", Comment},
-		{"\n\nand this:\n", Plain},
-		{"~~~ python title=x", Comment},
-		{"def", Keyword},
-		{"f", Command},
-		{"~~~~", Comment},
-		{"SELECT", Keyword},
-		{"1", Number},
-		{"```", Comment},
-	})
-}
-
-func TestMarkdownLeavesOtherTextPlain(t *testing.T) {
-	// A language with no lexer: the fences recede, the code is plain.
-	expectMarkdown(t, "```json\n{\"status\": \"done\"}\n```\n", []want{
-		{"```json", Comment},
-		{"{\"status\": \"done\"}\n", Plain},
-		{"```", Comment},
-	})
-	// A closing fence must be at least as long as the opening one, so
-	// ``` inside a ```` block is code.
-	expectMarkdown(t, "````python\nx = 1\n```\ny = 2\n````\n", []want{
-		{"1", Number},
-		{"```\ny ", Plain},
-		{"2", Number},
-		{"````", Comment},
-	})
-	// A block with no closing fence runs to the end; bash that does not
-	// parse is not colored.
-	expectMarkdown(t, "```bash\necho a\n", []want{{"echo", Command}})
-	expectMarkdown(t, "```bash\necho $(\n", []want{{"echo $(\n", Plain}})
-	// Indented four spaces, or with a backtick in its info string, it is no fence.
-	expectMarkdown(t, "    ```bash\n    if\n``` a ` b\nif x\n", []want{
-		{"    ```bash\n    if\n``` a ` b\nif x\n", Plain},
-	})
-	// Text with no fence at all.
-	expectMarkdown(t, "plain words, if any\n", []want{{"plain words, if any\n", Plain}})
-	expectMarkdown(t, "", nil)
 }

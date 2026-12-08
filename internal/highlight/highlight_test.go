@@ -131,12 +131,5 @@ func FuzzHighlight(f *testing.F) {
 				t.Fatalf("%s: the spans join to %q", lang, joined.String())
 			}
 		}
-		var joined strings.Builder
-		for _, s := range Markdown(src) {
-			joined.WriteString(s.Text)
-		}
-		if joined.String() != src {
-			t.Fatalf("Markdown: the spans join to %q", joined.String())
-		}
 	})
 }

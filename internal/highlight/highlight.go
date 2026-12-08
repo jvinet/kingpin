@@ -1,6 +1,6 @@
 // Package highlight colors code for reading in the full-screen view: a
-// shell command a worker ran, and the fenced code blocks of a reply, a
-// prompt or a review. It is a port of Hangman's highlighter, so that code
+// shell command a worker ran, and the code blocks of a reply, a prompt or a
+// review, which package markdown lays out. It is a port of Hangman's highlighter, so that code
 // reads the same in kingpin as it does there.
 //
 //   - Bash is colored from the syntax tree of mvdan.cc/sh, so a
@@ -31,7 +31,7 @@ const (
 	Keyword               // reserved words: if, then, def, SELECT
 	Command               // a command, function or builtin name, or a psql backslash command
 	String                // a quoted string or a here-document body
-	Comment               // a comment, and a Markdown code fence
+	Comment               // a comment
 	Variable              // a variable or an expansion: $X, ${X}, :'var', $1
 	Number                // a number
 	Operator              // pipes, redirects, ;, && and the like
@@ -88,73 +88,6 @@ func Highlight(lang Lang, src string) ([]Span, error) {
 		return nil, err
 	}
 	return p.spans(), nil
-}
-
-// Markdown colors Markdown text: each fenced code block whose info string
-// names a language this package colors is colored in it, and each fence is
-// drawn as a comment. Everything else, and a block that does not color, is
-// Plain. The runs join back to exactly src.
-func Markdown(src string) []Span {
-	p := &painter{src: src}
-	var (
-		open  bool
-		fence string // the opening fence's marker: ``` or ~~~, or longer
-		lang  Lang
-		body  int // where the open block's body starts
-	)
-	for at := 0; at < len(src); {
-		next := len(src)
-		if nl := strings.IndexByte(src[at:], '\n'); nl >= 0 {
-			next = at + nl + 1
-		}
-		line := strings.TrimSuffix(src[at:next], "\n")
-		trimmed := strings.TrimLeft(line, " ")
-		fenced := len(line)-len(trimmed) <= 3 // CommonMark: a fence is indented by at most 3 spaces
-		switch {
-		case !open && fenced:
-			if marker, info, ok := opensFence(trimmed); ok {
-				open, fence, lang, body = true, marker, Named(info), next
-				p.paint(at, at+len(line), Comment)
-			}
-		case open && fenced && closesFence(trimmed, fence):
-			_ = p.lang(lang, body, at) // a block that does not color stays Plain
-			p.paint(at, at+len(line), Comment)
-			open = false
-		}
-		at = next
-	}
-	if open { // an unclosed block runs to the end of the text
-		_ = p.lang(lang, body, len(src))
-	}
-	return p.spans()
-}
-
-// opensFence reads a line that opens a fenced code block: three or more
-// backticks or tildes, and an info string. A backtick fence's info string
-// holds no backtick, or the line is inline code instead.
-func opensFence(line string) (marker, info string, ok bool) {
-	if !strings.HasPrefix(line, "```") && !strings.HasPrefix(line, "~~~") {
-		return "", "", false
-	}
-	n := 0
-	for n < len(line) && line[n] == line[0] {
-		n++
-	}
-	marker, info = line[:n], strings.TrimSpace(line[n:])
-	if line[0] == '`' && strings.Contains(info, "`") {
-		return "", "", false
-	}
-	return marker, info, true
-}
-
-// closesFence reports whether a line closes the block marker opened: the
-// same character, at least as many times, and nothing after it but blanks.
-func closesFence(line, marker string) bool {
-	n := 0
-	for n < len(line) && line[n] == marker[0] {
-		n++
-	}
-	return n >= len(marker) && strings.TrimSpace(line[n:]) == ""
 }
 
 // paintOp gives the bytes [from, to) a class.
