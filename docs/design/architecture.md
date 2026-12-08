@@ -770,15 +770,38 @@ the input line has the keys, as it does when the lead asks, `esc` gives them bac
 and `i` returns to the line with what was typed.
 
 **Whole texts.** An open text is wrapped to the frame, and nothing in it is cut. A
-tool call shows its argument whole, on its own lines, from the event's Input. Code
-is colored as Hangman colors it, by a port of its highlighter (`internal/highlight`):
-a shell command, from the syntax tree of `mvdan.cc/sh`, and the fenced blocks of a
-reply, a prompt or a review that are in bash, python or sql. Inside a shell command,
+tool call shows its argument whole, on its own lines, from the event's Input.
+
+What a worker writes for a person is Markdown: a prompt, a reply, a review, and
+among the events, a worker's words, the plan and the questions. It is laid out as
+[mdterm](https://github.com/bahdotsh/mdterm) lays Markdown out, in mdterm's dark
+colors, which are Hangman's (`internal/markdown`):
+
+- A heading is in its level's color, after a `▸` from level 3. A rule comes before
+  a level-1 or level-2 heading, and a level-1 heading is underlined.
+- A list item has its bullet, number or task mark, and its lines hang under its
+  text. A quote has a `┃` down its side.
+- Inline code is between dim backticks. A link shows its text, then its address,
+  dim.
+- A code block is in a rounded box with its language in the top border. A table
+  is in a rounded box too, with a rule between each two rows; its columns are
+  narrowed to fit the frame, and their cells wrap.
+- HTML shows its text without its tags, so the marker at the top of a review comment
+  is gone and a `<details>` keeps its summary.
+
+The text is laid out for the frame's width, and again when the width changes. A
+tool's output and kingpin's own words are shown as they are, since a line of output
+that starts with `#` is no heading, and the events pane's rows show every text as
+it was written.
+
+Code is colored as Hangman colors it, by a port of its highlighter
+(`internal/highlight`): a shell command, from the syntax tree of `mvdan.cc/sh`, and
+a code block in bash, python or sql. Inside a shell command,
 the script that python, psql, sqlite3 or a shell is given in a here-document or after
 `-c` is colored in its own language, when it is fixed text: bash expands nothing in
 it, so what the source shows is what the program reads. Text that does not parse is
-not colored. A tab goes to the next stop of 4, where the events pane shows it as a
-space.
+not colored. In code, a tab goes to the next stop of 4; in Markdown's prose, as in
+the events pane, it is a space.
 
 **Reading the run.** The foreground view runs in the loop's process. The loop
 writes each event to `events.jsonl` first, then tells the view, which reads the

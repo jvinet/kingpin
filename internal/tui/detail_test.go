@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/pinpredict/kingpin/internal/harness"
@@ -71,14 +73,31 @@ func TestAToolCallWithNoLanguageIsPlain(t *testing.T) {
 	}
 }
 
-// A reply's fenced code is colored in the language its fence names, and
-// its prose is not.
-func TestARepliesCodeBlocksAreColored(t *testing.T) {
+// What a worker writes for a person is Markdown, laid out; what a tool
+// writes is shown as it is, where a line that starts with # is no heading.
+func TestAWorkersWordsAreMarkdown(t *testing.T) {
+	f := newFixture(t).running()
+	f.log(harness.Event{Kind: harness.KindText, Turn: 1, Role: profile.Lead, Text: "**Plan**: run `go test`."})
+	a := f.app(true, 120, 40)
+	if _, shown := enterOnLast(t, a); !strings.Contains(shown, "\nPlan: run `go test`.") {
+		t.Errorf("the worker's words:\n%s", shown)
+	}
+	f.log(harness.Event{Kind: harness.KindToolResult, Turn: 1, Role: profile.Lead, Tool: "Bash", Text: "# not a heading\n**as written**"})
+	a = f.app(true, 120, 40)
+	if _, shown := enterOnLast(t, a); !strings.Contains(shown, "\n# not a heading ") || !strings.Contains(shown, "\n**as written**") {
+		t.Errorf("the tool's output:\n%s", shown)
+	}
+}
+
+// A reply is laid out as mdterm lays Markdown out: its code block in a box
+// with its language, colored in it on the block's background, its prose
+// not, and its inline code between backticks.
+func TestARepliesMarkdownIsLaidOut(t *testing.T) {
 	f := newFixture(t).running()
 	if err := os.MkdirAll(f.dir.TurnDir(1), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	reply := "Ran the query:\n\n```sql\nSELECT count(*) FROM matchups;\n```\n\nSELECT is a word here.\n"
+	reply := "## Done\n\nRan the query in `psql`:\n\n```sql\nSELECT count(*) FROM matchups;\n```\n\nSELECT is a word here.\n"
 	if err := os.WriteFile(filepath.Join(f.dir.TurnDir(1), "reply.md"), []byte(reply), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -88,12 +107,56 @@ func TestARepliesCodeBlocksAreColored(t *testing.T) {
 		t.Fatal("r opened no reply")
 	}
 	raw := a.detail.view.View()
-	keyword := a.st.t.On(colorMauve).Render("SELECT")
+	shown := ansi.Strip(raw)
+	for _, line := range []string{
+		"Done",
+		"Ran the query in `psql`:",
+		"  ╭─ sql ─",
+		"  │ SELECT count(*) FROM matchups;",
+		"  ╰─",
+		"SELECT is a word here.",
+	} {
+		if !strings.Contains("\n"+shown, "\n"+line) {
+			t.Errorf("no line %q in\n%s", line, shown)
+		}
+	}
+	if strings.Contains(shown, "```") || strings.Contains(shown, "##") {
+		t.Errorf("the Markdown is shown as it is written:\n%s", shown)
+	}
+	keyword := lipgloss.NewStyle().Foreground(colorMauve).Background(colorCodeBg).Render("SELECT")
 	if strings.Count(raw, keyword) != 1 {
 		t.Errorf("SELECT is colored %d times, want once: in the block, not the prose", strings.Count(raw, keyword))
 	}
-	if !strings.Contains(raw, a.st.t.On(colorOverlay1).Render("```sql")) {
-		t.Error("the fence does not recede")
+	if code := lipgloss.NewStyle().Foreground(colorInlineCode).Background(colorInlineCodeBg).Render("psql"); !strings.Contains(raw, code) {
+		t.Error("the inline code is not colored")
+	}
+	if h := a.st.t.On(colorBlue).Bold(true).Render("Done"); !strings.Contains(raw, h) {
+		t.Error("the heading is not a level-2 heading's blue")
+	}
+}
+
+// The text is laid out again for a new width: a list item that fits one
+// line of a wide frame takes two of a narrow one.
+func TestATextIsLaidOutForItsWidth(t *testing.T) {
+	f := newFixture(t).running()
+	if err := os.MkdirAll(f.dir.TurnDir(1), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	words := strings.Repeat("word ", 30)
+	if err := os.WriteFile(filepath.Join(f.dir.TurnDir(1), "reply.md"), []byte("- "+words+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := f.app(true, 200, 40)
+	press(a, "]", "r")
+	wide := a.detail.view.LineCount()
+	a.Update(tea.WindowSizeMsg{Width: 100, Height: 40})
+	narrow := a.detail.view.LineCount()
+	if wide != 1 || narrow != 2 {
+		t.Errorf("%d lines at 200 columns, %d at 100: want 1 and 2", wide, narrow)
+	}
+	// The second line hangs under the item's text, not under its bullet.
+	if lines := strings.Split(ansi.Strip(a.detail.view.View()), "\n"); !strings.HasPrefix(lines[1], "    word") {
+		t.Errorf("the item's second line: %q", lines[1])
 	}
 }
 

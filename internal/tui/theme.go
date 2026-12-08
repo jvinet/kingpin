@@ -10,6 +10,7 @@ import (
 
 	"github.com/pinpredict/kingpin/internal/console"
 	"github.com/pinpredict/kingpin/internal/highlight"
+	"github.com/pinpredict/kingpin/internal/markdown"
 	"github.com/pinpredict/kingpin/internal/profile"
 )
 
@@ -37,6 +38,13 @@ var (
 	colorGreen    = lipgloss.Color("#A6E3A1")
 	colorPink     = lipgloss.Color("#F5C2E7")
 	colorFrame    = lipgloss.Color("#6C7086") // the frame of a pane that does not have focus
+
+	// mdterm's own colors for Markdown, which Catppuccin has no match for.
+	colorSurface0     = lipgloss.Color("#313244") // the rule before a heading
+	colorCodeBg       = lipgloss.Color("#1E202A") // a code block
+	colorInlineCode   = lipgloss.Color("#F2CD93")
+	colorInlineCodeBg = lipgloss.Color("#282A36")
+	colorQuoteBar     = lipgloss.Color("#748FC4")
 )
 
 // newTheme is Hangman's theme.
@@ -179,6 +187,70 @@ var syntaxColors = map[highlight.Class]color.Color{
 	highlight.Variable: colorPink,
 	highlight.Number:   colorPeach,
 	highlight.Operator: colorSky,
+}
+
+// headingColors are mdterm's heading colors, by level from 1.
+var headingColors = []color.Color{colorText, colorBlue, colorMauve, colorGreen, colorYellow, colorOverlay1}
+
+// markdownStyle is how the view shows a span of Markdown: in mdterm's colors,
+// on the view's background, and a code block on its own. Text keeps the
+// text's own color.
+func (s *styles) markdownStyle(st markdown.Style) lipgloss.Style {
+	l := lipgloss.NewStyle()
+	heading := headingColors[min(max(st.Level, 1), len(headingColors))-1]
+	switch st.Role {
+	case markdown.Heading:
+		l = s.t.On(heading).Faint(st.Level == 6)
+	case markdown.HeadingMarker:
+		l = s.t.On(heading).Faint(true)
+	case markdown.HeadingRule:
+		l = s.t.On(colorText).Faint(true)
+	case markdown.Separator:
+		l = s.t.On(colorSurface0)
+	case markdown.Rule, markdown.CodeBorder, markdown.TableBorder:
+		l = s.t.On(colorSurface1)
+	case markdown.InlineCode:
+		l = l.Foreground(colorInlineCode).Background(colorInlineCodeBg)
+	case markdown.Tick:
+		l = l.Foreground(colorSurface1).Background(colorInlineCodeBg)
+	case markdown.CodeLabel, markdown.LinkURL, markdown.TaskPending:
+		l = s.t.On(colorOverlay0)
+	case markdown.Code:
+		l = l.Background(colorCodeBg)
+		if c, ok := syntaxColors[st.Class]; ok {
+			l = l.Foreground(c)
+		}
+	case markdown.Bullet:
+		l = s.t.On(colorOverlay1)
+	case markdown.TaskDone:
+		l = s.t.On(colorGreen)
+	case markdown.QuoteBar:
+		l = s.t.On(colorQuoteBar)
+	case markdown.Link:
+		l = s.t.On(colorBlue).Underline(true)
+	case markdown.TableHeader:
+		l = s.t.On(colorBlue)
+	case markdown.Image:
+		l = s.t.On(colorGreen).Faint(true)
+	}
+	return l.Bold(st.Bold).Italic(st.Italic).Strikethrough(st.Strike)
+}
+
+// markdown is Markdown laid out for width, in mdterm's colors.
+func (s *styles) markdown(text string, width int) []string {
+	var out []string
+	for _, line := range markdown.Render(text, width) {
+		var b strings.Builder
+		for _, sp := range line {
+			if sp.Style == (markdown.Style{}) {
+				b.WriteString(sp.Text)
+				continue
+			}
+			b.WriteString(s.markdownStyle(sp.Style).Render(sp.Text))
+		}
+		out = append(out, b.String())
+	}
+	return out
 }
 
 // tabWidth is how far apart the tab stops of a text are.

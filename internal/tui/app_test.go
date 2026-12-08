@@ -394,8 +394,8 @@ func TestOpeningTexts(t *testing.T) {
 	}
 	write(filepath.Join(f.dir.RoundDir(1), "review.md"), "## Review\n\nNeeds work.")
 	press(a, "esc", "f")
-	if a.detail == nil || !strings.Contains(shown(), "Needs work.") {
-		t.Fatal("review")
+	if a.detail == nil || !strings.Contains(shown(), "Needs work.") || strings.Contains(shown(), "## Review") {
+		t.Fatalf("the review, laid out as Markdown:\n%s", shown())
 	}
 	// On round 1, the log's last row is the fix's push.
 	press(a, "esc", "tab", "enter")
@@ -418,7 +418,7 @@ func TestSearchingAText(t *testing.T) {
 	if err := os.MkdirAll(f.dir.TurnDir(5), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(f.dir.TurnDir(5), "reply.md"), []byte("a leak\nno leak\nleak again"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(f.dir.TurnDir(5), "reply.md"), []byte("a leak\n\nno leak\n\nleak again"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	a := f.app(true, 120, 40)
@@ -618,7 +618,7 @@ func TestHelpKeysWork(t *testing.T) {
 		"<n>/<N>": func(t *testing.T) {
 			a, f := newApp(t)
 			_ = os.MkdirAll(f.dir.TurnDir(1), 0o700)
-			_ = os.WriteFile(filepath.Join(f.dir.TurnDir(1), "reply.md"), []byte("x\nx\nx"), 0o600)
+			_ = os.WriteFile(filepath.Join(f.dir.TurnDir(1), "reply.md"), []byte("x\n\nx\n\nx"), 0o600)
 			press(a, "]", "r", "/", "x", "enter", "n", "n", "N")
 			if got := a.detail.view.MatchIndex(); got != 2 {
 				t.Errorf("match %d", got)
