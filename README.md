@@ -100,8 +100,9 @@ Choose the set by the pairing:
 
 - `strong-lead`, for a lead that is the stronger model. The lead explores the
   code itself and writes prescriptive briefs: the files, the approach and the
-  test command. The sidekick follows the brief as written, and stops to say so
-  when the brief is wrong.
+  test command. It decides piece by piece what to delegate, and keeps a piece
+  only when its brief would be longer than the change. The sidekick follows
+  the brief as written, and stops to say so when the brief is wrong.
 - `weak-lead`, for a sidekick that may be the stronger model; no such pairing
   has been evaluated yet. Briefs give the goal and its constraints, and leave
   the approach to the sidekick, which pushes back when a brief is wrong. The
