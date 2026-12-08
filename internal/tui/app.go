@@ -474,6 +474,8 @@ func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
 	case "w":
 		a.log.wrap = !a.log.wrap
 		a.log.reveal()
+	case "t":
+		a.toggleTools()
 	case "p":
 		a.openTurnFile("prompt.md")
 	case "r":
@@ -803,6 +805,17 @@ func (a *App) leave() tea.Cmd {
 	return nil
 }
 
+// toggleTools hides the tool calls and their results in the events, or
+// shows them again, and says which.
+func (a *App) toggleTools() {
+	a.log.setTools(!a.log.hideTools)
+	if a.log.hideTools {
+		a.say(chrome.LevelInfo, true, "Tool calls hidden: the events show what the workers say. t shows them again.")
+	} else {
+		a.say(chrome.LevelInfo, true, "Tool calls shown.")
+	}
+}
+
 // quitKey quits on q when quitting stops nothing.
 func (a *App) quitKey() tea.Cmd {
 	if !a.opts.Foreground || a.loopDone {
@@ -861,15 +874,17 @@ func (a *App) runCommand(value string) (string, tea.Cmd) {
 		a.selected()
 	case "wrap":
 		a.log.wrap = !a.log.wrap
+	case "tools":
+		a.toggleTools()
 	default:
-		return fmt.Sprintf("unknown command %q (try round 2, turn 3, brief 1, all, takeover, cancel, q)", f[0]), nil
+		return fmt.Sprintf("unknown command %q (try round 2, turn 3, brief 1, all, tools, takeover, cancel, q)", f[0]), nil
 	}
 	return "", nil
 }
 
 // suggestCommands completes what is typed after the colon.
 func (a *App) suggestCommands(string) []string {
-	s := []string{"cancel", "help", "quit", "wrap", "all"}
+	s := []string{"cancel", "help", "quit", "wrap", "tools", "all"}
 	if a.opts.Foreground {
 		s = append(s, "takeover lead")
 		if a.state.Bindings.Sidekick != nil {

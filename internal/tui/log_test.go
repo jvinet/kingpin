@@ -312,3 +312,58 @@ func TestQuestionsShowWhole(t *testing.T) {
 		}
 	}
 }
+
+// t hides the tool calls and their results, so that what the workers say
+// reads on its own, and t again shows them. The cursor stays on the event it
+// was on, or moves to the next one listed; a tool call that arrives while
+// they are hidden is not listed.
+func TestHidingToolCalls(t *testing.T) {
+	f := newFixture(t).running()
+	f.log(harness.Event{Kind: harness.KindToolCall, Turn: 1, Role: profile.Lead, Tool: "Bash", Text: "go test ./..."})
+	f.log(harness.Event{Kind: harness.KindToolResult, Turn: 1, Role: profile.Lead, Tool: "Bash", Text: "ok (+3 lines)"})
+	f.log(harness.Event{Kind: harness.KindError, Turn: 1, Role: profile.Lead, Tool: "Bash", Text: "permission denied: rm -rf /"})
+	f.log(harness.Event{Kind: harness.KindText, Turn: 1, Role: profile.Lead, Text: "The tests pass."})
+	a := f.app(true, 120, 40)
+	all := logTexts(a)
+	on := func() string { return logTexts(a)[a.log.cursor] }
+	press(a, "tab", "k") // on the error, which stays listed
+	press(a, "t")
+	if got := on(); got != "error permission denied: rm -rf /" {
+		t.Errorf("t: the cursor moved from the error to %q", got)
+	}
+	press(a, "t")
+	if got := on(); got != "error permission denied: rm -rf /" {
+		t.Errorf("t again: the cursor moved from the error to %q", got)
+	}
+	press(a, "k", "k") // on the tool call
+	if got := on(); got != "tool_call Bash: go test ./..." {
+		t.Fatalf("the cursor is on %q", got)
+	}
+	press(a, "t")
+	want := []string{"loop loop started at step setup, round 0", "step clarify", "turn Clarify: read the issue", "text Reading.",
+		"error permission denied: rm -rf /", "text The tests pass."}
+	if got := logTexts(a); !slices.Equal(got, want) {
+		t.Errorf("with the tools hidden:\n%q\nwant\n%q", got, want)
+	}
+	if got := on(); got != "error permission denied: rm -rf /" {
+		t.Errorf("the cursor moved to %q, want the next event listed", got)
+	}
+	if title := ansi.Strip(a.logTitle()); !strings.Contains(title, "events[6]") || !strings.Contains(title, "tools hidden") {
+		t.Errorf("title %q", title)
+	}
+	if !strings.Contains(a.flash, "Tool calls hidden") {
+		t.Errorf("flash %q", a.flash)
+	}
+	f.log(harness.Event{Kind: harness.KindToolCall, Turn: 1, Role: profile.Lead, Tool: "Bash", Text: "git diff"})
+	f.log(harness.Event{Kind: harness.KindText, Turn: 1, Role: profile.Lead, Text: "Done."})
+	a.Update(changedMsg{})
+	if got := logTexts(a); got[len(got)-1] != "text Done." || slices.Contains(got, "tool_call Bash: git diff") {
+		t.Errorf("events that arrived with the tools hidden:\n%q", got)
+	}
+	press(a, ":")
+	typeIn(a, "tools")
+	press(a, "enter")
+	if got := logTexts(a); len(got) != len(all)+2 || strings.Contains(ansi.Strip(a.logTitle()), "tools hidden") {
+		t.Errorf(":tools shows them again: %d rows, title %q", len(got), ansi.Strip(a.logTitle()))
+	}
+}

@@ -38,8 +38,11 @@ type logPane struct {
 	left   int // how far the text is scrolled sideways: the cells of each line hidden off its left edge
 	filter table.RowFilter
 	expr   string
-	width  int // inside the frame
-	height int // inside the frame, the header line included
+	// hideTools leaves the tool calls and their results out, so that what
+	// the workers say reads on its own.
+	hideTools bool
+	width     int // inside the frame
+	height    int // inside the frame, the header line included
 	// The selection: every event, or a group's, or a row's.
 	sel func() []int
 }
@@ -59,6 +62,20 @@ func (p *logPane) show(sel func() []int) {
 func (p *logPane) setFilter(expr string) {
 	p.expr = expr
 	p.filter = table.ParseFilter(expr)
+	p.relist()
+}
+
+// setTools hides the tool calls and their results, or shows them again, and
+// keeps the cursor where it was as setFilter does.
+func (p *logPane) setTools(hide bool) {
+	p.hideTools = hide
+	p.relist()
+}
+
+// relist lists the rows again after what passes has changed. The cursor
+// stays on the event it was on when that one still passes, and otherwise
+// moves to the next one that does, or to the last row.
+func (p *logPane) relist() {
 	at := -1
 	if p.cursor < len(p.rows) {
 		at = p.rows[p.cursor]
@@ -88,9 +105,14 @@ func (p *logPane) rebuild() {
 	p.cursor = min(p.cursor, max(len(p.rows)-1, 0))
 }
 
-// passes says whether event i has something to show and passes the filter.
+// passes says whether event i has something to show, is not a hidden tool
+// call or result, and passes the filter.
 func (p *logPane) passes(i int) bool {
-	e := clean(p.tl.events[i])
+	e := p.tl.events[i]
+	if p.hideTools && (e.Kind == harness.KindToolCall || e.Kind == harness.KindToolResult) {
+		return false
+	}
+	e = clean(e)
 	text, ok := console.Text(e, console.Plain)
 	if !ok {
 		return false

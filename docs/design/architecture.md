@@ -744,11 +744,12 @@ with no end is cut off at the next loop start, or at the run's end.
 go to the previous and the next turn, `enter` opens an event's whole text, `p` and
 `r` a turn's prompt and reply (from `turns/<n>/`), `f` a round's review (from
 `rounds/<n>/`), `/` filters the events or searches an open text, `w` wraps the
-rows, `i` or `@` starts a message, and `?` lists every key. After `:`, typed
-anywhere but in a line of text, come the commands: `round 2`, `turn 3`,
-`brief 1`, a step's name, `all`, `wrap`, `takeover [role]`, `continue`, `cancel`,
-which asks first, and `q`. `kingpin help` lists the keys on the page of each
-command that opens the view.
+rows, `t` hides the tool calls and their results so that what the workers say
+reads on its own (and shows them again), `i` or `@` starts a message, and `?`
+lists every key. After `:`, typed anywhere but in a line of text, come the
+commands: `round 2`, `turn 3`, `brief 1`, a step's name, `all`, `wrap`, `tools`,
+`takeover [role]`, `continue`, `cancel`, which asks first, and `q`. `kingpin help`
+lists the keys on the page of each command that opens the view.
 
 **Long lines.** Unwrapped, a line too long for the events pane is cut, and a `…`
 takes its last cell. In the events pane, `h` and `l`, or the arrow keys, scroll the

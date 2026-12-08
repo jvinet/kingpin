@@ -227,6 +227,9 @@ func (a *App) logTitle() string {
 	if a.log.expr != "" {
 		s += a.t.On(colorTeal).Render(" </" + a.log.expr + ">")
 	}
+	if a.log.hideTools {
+		s += a.t.On(colorOverlay1).Render(" · tools hidden")
+	}
 	return s
 }
 
@@ -382,7 +385,12 @@ func (a *App) shortcuts() []string {
 			{Key: "<n>/<N>", Desc: "Next/prev match"},
 		}
 	}
+	tools := "Hide tools"
+	if a.log.hideTools {
+		tools = "Show tools"
+	}
 	do := []chrome.Shortcut{
+		{Key: "<t>", Desc: tools},
 		{Key: "<i>", Desc: "Message"},
 		{Key: "<:>", Desc: "Command"},
 		{Key: "<?>", Desc: "Help"},
@@ -452,6 +460,7 @@ func helpPanel(foreground bool) chrome.HelpPanel {
 			{Key: "<r>", Desc: "Turn's reply"},
 			{Key: "<f>", Desc: "Round's review"},
 			{Key: "<w>", Desc: "Wrap"},
+			{Key: "<t>", Desc: "Show/hide tools"},
 			{Key: "<h>/<l>", Desc: "Scroll sideways"},
 			{Key: "<0>/<$>", Desc: "Line start/end"},
 			{Key: "<g>/<G>", Desc: "Top/bottom"},
@@ -551,6 +560,7 @@ func Keys(foreground bool) []Key {
 		{"h, l", "In the events, scroll sideways to read a cut line"},
 		{"enter, p, r, f", "An event's text; a turn's prompt or reply; a round's review"},
 		{"/", "Filter the events"},
+		{"t", "Hide or show the tool calls, to read what the workers say"},
 		commands,
 		{"?", "Every key"},
 	}

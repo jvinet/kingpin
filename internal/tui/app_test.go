@@ -567,6 +567,18 @@ func TestHelpKeysWork(t *testing.T) {
 				t.Error("w")
 			}
 		},
+		"<t>": func(t *testing.T) {
+			a, _ := newApp(t)
+			press(a, "t")
+			for _, text := range logTexts(a) {
+				if strings.HasPrefix(text, harness.KindToolCall) {
+					t.Errorf("t: %q is listed", text)
+				}
+			}
+			if !a.log.hideTools {
+				t.Error("t")
+			}
+		},
 		"LOG <h>/<l>": func(t *testing.T) {
 			a := longLine(t)
 			press(a, "tab", "l", "l")
