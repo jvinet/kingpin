@@ -18,6 +18,7 @@ import (
 	"github.com/pinpredict/kingpin/internal/git"
 	"github.com/pinpredict/kingpin/internal/github"
 	"github.com/pinpredict/kingpin/internal/harness"
+	"github.com/pinpredict/kingpin/internal/notify"
 	"github.com/pinpredict/kingpin/internal/profile"
 	"github.com/pinpredict/kingpin/internal/review"
 	"github.com/pinpredict/kingpin/internal/run"
@@ -284,6 +285,10 @@ type world struct {
 	takeovers int
 	stopProcs int
 	events    []harness.Event
+	notices   []notify.Notice
+	// notifyErr, when set, is what Notify returns once, as a failing notify
+	// command's first failure.
+	notifyErr error
 }
 
 type crashPanic struct{ point string }
@@ -341,7 +346,24 @@ func (w *world) deps() Deps {
 			w.events = append(w.events, e)
 			w.mu.Unlock()
 		},
+		Notify: func(n notify.Notice) error {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.notices = append(w.notices, n)
+			err := w.notifyErr
+			w.notifyErr = nil
+			return err
+		},
 	}
+}
+
+// noticed returns the notices Notify was told, and forgets them.
+func (w *world) noticed() []notify.Notice {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	ns := w.notices
+	w.notices = nil
+	return ns
 }
 
 func (w *world) crash(point string) {

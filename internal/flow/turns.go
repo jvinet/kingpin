@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pinpredict/kingpin/internal/harness"
+	"github.com/pinpredict/kingpin/internal/notify"
 	"github.com/pinpredict/kingpin/internal/profile"
 	"github.com/pinpredict/kingpin/internal/run"
 	"github.com/pinpredict/kingpin/internal/status"
@@ -178,6 +179,7 @@ func (l *Loop) runTurn(ctx context.Context, role, purpose, input string, correct
 		return "", err
 	}
 	l.event(harness.Event{Kind: KindTurn, Role: role, Turn: n, Text: purpose})
+	l.notify(notify.Notice{Event: notify.Running})
 	l.crash("turn:before")
 
 	sess, err := l.session(role, n)
@@ -467,6 +469,7 @@ func (l *Loop) sleep(ctx context.Context, d time.Duration) error {
 // cancel.
 func (l *Loop) pause(ctx context.Context, role, purpose string) (string, error) {
 	l.event(harness.Event{Kind: KindPaused, Role: role, Text: purpose})
+	l.notify(notify.Notice{Event: notify.Paused, Role: role})
 	for {
 		msgs, err := l.Dir.Inbox()
 		if err != nil {
@@ -524,6 +527,7 @@ func (l *Loop) takeover(ctx context.Context, role, purpose string) string {
 		l.warn("the %s's own interface exited with an error: %v", role, err)
 	}
 	l.event(harness.Event{Kind: KindTakeover, Role: role, Text: "back from the takeover"})
+	l.forgetNotified()
 	return takeoverPrompt(purpose)
 }
 

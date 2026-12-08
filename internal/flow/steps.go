@@ -106,7 +106,7 @@ func (l *Loop) ask(ctx context.Context, r status.Reply, s leadStep) error {
 	if err := l.save(); err != nil {
 		return err
 	}
-	l.event(harness.Event{Kind: KindQuestions, Role: profile.Lead, Text: RenderQuestions(p)})
+	l.showQuestions(p)
 	return nil
 }
 
@@ -141,7 +141,7 @@ func (l *Loop) waitAnswers(ctx context.Context, s leadStep) error {
 		if err := l.save(); err != nil {
 			return err
 		}
-		l.event(harness.Event{Kind: KindQuestions, Role: profile.Lead, Text: RenderQuestions(p)})
+		l.showQuestions(p)
 	}
 	for {
 		msgs, err := l.Dir.Inbox()

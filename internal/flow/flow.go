@@ -22,6 +22,7 @@ import (
 	"github.com/pinpredict/kingpin/internal/git"
 	"github.com/pinpredict/kingpin/internal/github"
 	"github.com/pinpredict/kingpin/internal/harness"
+	"github.com/pinpredict/kingpin/internal/notify"
 	"github.com/pinpredict/kingpin/internal/profile"
 	"github.com/pinpredict/kingpin/internal/review"
 	"github.com/pinpredict/kingpin/internal/run"
@@ -122,6 +123,10 @@ type Deps struct {
 	// Env is added to every worker's environment, after KINGPIN_RUN and
 	// KINGPIN_ROLE.
 	Env []string
+	// Notify is told of each change in what the run asks of a person: it
+	// works, it waits on them, or it stopped or ended. It returns an error
+	// only for its first failure, as notify.Command.Send does. May be nil.
+	Notify func(notify.Notice) error
 }
 
 // Loop runs one run.
@@ -137,6 +142,11 @@ type Loop struct {
 	// the loop and from each turn's stream.
 	whereMu sync.Mutex
 	where   place
+
+	// notified is the last notice Notify was told, so that a notice that
+	// changes nothing is not sent.
+	notifyMu sync.Mutex
+	notified notify.Notice
 }
 
 // place is where an event happens: the step the loop last entered, the round
@@ -241,7 +251,11 @@ func (l *Loop) Run(ctx context.Context) error {
 	if l.st.Waiting != nil {
 		// Shown again, so the console and watch of this loop show what the run
 		// waits on.
-		l.event(harness.Event{Kind: KindQuestions, Role: profile.Lead, Text: RenderQuestions(l.st.Waiting)})
+		l.showQuestions(l.st.Waiting)
+	} else {
+		// The run works, though a step such as the wait for checks may run
+		// no turn for a while.
+		l.notify(notify.Notice{Event: notify.Running})
 	}
 	if t := l.st.Turn; t != nil && !t.Finished && t.Proc != nil {
 		// The worker an earlier loop left: stop it before its session is used.
@@ -296,6 +310,7 @@ func (l *Loop) finish(ctx context.Context, err error) error {
 		_ = l.saveLocked()
 		l.mu.Unlock()
 		l.event(harness.Event{Kind: KindStopped, Text: l.st.Reason})
+		l.notify(notify.Notice{Event: notify.Stopped, Reason: l.st.Reason})
 		return ctx.Err()
 	case errors.As(err, &stop):
 	default:
@@ -306,6 +321,7 @@ func (l *Loop) finish(ctx context.Context, err error) error {
 	_ = l.saveLocked()
 	l.mu.Unlock()
 	l.event(harness.Event{Kind: KindStopped, Text: stop.Reason + " (kingpin resume goes on)"})
+	l.notify(notify.Notice{Event: notify.Stopped, Reason: stop.Reason})
 	return nil
 }
 
@@ -319,6 +335,7 @@ func (l *Loop) end(ctx context.Context, e *End) {
 	_ = l.saveLocked()
 	l.mu.Unlock()
 	l.event(harness.Event{Kind: KindEnded, Text: e.Reason})
+	l.notify(notify.Notice{Event: notify.Ended, Reason: e.Reason, Ready: e.Ready})
 	l.event(harness.Event{Kind: KindInfo, Text: why})
 }
 
@@ -383,6 +400,41 @@ func (l *Loop) event(e harness.Event) {
 	l.whereMu.Unlock()
 	_ = l.Dir.Event(e)
 	l.deps.Sink(e)
+}
+
+// notify tells Notify of a change in what the run asks of a person, unless
+// the last notice said the same: each turn starts with running, and only the
+// first of a row of them is news.
+func (l *Loop) notify(n notify.Notice) {
+	if l.deps.Notify == nil {
+		return
+	}
+	l.notifyMu.Lock()
+	same := n == l.notified
+	l.notified = n
+	l.notifyMu.Unlock()
+	if same {
+		return
+	}
+	if err := l.deps.Notify(n); err != nil {
+		l.warn("the notify command failed: %v (the run goes on, and kingpin reports no later failure of it)", err)
+	}
+}
+
+// forgetNotified makes the next notice news, whatever it says. A takeover
+// needs it: the harness's own interface had the terminal, and what it told
+// the terminal's plugin about itself may have replaced kingpin's last notice.
+func (l *Loop) forgetNotified() {
+	l.notifyMu.Lock()
+	l.notified = notify.Notice{}
+	l.notifyMu.Unlock()
+}
+
+// showQuestions shows the questions the run waits on: in its events, and to
+// the notify command.
+func (l *Loop) showQuestions(p *run.Pending) {
+	l.event(harness.Event{Kind: KindQuestions, Role: profile.Lead, Text: RenderQuestions(p)})
+	l.notify(notify.Notice{Event: notify.Questions, Questions: len(p.Open())})
 }
 
 func (l *Loop) info(format string, a ...any) {
