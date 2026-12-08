@@ -22,10 +22,14 @@ help: ## List the targets
 build: ## Build dist/kingpin
 	go build -o dist/$(BINARY) ./cmd/$(BINARY)
 
+# The new binary is copied beside the installed one and renamed over it. A run
+# in progress executes the installed binary, and on Linux cp onto it fails with
+# "Text file busy". After the rename, the run keeps the binary it started with.
 .PHONY: install
 install: build ## Install kingpin in INSTALL_DIR (default ~/.local/bin)
 	@mkdir -p $(INSTALL_DIR)
-	cp dist/$(BINARY) $(INSTALL_DIR)/$(BINARY)
+	cp dist/$(BINARY) $(INSTALL_DIR)/.$(BINARY).new
+	mv -f $(INSTALL_DIR)/.$(BINARY).new $(INSTALL_DIR)/$(BINARY)
 	@echo "installed $(INSTALL_DIR)/$(BINARY)"
 
 .PHONY: test

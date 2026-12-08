@@ -18,6 +18,9 @@ From a clone:
 make install    # into ~/.local/bin; INSTALL_DIR=<dir> to change it
 ```
 
+`make install` works while a run is going: the run keeps the binary it started
+with, and kingpin commands started after the install use the new one.
+
 kingpin needs `git`, `gh` (signed in), and the harnesses that your profiles
 name, on `PATH`.
 
