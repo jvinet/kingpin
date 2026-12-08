@@ -655,7 +655,10 @@ Watching:
   plain, and only a run's state is colored, by what it asks of a person: green
   while all is well (a loop runs it, or it ended ready to merge), yellow when it
   needs a person (it waits on answers, it stopped, or its loop died), and red when
-  it ended without being ready. The list dims the rows of the runs that ended.
+  it ended without being ready. The list dims the rows of the runs that ended. A
+  long value wraps within the values' column, and a
+  session's command, broken between its words, ends each line but its last with
+  ` \`, so that its lines still paste as one command.
 
 Steering:
 

@@ -7,6 +7,10 @@ import (
 	"testing"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
+
+	"mvdan.cc/sh/v3/expand"
+	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/pinpredict/kingpin/internal/console"
 	"github.com/pinpredict/kingpin/internal/flow"
@@ -92,6 +96,97 @@ func TestLoopStyle(t *testing.T) {
 	}
 }
 
+// Given a width, the grid wraps a row's last cell under itself: at a space,
+// dropping the spaces it breaks at, and cutting a word longer than a line.
+func TestGridWrapsTheLastCellInItsColumn(t *testing.T) {
+	g := &grid{paint: console.Plain, width: 31}
+	g.row(g.cell("issue", console.StyleNone), g.cell("Nadex adds the cricket,  UAT first, with its rules", console.StyleNone))
+	g.row(g.cell("pr", console.StyleNone), g.cell("https://github.com/pinpredict/magellan/pull/1419", console.StyleNone))
+	g.row(g.cell("lead", console.StyleNone), g.cell("short", console.StyleNone))
+	var got strings.Builder
+	g.write(&got)
+	want := `issue  Nadex adds the cricket,
+       UAT first, with its
+       rules
+pr     https://github.com/pinpr
+       edict/magellan/pull/1419
+lead   short
+`
+	if got.String() != want {
+		t.Errorf("got\n%s\nwant\n%s", got.String(), want)
+	}
+
+	// With too little room left for the values, the terminal wraps them.
+	g.width = len("issue  ") + minWrap - 1
+	got.Reset()
+	g.write(&got)
+	if !strings.Contains(got.String(), "issue  Nadex adds the cricket,  UAT first, with its rules\n") {
+		t.Errorf("wrapped to less than %d runes:\n%s", minWrap, got.String())
+	}
+}
+
+// A command wraps between its words, never inside one, and each of its
+// lines but the last ends in " \", so that the lines, pasted into a shell,
+// are the same command, with the same words.
+func TestGridWrapsACommandSoItStillPastes(t *testing.T) {
+	words := []string{"cd", shellQuote("/work/the repo-123"), "&&", "claude", "--resume", "ca511f56-0ec9-4e06-be98", "--model", "opus", "--effort", "xhigh", "# round 1's review"}
+	unwrapped := strings.Join(words, " ")
+	const key = "lead session  "
+	for width := len(key) + minWrap; width <= len(key)+len(unwrapped); width++ {
+		g := &grid{paint: console.Plain, width: width}
+		g.row(g.cell("lead session", console.StyleNone), g.command(words...))
+		var out strings.Builder
+		g.write(&out)
+		lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+		if width < len(key)+len(unwrapped) && len(lines) == 1 {
+			t.Fatalf("width %d: not wrapped: %q", width, out.String())
+		}
+		for i, l := range lines {
+			if i > 0 && !strings.HasPrefix(l, strings.Repeat(" ", len(key))) {
+				t.Errorf("width %d: line %d is not in the values' column: %q", width, i, l)
+			}
+			body, cont := strings.CutSuffix(l[len(key):], " \\")
+			if cont == (i == len(lines)-1) {
+				t.Errorf("width %d: line %d of %d ends with a backslash %v: %q", width, i, len(lines), cont, l)
+			}
+			// A line is longer than the width only when one word is.
+			if utf8.RuneCountInString(l) > width && !slices.Contains(words, body) {
+				t.Errorf("width %d: line %d is %d long: %q", width, i, utf8.RuneCountInString(l), l)
+			}
+		}
+		value := strings.TrimPrefix(out.String(), key)
+		if got, want := shellWords(t, value), shellWords(t, unwrapped); !slices.EqualFunc(got, want, slices.Equal) {
+			t.Errorf("width %d: pasted, it runs %q, want %q:\n%s", width, got, want, out.String())
+		}
+	}
+}
+
+// shellWords is each simple command of a shell script, as the words it runs
+// with, its quotes removed.
+func shellWords(t *testing.T, src string) [][]string {
+	t.Helper()
+	f, err := syntax.NewParser().Parse(strings.NewReader(src), "")
+	if err != nil {
+		t.Fatalf("%v: %q", err, src)
+	}
+	var cmds [][]string
+	syntax.Walk(f, func(n syntax.Node) bool {
+		if c, ok := n.(*syntax.CallExpr); ok {
+			var args []string
+			for _, w := range c.Args {
+				a, err := expand.Literal(nil, w)
+				if err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, a)
+			}
+			cmds = append(cmds, args)
+		}
+		return true
+	})
+	return cmds
+}
+
 // statusRun is a run that stopped in its first round, with a lead that has
 // spent something.
 func statusRun(t *testing.T) (*run.Dir, *run.State) {
@@ -126,8 +221,8 @@ func statusRun(t *testing.T) (*run.Dir, *run.State) {
 func TestStatusColorsByOneRule(t *testing.T) {
 	d, st := statusRun(t)
 	var plain, painted strings.Builder
-	showRun(&plain, d, st, console.Plain)
-	showRun(&painted, d, st, console.ANSI)
+	showRun(&plain, d, st, console.Plain, 0)
+	showRun(&painted, d, st, console.ANSI, 0)
 	if got := sgr.ReplaceAllString(painted.String(), ""); got != plain.String() {
 		t.Errorf("colored, the text changed:\n%s\nwant\n%s", got, plain.String())
 	}

@@ -42,6 +42,12 @@ func cmdStatus(_ context.Context, args []string) int {
 	if *all || (*runID == "" && os.Getenv("KINGPIN_RUN") == "") {
 		return listRuns(os.Stdout, paint)
 	}
+	width := 0
+	if isTerminal(os.Stdout) {
+		if w, _, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
+			width = w
+		}
+	}
 	dir, err := findRun(*runID)
 	if err != nil {
 		return errf("status", "%v", err)
@@ -50,7 +56,7 @@ func cmdStatus(_ context.Context, args []string) int {
 	if err != nil {
 		return errf("status", "%v", err)
 	}
-	showRun(os.Stdout, dir, st, paint)
+	showRun(os.Stdout, dir, st, paint, width)
 	return 0
 }
 
@@ -140,8 +146,9 @@ func loopText(pid int) string {
 // what they have cost, its last event, and how to open each role's session.
 // Its colors follow one rule: every key is dim, every value is plain, and
 // only what needs a person, or says all is well, is colored, by statusStyle.
-func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter) {
-	g := &grid{paint: paint}
+// Given the terminal's width, a long value wraps within the values' column.
+func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter, width int) {
+	g := &grid{paint: paint, width: width}
 	row := func(k, v string) { g.row(g.cell(k, console.StyleDim), g.cell(v, console.StyleNone)) }
 	pid := dir.LoopPID()
 	row("run", st.ID+" ("+st.Kind+")")
@@ -199,11 +206,15 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter) {
 			if err != nil {
 				continue
 			}
-			note := ""
-			if role == profile.Reviewer {
-				note = fmt.Sprintf(" (round %d's review)", s.Round)
+			words := []string{"cd", shellQuote(st.Worktree), "&&"}
+			for _, a := range sess.ResumeArgs() {
+				words = append(words, shellQuote(a))
 			}
-			row(role+" session", fmt.Sprintf("cd %s && %s", shellQuote(st.Worktree), strings.Join(sess.ResumeArgs(), " "))+note)
+			if role == profile.Reviewer {
+				// A comment, so that the row pastes as it is.
+				words = append(words, fmt.Sprintf("# round %d's review", s.Round))
+			}
+			g.row(g.cell(role+" session", console.StyleDim), g.command(words...))
 		}
 	}
 	g.write(w)
