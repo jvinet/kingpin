@@ -140,7 +140,7 @@ func (c *claudeParser) line(b []byte) {
 				}
 			case "tool_use":
 				c.tools[blk.ID] = blk.Name
-				c.emit.emit(KindToolCall, blk.Name, summarizeArgs(blk.Input))
+				c.emit(toolCall(blk.Name, blk.Input))
 			}
 		}
 	case "user":

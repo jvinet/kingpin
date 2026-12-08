@@ -124,6 +124,11 @@ func TestRecordedStreamsFinish(t *testing.T) {
 				if !hasEvent(events, KindToolCall, c.tool, "echo probe-ok") {
 					t.Errorf("no %s tool_call event for echo probe-ok in %v", c.tool, events)
 				}
+				for _, e := range events {
+					if e.Kind == KindToolCall && (e.Lang != "bash" || e.Input != "") {
+						t.Errorf("the shell command's event: lang %q, input %q; want bash, and no input for a line that is whole", e.Lang, e.Input)
+					}
+				}
 				if !hasEvent(events, KindToolResult, c.tool, "probe-ok") {
 					t.Errorf("no tool_result event with the output: %v", events)
 				}

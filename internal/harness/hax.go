@@ -101,7 +101,7 @@ func (h *haxParser) line(b []byte) {
 		}
 	case rec.Kind == "tool_call":
 		h.tools[rec.CallID] = rec.ToolName
-		h.emit.emit(KindToolCall, rec.ToolName, summarizeArgString(rec.Arguments))
+		h.emit(toolCallString(rec.ToolName, rec.Arguments))
 	case rec.Kind == "tool_result":
 		text := summarizeOutput(rec.Output)
 		if rec.Origin != "" {

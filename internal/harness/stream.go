@@ -8,37 +8,65 @@ import (
 	"unicode/utf8"
 )
 
-// The event log keeps a summary of each tool call and result; the full stream
-// is in the turn's directory.
+// The event log keeps a summary of each tool call and result: a line of each
+// result, and each call's argument on one line, with the argument whole
+// beside it when the line cuts it short. The full stream is in the turn's
+// directory.
 const (
-	maxToolText = 300
+	maxToolText  = 300
+	maxToolInput = 64 * 1024
 )
 
 // argKeys are the arguments that best say what a tool call does, in order.
 var argKeys = []string{"command", "cmd", "file_path", "filePath", "path", "pattern", "url", "query", "description", "prompt"}
 
-// summarizeArgs renders a tool call's arguments as one short line.
-func summarizeArgs(args map[string]any) string {
+// shellKeys are the arguments that hold a shell command.
+var shellKeys = map[string]bool{"command": true, "cmd": true}
+
+// toolCall is a tool call's event: its arguments, summarized on one short
+// line, and the argument whole, with its language, when the line cuts it
+// short.
+func toolCall(tool string, args map[string]any) Event {
+	e := Event{Time: time.Now(), Kind: KindToolCall, Tool: tool}
 	for _, k := range argKeys {
 		if v, ok := args[k].(string); ok && v != "" {
-			return clip(oneLine(v), maxToolText)
+			e.Text = clip(oneLine(v), maxToolText)
+			if e.Text != v {
+				e.Input = clip(v, maxToolInput)
+			}
+			if shellKeys[k] {
+				e.Lang = "bash"
+			}
+			return e
 		}
 	}
 	if len(args) == 0 {
-		return ""
+		return e
 	}
 	b, _ := json.Marshal(args)
-	return clip(string(b), maxToolText)
+	e.Text = clip(string(b), maxToolText)
+	if e.Text != string(b) {
+		pretty, _ := json.MarshalIndent(args, "", "  ")
+		e.Input = clip(string(pretty), maxToolInput)
+	}
+	return e
 }
 
-// summarizeArgString does the same for arguments that arrive as a JSON string.
-func summarizeArgString(raw string) string {
+// toolCallString is toolCall, for arguments that arrive as a JSON string.
+func toolCallString(tool, raw string) Event {
 	var args map[string]any
 	if json.Unmarshal([]byte(raw), &args) == nil {
-		return summarizeArgs(args)
+		return toolCall(tool, args)
 	}
-	return clip(oneLine(raw), maxToolText)
+	e := Event{Time: time.Now(), Kind: KindToolCall, Tool: tool, Text: clip(oneLine(raw), maxToolText)}
+	if e.Text != raw {
+		e.Input = clip(raw, maxToolInput)
+	}
+	return e
 }
+
+// summarizeArgs renders a tool call's arguments as one short line.
+func summarizeArgs(args map[string]any) string { return toolCall("", args).Text }
 
 // summarizeOutput renders a tool's output as its first non-empty line and a
 // count of the rest.

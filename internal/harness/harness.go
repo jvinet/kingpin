@@ -84,6 +84,12 @@ type Event struct {
 	Kind  string `json:"kind"`
 	Text  string `json:"text,omitempty"`
 	Tool  string `json:"tool,omitempty"`
+	// Input is a tool call's argument whole, as the worker wrote it, when
+	// Text cuts it short: Text puts it on one line and clips it. Lang is the
+	// language the argument is written in, for coloring it: "bash" for a
+	// shell command, and empty when it is not code.
+	Input string `json:"input,omitempty"`
+	Lang  string `json:"lang,omitempty"`
 	Usage *Usage `json:"usage,omitempty"`
 }
 

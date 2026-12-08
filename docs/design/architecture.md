@@ -358,6 +358,8 @@ type Event struct {
 	Kind  string // text | tool_call | tool_result | usage | error | done
 	Text  string
 	Tool  string
+	Input string // a tool call's argument whole, when Text cuts it short
+	Lang  string // the language that argument is in: bash for a shell command
 	Usage *Usage
 }
 ```
@@ -369,6 +371,16 @@ logs what ends the current one, so the pull request is filed under the publish s
 that opened it, and a fix's push and comment under the round they fix, though the
 round has moved on by the time they are logged. A run recorded before these fields
 existed has none of them.
+
+A tool call's Text is its argument on one line, cut at 300 bytes, which is what a
+line of the console or of `kingpin watch --plain` has room for. When that cuts the
+argument short (in four magellan runs on 2026-12-07 and 08, 114 of 498 calls were
+cut at 300 bytes, and more were on several lines, which Text joins), the adapter
+keeps it whole in Input, up to 64 KiB, so that
+[the full-screen view](#the-full-screen-view) can show what the worker ran. A
+tool's output stays a line and a count of the rest: in the same four runs the
+output came to 200 to 550 KB a run, two to four times the size of the event log,
+and the turn's stream in `turns/<n>/` has all of it.
 
 ### The run directory
 

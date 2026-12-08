@@ -167,7 +167,7 @@ func (p *piParser) line(b []byte) {
 						p.emit.emit(KindText, "", blk.Text)
 					}
 				case "toolCall":
-					p.emit.emit(KindToolCall, blk.Name, summarizeArgs(blk.Arguments))
+					p.emit(toolCall(blk.Name, blk.Arguments))
 				}
 			}
 			if m.StopReason == "error" && m.ErrorMessage != "" {
