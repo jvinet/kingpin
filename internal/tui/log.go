@@ -26,6 +26,8 @@ const (
 // logPane lists the selection's events, one row each, under a header: the
 // time, the role, the kind's tag and the text. Wrapped, a row takes as many
 // lines as its text needs; a question set always takes all of its lines.
+// Unwrapped, a line too long for the pane is cut with "…", and the text
+// scrolls sideways under the time, the role and the tag, which stay.
 type logPane struct {
 	tl     *timeline
 	st     *styles
@@ -33,6 +35,7 @@ type logPane struct {
 	cursor int   // a row
 	top    int   // the first row on the screen
 	wrap   bool
+	left   int // how far the text is scrolled sideways: the cells of each line hidden off its left edge
 	filter table.RowFilter
 	expr   string
 	width  int // inside the frame
@@ -41,11 +44,13 @@ type logPane struct {
 	sel func() []int
 }
 
-// show selects what the log lists, and puts the cursor on its last row.
+// show selects what the log lists, puts the cursor on its last row, and
+// scrolls back to the start of the lines.
 func (p *logPane) show(sel func() []int) {
 	p.sel = sel
 	p.rebuild()
 	p.cursor = max(len(p.rows)-1, 0)
+	p.left = 0
 	p.reveal()
 }
 
@@ -170,31 +175,79 @@ func (p *logPane) lineCount(i int) int {
 		return 1
 	}
 	text, _ := console.Text(clean(e), console.Plain)
-	return len(p.split(text))
+	return len(p.split(text, 0))
 }
 
 // split cuts a row's text into its lines: a question set's own lines, each
-// wrapped to the room for text, or cut at it.
-func (p *logPane) split(text string) []string {
+// wrapped to the room for text, or cut to the room from x cells in.
+func (p *logPane) split(text string, x int) []string {
 	w := p.textWidth()
 	var out []string
 	for _, l := range strings.Split(text, "\n") {
 		if p.wrap {
 			out = append(out, strings.Split(ansi.Wrap(l, w, ""), "\n")...)
 		} else {
-			out = append(out, ansi.Truncate(l, w, "…"))
+			out = append(out, window(l, x, w))
 		}
 	}
 	return out
 }
 
+// window is line l cut to the w cells from cell x on. A "…" takes the last
+// of them where the line goes on past them, and the first where it starts
+// before them.
+func window(l string, x, w int) string {
+	if x <= 0 {
+		return ansi.Truncate(l, w, "…")
+	}
+	switch n := ansi.StringWidth(l); {
+	case n == 0:
+		return l
+	case n <= x+1:
+		return "…" // all of it is off the left edge
+	}
+	return ansi.Truncate(ansi.TruncateLeft(l, x+1, "…"), w, "…")
+}
+
 // textWidth is the room for a row's text.
 func (p *logPane) textWidth() int { return max(p.width-headWidth, 10) }
+
+// scroll moves the text sideways by n steps of half the room for it, to the
+// right for n > 0, from where it shows. It stops at the start of the lines,
+// and where the longest line on the screen ends.
+func (p *logPane) scroll(n int) {
+	p.left = min(max(p.shown()+n*max(p.textWidth()/2, 1), 0), p.overflow())
+}
+
+// shown is how far the text shows scrolled: left, but no further than the
+// longest line on the screen needs, so that the screen is never scrolled to
+// nothing.
+func (p *logPane) shown() int { return min(p.left, p.overflow()) }
+
+// overflow is how far the longest line on the screen runs past the room for
+// text. Wrapped, none does.
+func (p *logPane) overflow() int {
+	if p.wrap {
+		return 0
+	}
+	longest, room := 0, p.body()
+	for i := p.top; i < len(p.rows) && room > 0; i++ {
+		text, _ := console.Text(clean(p.tl.events[p.rows[i]]), console.Plain)
+		for _, l := range strings.Split(text, "\n") {
+			if room == 0 {
+				break
+			}
+			longest = max(longest, ansi.StringWidth(l))
+			room--
+		}
+	}
+	return max(longest-p.textWidth(), 0)
+}
 
 // lines draws row i, each line exactly the pane's width. The cursor's row is
 // a bar of its role's color in the pane that has the keys, and gray in the
 // other.
-func (p *logPane) lines(i int, cursor, focused bool) []string {
+func (p *logPane) lines(i int, cursor, focused bool, x int) []string {
 	e := clean(p.tl.events[p.rows[i]])
 	who := e.Role
 	if who == "" {
@@ -215,7 +268,7 @@ func (p *logPane) lines(i int, cursor, focused bool) []string {
 	head := paint(e.Time.Local().Format("15:04:05"), console.StyleDim) + paint(" ", console.StyleNone) +
 		pad(paint(who, console.RoleStyle(who)), who, roleWidth, paint) +
 		pad(paint(tag, console.KindStyle(e.Kind)), tag, tagWidth, paint)
-	body := p.split(text)
+	body := p.split(text, x)
 	out := make([]string, len(body))
 	indent := paint(strings.Repeat(" ", headWidth), console.StyleNone)
 	for j, l := range body {
@@ -234,8 +287,9 @@ func (p *logPane) view(focused bool) string {
 	lines := make([]string, 0, p.height)
 	header := p.st.header.Render(fitWidth("TIME     ROLE     TYPE     MESSAGE", p.width))
 	lines = append(lines, header)
+	x := p.shown()
 	for i := p.top; i < len(p.rows) && len(lines) < p.height; i++ {
-		for _, l := range p.lines(i, i == p.cursor, focused) {
+		for _, l := range p.lines(i, i == p.cursor, focused, x) {
 			if i == p.cursor {
 				l = p.st.markCursor(l, focused)
 			}

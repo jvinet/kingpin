@@ -738,6 +738,17 @@ anywhere but in a line of text, come the commands: `round 2`, `turn 3`,
 which asks first, and `q`. `kingpin help` lists the keys on the page of each
 command that opens the view.
 
+**Long lines.** Unwrapped, a line too long for the events pane is cut, and a `…`
+takes its last cell. In the events pane, `h` and `l`, or the arrow keys, scroll the
+text sideways, half its column at a time, as `less` does. The time, the role and
+the type stay in place, and a `…` takes the cell at each edge that text is hidden
+past. The text scrolls no further than the longest line on the screen needs: past
+that, a screen of shorter lines would show nothing. `0` goes back to the start of
+the lines and `$` to the end of the longest, and a new selection starts at the
+left edge. In the timeline, `h` and `l` fold and unfold a group instead. While
+the input line has the keys, as it does when the lead asks, `esc` gives them back
+and `i` returns to the line with what was typed.
+
 **Reading the run.** The foreground view runs in the loop's process. The loop
 writes each event to `events.jsonl` first, then tells the view, which reads the
 new lines from the file. A view on another process's run reads the file every
@@ -758,7 +769,8 @@ on. The foreground view turns Bubble Tea's own signal handler off, because kingp
 decides what a SIGINT does: one that arrives while a session has the terminal is
 that session's, and the view drops it.
 
-**Questions.** The lead's questions show whole among the events, and the input line
+**Questions.** The lead's questions show among the events, every line of them, wrapped
+or not; a line cut at the pane's edge scrolls sideways like any other. The input line
 takes the answers one at a time. An empty answer takes the recommendation, and
 completion offers each question's options and its recommendation.
 

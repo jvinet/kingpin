@@ -135,7 +135,7 @@ No `*tea.Program` is kept. Other goroutines reach the model through `a.msgs`, wh
 - Help goes to standard output with exit 0. A usage error is two lines on standard error, the error and a pointer to `kingpin help <command>`, with exit 2 (`usageError`).
 - Headings are bold only on a terminal, and not when `$NO_COLOR` is set or `$TERM` is `dumb` (`styled`, which decides the console's colors too).
 - The console's keys and slash commands are `console.Inputs`, which both the console's `/help` and the pages of `ship`, `review` and `resume` print.
-- The view's keys are `tui.Keys`, which the pages of `ship`, `review`, `resume` and `watch` print under "In the full-screen view". `TestCommandPages` checks that they are there, and `TestHelpKeysWork` in `internal/tui` that every key the view's own help lists does what it says.
+- The view's keys are `tui.Keys`, which the pages of `ship`, `review`, `resume` and `watch` print under "In the full-screen view". `TestCommandPages` checks that they are there, and `TestHelpKeysWork` in `internal/tui` that every key the view's own help lists does what it says. A key that the help lists in two sections, as `<h>/<l>` folds in the timeline and scrolls in the events, has a check for each, named with the section's title (`LOG <h>/<l>`).
 
 ## Code Conventions
 

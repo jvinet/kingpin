@@ -8,8 +8,11 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/pinpredict/kingpin/internal/flow"
 	"github.com/pinpredict/kingpin/internal/harness"
 	"github.com/pinpredict/kingpin/internal/profile"
+	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/pinpredict/kingpin/internal/status"
 )
 
 // says logs n lines the lead says in turn 1: "<what> 0", "<what> 1", ….
@@ -155,6 +158,144 @@ func TestLogWraps(t *testing.T) {
 	i := slices.IndexFunc(wrapped, func(l string) bool { return strings.Contains(l, "says") && strings.Contains(l, "word") })
 	if i < 0 || !strings.HasPrefix(wrapped[i+1], strings.Repeat(" ", headWidth)+"word") {
 		t.Errorf("continuation line: %q", wrapped[min(i+1, len(wrapped)-1)])
+	}
+}
+
+// Unwrapped, the text of a line too long for the pane scrolls sideways,
+// half the room for it at a time, under the time, the role and the tag,
+// which stay. A "…" takes the cell at each edge that text is hidden past,
+// and the text stops where the longest line on the screen ends.
+func TestLogScrollsSideways(t *testing.T) {
+	// Every cell of the line says where it is: "000 001 002 …", four cells
+	// a number.
+	var b strings.Builder
+	for i := range 150 {
+		fmt.Fprintf(&b, "%03d ", i)
+	}
+	text := strings.TrimSpace(b.String())
+	f := newFixture(t).running()
+	f.log(harness.Event{Kind: harness.KindText, Turn: 1, Role: profile.Lead, Text: text})
+	a := f.app(true, 120, 40)
+	press(a, "tab") // the events have the keys
+	w, step := a.log.textWidth(), a.log.textWidth()/2
+	e := a.tl.events[a.log.rows[len(a.log.rows)-1]]
+	if e.Text != text {
+		t.Fatalf("the log's last row is %q", e.Text)
+	}
+	// line is the text of the long line on the screen, plain. The line is
+	// found by the columns before its text, so it is not found when they do
+	// not stay.
+	head := e.Time.Local().Format("15:04:05") + " lead     says     "
+	line := func() string {
+		t.Helper()
+		for _, l := range strings.Split(a.log.view(true), "\n") {
+			if n := ansi.StringWidth(l); n != a.log.width {
+				t.Errorf("a line is %d cells wide, want %d: %q", n, a.log.width, ansi.Strip(l))
+			}
+			if l = ansi.Strip(l); strings.HasPrefix(l, head) {
+				return l[headWidth:]
+			}
+		}
+		t.Fatalf("no line on the screen starts %q:\n%s", head, ansi.Strip(a.log.view(true)))
+		return ""
+	}
+	end := len(text) - w // how far the text scrolls: its last cell at the pane's edge
+	for _, c := range []struct {
+		keys []string
+		want string
+	}{
+		{nil, text[:w-1] + "…"},
+		{[]string{"l"}, "…" + text[step+1:step+w-1] + "…"},
+		{[]string{"right"}, "…" + text[2*step+1:2*step+w-1] + "…"},
+		{[]string{"left", "h"}, text[:w-1] + "…"},
+		{[]string{"h"}, text[:w-1] + "…"}, // the start: no further
+		{[]string{"$"}, "…" + text[end+1:]},
+		{[]string{"l"}, "…" + text[end+1:]}, // the end: no further
+		{[]string{"h"}, "…" + text[end-step+1:end-step+w-1] + "…"},
+		{[]string{"0"}, text[:w-1] + "…"},
+	} {
+		press(a, c.keys...)
+		if msg := line(); msg != c.want {
+			t.Errorf("after %v: the text shows\n%q, want\n%q", c.keys, msg, c.want)
+		}
+	}
+
+	// Past the end, the text shows to its end, and h goes back from there.
+	for range end/step + 3 {
+		press(a, "l")
+	}
+	if msg := line(); msg != "…"+text[end+1:] {
+		t.Errorf("l past the end: the text shows %q", msg)
+	}
+	press(a, "h")
+	if msg := line(); msg != "…"+text[end-step+1:end-step+w-1]+"…" {
+		t.Errorf("h after l past the end: the text shows %q", msg)
+	}
+
+	// Wrapped, nothing is cut, so nothing scrolls.
+	press(a, "w", "l")
+	if wrapped := strings.Join(screen(a), ""); a.log.shown() != 0 || !strings.Contains(wrapped, "149") {
+		t.Errorf("wrapped: scrolled %d cells, and the line's end shows: %v", a.log.shown(), strings.Contains(wrapped, "149"))
+	}
+	press(a, "w")
+
+	// What the timeline selects shows from the start of its lines.
+	press(a, "$", ":")
+	typeIn(a, "all")
+	press(a, "enter")
+	if msg := line(); a.log.left != 0 || msg != text[:w-1]+"…" {
+		t.Errorf("a new selection: scrolled %d cells, the text shows %q", a.log.left, msg)
+	}
+}
+
+// Only the lines on the screen count: the text scrolls as far as the
+// longest of them needs and no further, and stays where it shows as other
+// lines come on the screen.
+func TestLogScrollsOnlyToWhatIsOnTheScreen(t *testing.T) {
+	f := newFixture(t).running()
+	f.log(harness.Event{Kind: harness.KindText, Turn: 1, Role: profile.Lead, Text: "far " + strings.Repeat("away ", 100)})
+	f.says("short", 60)
+	a := f.app(true, 120, 40)
+	const more = 30 // how far the last line runs past the room for text
+	f.log(harness.Event{Kind: harness.KindText, Turn: 1, Role: profile.Lead, Text: strings.Repeat("m", a.log.textWidth()+more)})
+	a.Update(changedMsg{})
+	press(a, "tab", "l", "l", "l", "l", "l")
+	if got := a.log.shown(); got != more {
+		t.Errorf("scrolled %d cells, want the %d that the longest line on the screen runs past", got, more)
+	}
+	press(a, "g") // the far line comes on the screen, and the last goes off
+	if got := a.log.shown(); got != more {
+		t.Errorf("at the top: scrolled %d cells, want it to stay at %d", got, more)
+	}
+	press(a, "l")
+	if got, want := a.log.shown(), more+a.log.textWidth()/2; got != want {
+		t.Errorf("l at the top: scrolled %d cells, want %d", got, want)
+	}
+	// Scrolled to the end of the far line, the screen shows no further
+	// than its own lines need once that line is off it.
+	press(a, "$", "G")
+	if got := a.log.shown(); got != more {
+		t.Errorf("back at the bottom: scrolled %d cells, want the %d that the lines there need", got, more)
+	}
+}
+
+// A question set's lines scroll with the rest, so a long question can be
+// read to its end.
+func TestQuestionsScrollSideways(t *testing.T) {
+	f := newFixture(t).running()
+	q := "Should the cache " + strings.Repeat("really ", 40) + "be dropped at the end?"
+	p := &run.Pending{N: 1, Questions: []status.Question{{Question: q, Recommendation: "keep it", Cost: status.Cheap}}}
+	f.log(harness.Event{Kind: flow.KindQuestions, Role: profile.Lead, Text: flow.RenderQuestions(p)})
+	a := f.app(true, 120, 40)
+	if strings.Contains(strings.Join(screen(a), "\n"), "at the end?") {
+		t.Fatal("the question's end shows before the text is scrolled")
+	}
+	press(a, "tab", "$")
+	text := strings.Join(screen(a), "\n")
+	for _, want := range []string{"lead     ASK      …", "really be dropped at the end?"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the screen lacks %q:\n%s", want, text)
+		}
 	}
 }
 

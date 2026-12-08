@@ -478,7 +478,7 @@ func TestHelpKeysWork(t *testing.T) {
 				t.Errorf("on %s", on(a))
 			}
 		},
-		"<h>/<l>": func(t *testing.T) {
+		"TIMELINE <h>/<l>": func(t *testing.T) {
 			a, _ := newApp(t)
 			command(a, "implement")
 			n := len(a.nav.items)
@@ -565,6 +565,24 @@ func TestHelpKeysWork(t *testing.T) {
 			press(a, "w")
 			if !a.log.wrap {
 				t.Error("w")
+			}
+		},
+		"LOG <h>/<l>": func(t *testing.T) {
+			a := longLine(t)
+			press(a, "tab", "l", "l")
+			twice := a.log.shown()
+			press(a, "h")
+			if twice == 0 || a.log.shown() != twice/2 {
+				t.Errorf("l twice: %d cells, then h: %d", twice, a.log.shown())
+			}
+		},
+		"<0>/<$>": func(t *testing.T) {
+			a := longLine(t)
+			press(a, "tab", "$")
+			end := a.log.shown()
+			press(a, "0")
+			if end == 0 || end != a.log.overflow() || a.log.shown() != 0 {
+				t.Errorf("$: %d cells of %d, then 0: %d", end, a.log.overflow(), a.log.shown())
 			}
 		},
 		"<g>/<G>": func(t *testing.T) {
@@ -716,14 +734,34 @@ func TestHelpKeysWork(t *testing.T) {
 			}
 		},
 	}
-	for _, s := range helpPanel(true).Sections {
+	sections := helpPanel(true).Sections
+	listed := map[string]int{}
+	for _, s := range sections {
 		for _, e := range s.Entries {
-			check, ok := checks[e.Key]
-			if !ok {
-				t.Errorf("the help lists %s (%s), and no test presses it", e.Key, e.Desc)
-				continue
-			}
-			t.Run(e.Key, check)
+			listed[e.Key]++
 		}
 	}
+	for _, s := range sections {
+		for _, e := range s.Entries {
+			name := e.Key
+			if listed[e.Key] > 1 {
+				name = s.Title + " " + e.Key // a key that does something else in each pane
+			}
+			check, ok := checks[name]
+			if !ok {
+				t.Errorf("the help lists %s (%s), and no test presses it", name, e.Desc)
+				continue
+			}
+			t.Run(name, check)
+		}
+	}
+}
+
+// longLine is a view on a run whose lead says one line far too long for the
+// events pane.
+func longLine(t *testing.T) *App {
+	t.Helper()
+	f := newFixture(t).running()
+	f.log(harness.Event{Kind: harness.KindText, Turn: 1, Role: profile.Lead, Text: strings.Repeat("a long line, ", 40)})
+	return f.app(true, 120, 40)
 }

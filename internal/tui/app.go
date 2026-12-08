@@ -554,6 +554,14 @@ func (a *App) logKey(k string) {
 		a.log.move(max(page/2, 1))
 	case "ctrl+u":
 		a.log.move(-max(page/2, 1))
+	case "h", "left":
+		a.log.scroll(-1)
+	case "l", "right":
+		a.log.scroll(1)
+	case "0":
+		a.log.left = 0
+	case "$":
+		a.log.left = a.log.overflow()
 	case "enter":
 		if i := a.log.current(); i >= 0 {
 			a.detail = eventDetail(&a.st, a.tl.events[i])

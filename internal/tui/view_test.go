@@ -24,6 +24,7 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 	states := map[string]func(a *App){
 		"panes":    func(*App) {},
 		"log":      func(a *App) { press(a, "tab", "w") },
+		"scrolled": func(a *App) { press(a, "tab", "$") },
 		"help":     func(a *App) { press(a, "?") },
 		"text":     func(a *App) { press(a, "tab", "enter") },
 		"search":   func(a *App) { press(a, "tab", "enter", "/", "a") },
