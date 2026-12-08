@@ -161,7 +161,8 @@ sidekick's work on it, or round 2 to see that round's review and fix.
 
 - `j`/`k` move, `tab` switches panes, `[` and `]` go from turn to turn, and `enter`
   opens an event's whole text (`p` and `r` a turn's prompt and reply, `f` a
-  round's review). `/` filters the events, and `?` lists every key.
+  round's review): a tool call's whole command, and code colored as Hangman
+  colors it. `/` filters the events, and `?` lists every key.
 - A line too long for the pane ends in `…`. In the events pane, `h` and `l` (or the
   arrow keys) scroll it sideways, `0` and `$` go to its start and its end, and `w`
   wraps every line instead.

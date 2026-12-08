@@ -2,11 +2,14 @@ package tui
 
 import (
 	"image/color"
+	"strings"
 
 	"charm.land/lipgloss/v2"
 	"github.com/blairham/tuikit/theme"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/pinpredict/kingpin/internal/console"
+	"github.com/pinpredict/kingpin/internal/highlight"
 	"github.com/pinpredict/kingpin/internal/profile"
 )
 
@@ -32,6 +35,7 @@ var (
 	colorPeach    = lipgloss.Color("#FAB387")
 	colorYellow   = lipgloss.Color("#F9E2AF")
 	colorGreen    = lipgloss.Color("#A6E3A1")
+	colorPink     = lipgloss.Color("#F5C2E7")
 	colorFrame    = lipgloss.Color("#6C7086") // the frame of a pane that does not have focus
 )
 
@@ -161,6 +165,57 @@ func (s *styles) style(st console.Style, bg color.Color) lipgloss.Style {
 		fg = colorText
 	}
 	return lipgloss.NewStyle().Foreground(fg).Background(bg).Bold(bold[st])
+}
+
+// syntaxColors color code as Hangman does, the way Catppuccin colors it:
+// keywords mauve, commands blue, strings green, comments a readable gray,
+// variables pink, numbers peach, operators sky. Plain text keeps the
+// text's own color.
+var syntaxColors = map[highlight.Class]color.Color{
+	highlight.Keyword:  colorMauve,
+	highlight.Command:  colorBlue,
+	highlight.String:   colorGreen,
+	highlight.Comment:  colorOverlay1,
+	highlight.Variable: colorPink,
+	highlight.Number:   colorPeach,
+	highlight.Operator: colorSky,
+}
+
+// tabWidth is how far apart the tab stops of a text are.
+const tabWidth = 4
+
+// code draws colored text as lines: the runs are split at each newline,
+// each tab is laid out to the next tab stop, and each piece is drawn in its
+// class's color.
+func (s *styles) code(spans []highlight.Span) []string {
+	var lines []string
+	var line strings.Builder
+	col := 0
+	for _, sp := range spans {
+		for i, piece := range strings.Split(sp.Text, "\n") {
+			if i > 0 {
+				lines = append(lines, line.String())
+				line.Reset()
+				col = 0
+			}
+			var text strings.Builder
+			for j, part := range strings.Split(piece, "\t") {
+				if j > 0 {
+					n := tabWidth - col%tabWidth
+					text.WriteString(strings.Repeat(" ", n))
+					col += n
+				}
+				text.WriteString(part)
+				col += ansi.StringWidth(part)
+			}
+			if c, ok := syntaxColors[sp.Class]; ok && text.Len() > 0 {
+				line.WriteString(s.t.On(c).Render(text.String()))
+			} else {
+				line.WriteString(text.String())
+			}
+		}
+	}
+	return append(lines, line.String())
 }
 
 // markCursor marks the cursor's row when the terminal shows no colors:

@@ -339,14 +339,22 @@ func fitWidth(s string, w int) string {
 
 // clean is e with what a worker wrote made safe to draw: a control
 // character, which could move the cursor or restyle the screen, is shown as
-// its Unicode picture, and a tab as spaces.
+// its Unicode picture, and a tab as a space.
 func clean(e harness.Event) harness.Event {
-	e.Text, e.Tool = safe(e.Text), safe(e.Tool)
+	e.Text, e.Tool, e.Input = safe(e.Text), safe(e.Tool), safe(e.Input)
 	return e
 }
 
-func safe(s string) string {
-	if !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) && r != '\n' }) {
+func safe(s string) string { return shown(s, ' ') }
+
+// safeTabs is safe, but keeps each tab, for a text that lays its tabs out
+// itself.
+func safeTabs(s string) string { return shown(s, '\t') }
+
+// shown is s with each control character but a newline shown as its
+// picture, and each tab as tab.
+func shown(s string, tab rune) string {
+	if !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != tab }) {
 		return s
 	}
 	return strings.Map(func(r rune) rune {
@@ -354,7 +362,7 @@ func safe(s string) string {
 		case r == '\n':
 			return r
 		case r == '\t':
-			return ' '
+			return tab
 		case r < 0x20:
 			return 0x2400 + r // ␀ to ␟: ESC is ␛
 		case r == 0x7f:

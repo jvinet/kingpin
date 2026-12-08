@@ -761,6 +761,17 @@ left edge. In the timeline, `h` and `l` fold and unfold a group instead. While
 the input line has the keys, as it does when the lead asks, `esc` gives them back
 and `i` returns to the line with what was typed.
 
+**Whole texts.** An open text is wrapped to the frame, and nothing in it is cut. A
+tool call shows its argument whole, on its own lines, from the event's Input. Code
+is colored as Hangman colors it, by a port of its highlighter (`internal/highlight`):
+a shell command, from the syntax tree of `mvdan.cc/sh`, and the fenced blocks of a
+reply, a prompt or a review that are in bash, python or sql. Inside a shell command,
+the script that python, psql, sqlite3 or a shell is given in a here-document or after
+`-c` is colored in its own language, when it is fixed text: bash expands nothing in
+it, so what the source shows is what the program reads. Text that does not parse is
+not colored. A tab goes to the next stop of 4, where the events pane shows it as a
+space.
+
 **Reading the run.** The foreground view runs in the loop's process. The loop
 writes each event to `events.jsonl` first, then tells the view, which reads the
 new lines from the file. A view on another process's run reads the file every
