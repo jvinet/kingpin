@@ -37,6 +37,10 @@ func TestShipToReady(t *testing.T) {
 		if st.Status != run.Ended || !strings.HasPrefix(st.Reason, "ready to merge") {
 			t.Fatalf("status %s: %s", st.Status, st.Reason)
 		}
+		// With no sidekick, the line that ends the run counts no briefs.
+		if want := "ready to merge: " + w.gh.prs[0].URL + ", round 2"; st.Reason != want {
+			t.Errorf("reason %q, want %q", st.Reason, want)
+		}
 		if st.Round != 2 || w.gh.creates != 1 {
 			t.Errorf("round %d, PRs created %d", st.Round, w.gh.creates)
 		}
@@ -122,11 +126,15 @@ func TestThePlanShowsWhoDoesEachPiece(t *testing.T) {
 		if len(warnings) != 0 {
 			t.Errorf("a plan that gives the sidekick work, delegated, warns: %q", warnings)
 		}
+		if !strings.HasSuffix(st.Reason, ", round 2; 1 brief to the sidekick") {
+			t.Errorf("the run's end does not count its briefs: %q", st.Reason)
+		}
 	})
 }
 
 // A plan that keeps every piece for the lead gives its reasons, and warns
-// that the sidekick gets nothing, before Implement starts.
+// that the sidekick gets nothing, before Implement starts; Implement's end
+// warns again, and the run's end counts no brief.
 func TestAPlanThatKeepsEveryPieceWarns(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
@@ -140,10 +148,67 @@ func TestAPlanThatKeepsEveryPieceWarns(t *testing.T) {
 		if want := []string{"lead: X in a.go (a one-line change)"}; !slices.Equal(plan, want) {
 			t.Errorf("plan lines %q, want %q", plan, want)
 		}
-		if len(warnings) == 0 || warnings[0] != "clarify: the lead will do the whole plan itself: no piece goes to the sidekick (side)" {
-			t.Errorf("warnings %q", warnings)
+		want := []string{
+			"clarify: the lead will do the whole plan itself: no piece goes to the sidekick (side)",
+			"implement: implement ended with no brief to the sidekick (side): the lead did the implementation itself",
+		}
+		if !slices.Equal(warnings, want) {
+			t.Errorf("warnings\n%q, want\n%q", warnings, want)
+		}
+		if !strings.HasSuffix(st.Reason, ", round 2; 0 briefs to the sidekick") {
+			t.Errorf("the run's end does not count its briefs: %q", st.Reason)
 		}
 	})
+}
+
+// Implement's end warns when the lead sent the sidekick no brief in it, even
+// when its plan gave the sidekick work, or the sidekick read for it in
+// Clarify.
+func TestImplementWithNoBriefWarns(t *testing.T) {
+	const idle = "implement: implement ended with no brief to the sidekick (side): the lead did the implementation itself"
+	for _, c := range []struct {
+		name        string
+		work        []status.Piece
+		readFirst   bool // the lead delegates reading in Clarify
+		warnings    []string
+		briefsAtEnd string
+	}{
+		{name: "the plan gave the sidekick a piece",
+			work:     []status.Piece{{Piece: "X in a.go, with its test", By: status.BySidekick}},
+			warnings: []string{idle + ", though its plan gave the sidekick 1 piece"}, briefsAtEnd: "; 0 briefs to the sidekick"},
+		{name: "the sidekick read in Clarify",
+			work:        []status.Piece{{Piece: "X in a.go", By: status.ByLead, Why: "one line"}},
+			readFirst:   true,
+			warnings:    []string{"clarify: the lead will do the whole plan itself: no piece goes to the sidekick (side)", idle},
+			briefsAtEnd: "; 1 brief to the sidekick"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.gh.checksFor = passing
+				w.agent.work = c.work
+				read := !c.readFirst
+				w.agent.override = func(role, _ string) (string, bool, bool) {
+					if role == profile.Lead && !read {
+						read = true
+						return reply("Brief: read a.go and say what X touches.", map[string]string{"status": "delegate"}), false, true
+					}
+					return "", false, false
+				}
+				d := w.newRun(withSidekick)
+				st := mustLoop(t, w, d)
+				if st.Status != run.Ended {
+					t.Fatalf("%s %q", st.Status, st.Reason)
+				}
+				if _, warnings := workEvents(t, w); !slices.Equal(warnings, c.warnings) {
+					t.Errorf("warnings\n%q, want\n%q", warnings, c.warnings)
+				}
+				if !strings.HasSuffix(st.Reason, c.briefsAtEnd) {
+					t.Errorf("reason %q does not end with %q", st.Reason, c.briefsAtEnd)
+				}
+			})
+		})
+	}
 }
 
 // With a sidekick bound, a plan that does not say who does each piece is sent

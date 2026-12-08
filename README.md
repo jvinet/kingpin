@@ -79,7 +79,9 @@ With a sidekick, the lead decides what to delegate. When its plan is ready, the
 run shows a `plan` line for each piece of it: who does the piece, and for a
 piece the lead keeps, why. When no piece goes to the sidekick, a warning says
 so. Implement starts at once, and a message to the lead can still change the
-split while it works.
+split while it works. A second warning comes when Implement ends without a
+brief to the sidekick, and the line that ends the run counts the briefs:
+`ready to merge: <PR>, round 1; 0 briefs to the sidekick`.
 
 `--lead`, `--sidekick` and `--reviewer` bind a role for one run, and take the
 same values: `--lead claude:opus:high`, `--sidekick none`.

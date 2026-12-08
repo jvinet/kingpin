@@ -481,7 +481,9 @@ Rules:
   plan and who does it, and a piece the lead keeps says why. kingpin rejects a
   `ready` without that list, like any invalid status. It logs a `plan` line for
   each piece as the lead's Clarify turn ends, while a message can still change the
-  split, and warns when no piece goes to the sidekick. Before this, the decision
+  split, and warns when no piece goes to the sidekick. It warns again when
+  Implement ends with no brief sent in it, whatever the plan said, and the line
+  that ends a ready run counts the run's briefs. Before this, the decision
   was only a sentence in the plan: on 2026-12-07 a magellan run's lead wrote "I'll
   do it myself: a brief would be longer than the change", the console cut the
   plan's line off before that sentence, and the run sent its sidekick no brief.

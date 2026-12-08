@@ -185,6 +185,7 @@ type State struct {
 	LeadTakeover bool              `json:"lead_takeover,omitempty"`
 	Failing      []review.CheckRun `json:"failing,omitempty"`       // the checks a check fix is for
 	CheckFixSeq  int               `json:"check_fix_seq,omitempty"` // check fixes in the whole run; names their comments
+	ClarifyTasks int               `json:"clarify_tasks,omitempty"` // delegations made before Implement began
 
 	Decisions []Decision               `json:"decisions,omitempty"`
 	Queued    map[string][]string      `json:"queued,omitempty"` // role -> messages for its next prompt

@@ -359,6 +359,7 @@ func (l *Loop) clarify(ctx context.Context) error {
 	turn := l.st.Turn.N
 	l.addDecisions(rs.Decisions)
 	l.st.Plan, l.st.Work, l.st.Turn = r.Text, rs.Work, nil
+	l.st.ClarifyTasks = l.st.Tasks
 	l.st.Step, l.st.LeadInput = StepImplement, l.implementPrompt()
 	if err := l.save(); err != nil {
 		return err
@@ -417,7 +418,40 @@ func (l *Loop) implement(ctx context.Context) error {
 	l.st.Done = &ds
 	l.st.Turn, l.st.LeadInput = nil, ""
 	l.st.Step = StepPublish
-	return l.save()
+	if err := l.save(); err != nil {
+		return err
+	}
+	l.warnIdleSidekick()
+	return nil
+}
+
+// warnIdleSidekick warns, as Implement ends, when the lead sent the sidekick
+// no brief in it: the lead did the implementation itself, whatever its plan
+// said.
+func (l *Loop) warnIdleSidekick() {
+	sk := l.st.Bindings.Sidekick
+	if sk == nil || l.st.Tasks > l.st.ClarifyTasks {
+		return
+	}
+	text := fmt.Sprintf("implement ended with no brief to the sidekick (%s): the lead did the implementation itself", sk.Name)
+	planned := 0
+	for _, w := range l.st.Work {
+		if w.By == status.BySidekick {
+			planned++
+		}
+	}
+	if planned > 0 {
+		text += ", though its plan gave the sidekick " + plural(planned, "piece", "pieces")
+	}
+	l.warn("%s", text)
+}
+
+// briefs counts the run's briefs to the sidekick, for the line that ends it.
+func (l *Loop) briefs() string {
+	if l.st.Bindings.Sidekick == nil {
+		return ""
+	}
+	return "; " + plural(l.st.Tasks, "brief", "briefs") + " to the sidekick"
 }
 
 // publish pushes the branch and opens the pull request, or finds the one an
@@ -954,7 +988,7 @@ func (l *Loop) verdict(ctx context.Context, rev *review.Reviewed) ([]review.Chec
 func (l *Loop) decide(ctx context.Context, rev *review.Reviewed, v review.Verdict) error {
 	switch {
 	case v.Ready:
-		return &End{Ready: true, Reason: fmt.Sprintf("ready to merge: %s, round %d", l.prURL(), l.st.Round)}
+		return &End{Ready: true, Reason: fmt.Sprintf("ready to merge: %s, round %d%s", l.prURL(), l.st.Round, l.briefs())}
 	case len(v.Blocking) == 0 && len(v.Failing) == 0:
 		return stopf("%s still pending on %s after --checks-wait %s, after a review with no blocking finding",
 			plural(len(v.Pending), "check", "checks"), short(l.st.Reviewed), l.st.Limits.ChecksWait)
