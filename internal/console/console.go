@@ -72,6 +72,7 @@ type Console struct {
 	exit  func()
 	wake  chan struct{}
 	out   io.Writer // plain mode's output
+	stdin io.Reader // plain mode's input
 	color bool      // the lines carry ANSI styles
 
 	raw    bool
@@ -99,7 +100,10 @@ type Console struct {
 // or /exit. color styles the lines; the caller decides it from standard
 // output and the environment, as for kingpin watch.
 func New(dir *run.Dir, exit func(), color bool) *Console {
-	c := &Console{dir: dir, exit: exit, wake: make(chan struct{}, 1), out: os.Stdout, color: color}
+	// Plain mode's input and output are taken here, not where they are used:
+	// its reader outlives the loop, and nothing waits for it to see the end
+	// of its input.
+	c := &Console{dir: dir, exit: exit, wake: make(chan struct{}, 1), out: os.Stdout, stdin: os.Stdin, color: color}
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return c
 	}
@@ -314,7 +318,7 @@ func (c *Console) runPlain(ctx context.Context) {
 	lines := make(chan string)
 	go func() {
 		defer close(lines)
-		sc := bufio.NewScanner(os.Stdin)
+		sc := bufio.NewScanner(c.stdin)
 		sc.Buffer(make([]byte, 64*1024), 1024*1024)
 		for sc.Scan() {
 			select {
