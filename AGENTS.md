@@ -62,6 +62,7 @@ A run's files live under `$XDG_STATE_HOME/kingpin/runs/` (`$KINGPIN_STATE_DIR` o
 - `internal/markdown/` — lays Markdown out in lines for a width, as [mdterm](https://github.com/bahdotsh/mdterm) does: headings, lists, quotes, inline code, links, and code blocks and tables in rounded boxes. It parses with goldmark, colors a code block with `internal/highlight`, and gives each span a role that the view turns into a color.
 - `internal/git/` — the git operations kingpin does itself: the worktree and branch, every push, and checks on what agents committed.
 - `internal/github/` — GitHub through the `gh` CLI: the issue, the PR, its changed files, comments and checks.
+- `internal/notify/` — the config's notify command, which tells a terminal such as Pigeon what a run is doing: one word per change, its data in `KINGPIN_*` variables, run in a process group of its own with no terminal, and killed after 5s. The loop sends through `Deps.Notify`; `cmd/kingpin` sends `exit` as the process exits.
 - `docs/design/architecture.md` — the design.
 
 ## Architecture
