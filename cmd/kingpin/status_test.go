@@ -2,6 +2,7 @@ package main
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"text/tabwriter"
@@ -54,11 +55,11 @@ func TestStatusStyle(t *testing.T) {
 		pid  int
 		want console.Style
 	}{
-		{run.State{Status: run.Running}, 42, console.StyleStep},
-		{run.State{Status: run.Running}, -1, console.StyleStep},
+		{run.State{Status: run.Running}, 42, console.StyleGreen},
+		{run.State{Status: run.Running}, -1, console.StyleGreen},
 		{run.State{Status: run.Running}, 0, console.StyleYellow}, // its loop died
-		{run.State{Status: run.Waiting}, 42, console.StyleAsk},
-		{run.State{Status: run.Waiting}, 0, console.StyleAsk},
+		{run.State{Status: run.Waiting}, 42, console.StyleYellow},
+		{run.State{Status: run.Waiting}, 0, console.StyleYellow},
 		{run.State{Status: run.Stopped}, 0, console.StyleYellow},
 		{run.State{Status: run.Ended, Ready: true}, 0, console.StyleGreen},
 		{run.State{Status: run.Ended}, 0, console.StyleRed},
@@ -66,6 +67,27 @@ func TestStatusStyle(t *testing.T) {
 	for _, c := range cases {
 		if got := statusStyle(&c.st, c.pid); got != c.want {
 			t.Errorf("%s, ready %v, loop %d: style %d, want %d", c.st.Status, c.st.Ready, c.pid, got, c.want)
+		}
+	}
+}
+
+// A running loop needs nothing, so it is not colored; a missing one is
+// yellow until the run has ended.
+func TestLoopStyle(t *testing.T) {
+	cases := []struct {
+		status string
+		pid    int
+		want   console.Style
+	}{
+		{run.Running, 42, console.StyleNone},
+		{run.Running, -1, console.StyleNone},
+		{run.Running, 0, console.StyleYellow},
+		{run.Stopped, 0, console.StyleYellow},
+		{run.Ended, 0, console.StyleDim},
+	}
+	for _, c := range cases {
+		if got := loopStyle(&run.State{Status: c.status}, c.pid); got != c.want {
+			t.Errorf("%s, loop %d: style %d, want %d", c.status, c.pid, got, c.want)
 		}
 	}
 }
@@ -98,30 +120,26 @@ func statusRun(t *testing.T) (*run.Dir, *run.State) {
 	return d, st
 }
 
-// On a terminal, status colors what a person acts on, and changes no
-// character of what it shows.
-func TestStatusIsColored(t *testing.T) {
+// On a terminal, status colors by one rule, and changes no character of
+// what it shows: every key is dim, every value plain, and only what needs a
+// person (or says all is well) is colored.
+func TestStatusColorsByOneRule(t *testing.T) {
 	d, st := statusRun(t)
 	var plain, painted strings.Builder
 	showRun(&plain, d, st, console.Plain)
 	showRun(&painted, d, st, console.ANSI)
-	if plain.String() == painted.String() {
-		t.Fatal("nothing is colored")
-	}
 	if got := sgr.ReplaceAllString(painted.String(), ""); got != plain.String() {
 		t.Errorf("colored, the text changed:\n%s\nwant\n%s", got, plain.String())
 	}
-	for _, want := range []string{
-		console.ANSI("stopped", console.StyleYellow) + ": the checks still fail",
-		console.ANSI("lead", console.StyleCyan),
-		console.ANSI("reviewer", console.StyleYellow),
-		console.ANSI("https://github.com/o/r/pull/7", console.StyleBlue),
-		console.ANSI("No loop is running: kingpin resume --run "+st.ID+" goes on.", console.StyleYellow),
-		console.ANSI("STOP", console.StyleAlarm), // the last event, as watch colors it
-	} {
-		if !strings.Contains(painted.String(), want) {
-			t.Errorf("no %q in\n%s", want, painted.String())
-		}
+	var got []string
+	for _, m := range regexp.MustCompile("\x1b\\[([0-9;]*)m(.*?)\x1b\\[0m").FindAllStringSubmatch(painted.String(), -1) {
+		got = append(got, m[1]+" "+m[2])
+	}
+	want := []string{"2 run", "2 status", "33 stopped", "2 loop", "33 -", "2 issue", "2 pr", "2 worktree", "2 step", "2 lead", "2 reviewer", "2 prompts", "2 limits", "2 last",
+		"33 No loop is running: kingpin resume --run " + st.ID + " goes on.",
+		"2 Open a session only while that role has no turn running: two processes would write to one session."}
+	if !slices.Equal(got, want) {
+		t.Errorf("painted:\n%q\nwant:\n%q", got, want)
 	}
 
 	plain.Reset()

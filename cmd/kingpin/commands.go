@@ -97,30 +97,29 @@ func listRuns(w io.Writer, paint console.Painter) int {
 	return 0
 }
 
-// statusStyle colors a run's status by what it asks of a person: nothing
-// while a loop runs it, an answer when it waits, a resume when it stopped
-// or its loop died. An ended run is green when its PR is ready to merge, and
-// red when it ended without.
+// statusStyle colors a run's status by the one rule kingpin status colors
+// by: green while all is well (a loop runs it, or it ended ready to merge),
+// yellow when it needs a person (it waits on answers, it stopped, or its loop
+// died), and red when it ended without being ready.
 func statusStyle(st *run.State, loopPID int) console.Style {
 	switch {
 	case st.Status == run.Ended && st.Ready:
 		return console.StyleGreen
 	case st.Status == run.Ended:
 		return console.StyleRed
-	case st.Status == run.Waiting:
-		return console.StyleAsk
-	case st.Status == run.Stopped, loopPID == 0:
+	case st.Status == run.Waiting, st.Status == run.Stopped, loopPID == 0:
 		return console.StyleYellow
 	}
-	return console.StyleStep
+	return console.StyleGreen
 }
 
-// loopStyle colors the loop's PID green, and the absence of a loop yellow
-// while the run has not ended: kingpin resume has to go on with it.
+// loopStyle colors the absence of a loop yellow while the run has not ended:
+// kingpin resume has to go on with it. A running loop needs nothing, and is
+// not colored.
 func loopStyle(st *run.State, loopPID int) console.Style {
 	switch {
 	case loopPID != 0:
-		return console.StyleGreen
+		return console.StyleNone
 	case st.Status == run.Ended:
 		return console.StyleDim
 	}
@@ -139,58 +138,55 @@ func loopText(pid int) string {
 
 // showRun shows a run: what it works on, where it stands, its roles and
 // what they have cost, its last event, and how to open each role's session.
+// Its colors follow one rule: every key is dim, every value is plain, and
+// only what needs a person, or says all is well, is colored, by statusStyle.
 func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter) {
 	g := &grid{paint: paint}
-	plain := func(s string) piece { return g.cell(s, console.StyleNone) }
-	dim := func(s string) piece { return g.cell(s, console.StyleDim) }
-	row := func(k string, v ...piece) { g.row(g.cell(k, console.StyleBold), join(v...)) }
-	roleRow := func(role, k string, v ...piece) { g.row(g.cell(k, console.RoleStyle(role)), join(v...)) }
+	row := func(k, v string) { g.row(g.cell(k, console.StyleDim), g.cell(v, console.StyleNone)) }
 	pid := dir.LoopPID()
-	row("run", plain(st.ID), dim(" ("+st.Kind+")"))
-	status := []piece{g.cell(st.Status, statusStyle(st, pid))}
+	row("run", st.ID+" ("+st.Kind+")")
+	status := g.cell(st.Status, statusStyle(st, pid))
 	if st.Reason != "" {
-		status = append(status, plain(": "+st.Reason))
+		status = join(status, g.cell(": "+st.Reason, console.StyleNone))
 	}
-	row("status", status...)
-	row("loop", g.cell(loopText(pid), loopStyle(st, pid)))
+	g.row(g.cell("status", console.StyleDim), status)
+	g.row(g.cell("loop", console.StyleDim), g.cell(loopText(pid), loopStyle(st, pid)))
 	if st.Issue != nil {
 		if st.Issue.Local {
-			row("issue", plain(st.Issue.Title), dim(fmt.Sprintf(" (local, in %s)", dir.File("issue.md"))))
+			row("issue", fmt.Sprintf("%s (local, in %s)", st.Issue.Title, dir.File("issue.md")))
 		} else {
-			row("issue", plain(st.Issue.Title+" "), g.cell(st.Issue.URL, console.StyleBlue))
+			row("issue", st.Issue.Title+" "+st.Issue.URL)
 		}
 	}
 	if st.PR != nil {
-		row("pr", g.cell(st.PR.URL, console.StyleBlue))
+		row("pr", st.PR.URL)
 	}
-	row("worktree", plain(st.Worktree), dim(", branch "), plain(st.Branch))
-	row("step", g.cell(st.Step, console.StyleStep),
-		plain(fmt.Sprintf(", round %d; %d turns, %d delegations, %d check fixes in a row", st.Round, st.Turns, st.Tasks, st.CheckFixes)))
+	row("worktree", st.Worktree+", branch "+st.Branch)
+	row("step", fmt.Sprintf("%s, round %d; %d turns, %d delegations, %d check fixes in a row", st.Step, st.Round, st.Turns, st.Tasks, st.CheckFixes))
 	for _, role := range roles {
 		if b := st.Bindings.Of(role); b != nil {
-			use := piece{}
+			use := ""
 			if u, ok := st.Usage[role]; ok {
-				use = dim("; used " + console.Usage(u))
+				use = "; used " + console.Usage(u)
 			}
-			roleRow(role, role, plain(b.String()), use)
+			row(role, b.String()+use)
 		}
 	}
-	row("prompts", plain(st.Prompts))
+	row("prompts", st.Prompts)
 	l := st.Limits
-	row("limits", dim(fmt.Sprintf("max-rounds %d, block-on %s, max-check-fixes %d, max-tasks %d, checks-settle %s, checks-wait %s",
-		l.MaxRounds, l.BlockOn, l.MaxCheckFixes, l.MaxTasks, l.ChecksSettle, l.ChecksWait)))
+	row("limits", fmt.Sprintf("max-rounds %d, block-on %s, max-check-fixes %d, max-tasks %d, checks-settle %s, checks-wait %s",
+		l.MaxRounds, l.BlockOn, l.MaxCheckFixes, l.MaxTasks, l.ChecksSettle, l.ChecksWait))
 	if st.Unattended {
-		row("", g.cell("unattended: the lead decides the questions it marks cheap to undo", console.StyleYellow))
+		row("", "unattended: the lead decides the questions it marks cheap to undo")
 	}
 	if t := st.Turn; t != nil && !t.Finished {
-		row("turn", plain(fmt.Sprintf("%d, the ", t.N)), g.cell(t.Role, console.RoleStyle(t.Role)), plain("'s: "+t.Purpose))
+		row("turn", fmt.Sprintf("%d, the %s's: %s", t.N, t.Role, t.Purpose))
 	}
 	if e, ok := lastEvent(dir); ok {
-		line := console.RenderWith(e, 0, paint)
-		row("last", piece{text: console.Render(e, 0, false), painted: line}, dim(" ("+console.Since(e.Time)+")"))
+		row("last", console.Render(e, 0, false)+" ("+console.Since(e.Time)+")")
 	}
 	if st.Waiting != nil {
-		row("waiting", g.cell(fmt.Sprintf("on question set %d: kingpin answer --run %s, or at the console", st.Waiting.N, st.ID), console.StyleAsk))
+		g.row(g.cell("waiting", console.StyleDim), g.cell(fmt.Sprintf("on question set %d: kingpin answer --run %s, or at the console", st.Waiting.N, st.ID), console.StyleYellow))
 	}
 	if sessions, err := dir.Sessions(); err == nil {
 		for _, role := range roles {
@@ -203,16 +199,16 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter) {
 			if err != nil {
 				continue
 			}
-			note := piece{}
+			note := ""
 			if role == profile.Reviewer {
-				note = dim(fmt.Sprintf(" (round %d's review)", s.Round))
+				note = fmt.Sprintf(" (round %d's review)", s.Round)
 			}
-			roleRow(role, role+" session", plain(fmt.Sprintf("cd %s && %s", shellQuote(st.Worktree), strings.Join(sess.ResumeArgs(), " "))), note)
+			row(role+" session", fmt.Sprintf("cd %s && %s", shellQuote(st.Worktree), strings.Join(sess.ResumeArgs(), " "))+note)
 		}
 	}
 	g.write(w)
 	if st.Waiting != nil {
-		fmt.Fprintf(w, "\n%s\n%s\n", paint("The lead asks:", console.StyleAsk), flow.RenderQuestions(st.Waiting))
+		fmt.Fprintf(w, "\n%s\n%s\n", paint("The lead asks:", console.StyleYellow), flow.RenderQuestions(st.Waiting))
 	}
 	switch {
 	case st.Status == run.Ended:
