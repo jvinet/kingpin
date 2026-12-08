@@ -34,6 +34,10 @@ type Config struct {
 	Roles    Roles                      `yaml:"roles"`
 	Prompts  string                     `yaml:"prompts"`
 	Limits   Limits                     `yaml:"limits"`
+	// Notify is a command, a program and its arguments, that the process
+	// running a run's loop runs each time the run's state changes (package
+	// notify). It is not part of the run: each loop reads it.
+	Notify []string `yaml:"notify"`
 }
 
 // Roles names the profile each role is bound to.
@@ -200,6 +204,9 @@ func Load(path string) (*Config, error) {
 	}
 	if err := c.Limits.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: limits: %w", path, err)
+	}
+	if len(c.Notify) > 0 && strings.TrimSpace(c.Notify[0]) == "" {
+		return nil, fmt.Errorf("%s: notify: its first item is the program to run, and it is empty", path)
 	}
 	return &c, nil
 }

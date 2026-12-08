@@ -44,11 +44,14 @@ prompts: strong-lead  # for a lead that is the stronger model
 limits:
   max_rounds: 3
   block_on: med
+notify: ["/home/you/.tmux/plugins/pigeon/bin/pigeon", "hook", "kingpin"]  # optional
 ```
 
 kingpin reads the file when `ship` or `review` starts a run. The run keeps the
 profiles, the prompt set and the limits it started with, so editing the file
-does not change a run that has started.
+does not change a run that has started. `notify` is not part of a run: `resume`
+reads it again, and goes on without it, with a warning, when the file does not
+load.
 
 ### Profiles
 
@@ -142,6 +145,48 @@ A limit that is left out, or set to 0, takes its default. Durations are written
 like `90s`, `5m` or `1h30m`. Each limit has a flag, `--max-rounds` and so on,
 that overrides the file for one run. A run that stopped at a limit goes on with
 `kingpin resume` and the flag, for example `kingpin resume --max-rounds 5`.
+
+### Notify
+
+`notify` is a command, a program and its arguments with no shell, that kingpin
+runs each time a run changes in a way you would want to know about. kingpin adds
+one word to it:
+
+| Word | When |
+|---|---|
+| `running` | The run works: a turn, a push, or the wait for checks. |
+| `questions` | The run waits on your answers. |
+| `paused` | You stopped a turn, and the run waits for what next. |
+| `stopped` | The run stopped; `kingpin resume` goes on. |
+| `ended` | The run ended. |
+| `exit` | The kingpin that ran the loop exits. |
+
+kingpin sends a word only when it differs from the last one, so a run's turns are
+one `running`, and sends `running` again after a takeover, whose session may have
+reported its own state. It sets these variables for the command, each one empty
+when the word has no value for it:
+
+| Variable | Value |
+|---|---|
+| `KINGPIN_PID` | The kingpin process that runs the loop. |
+| `KINGPIN_RUN` | The run's ID. |
+| `KINGPIN_QUESTIONS` | With `questions`: how many wait on you. |
+| `KINGPIN_PAUSED_ROLE` | With `paused`: the role whose turn you stopped. |
+| `KINGPIN_REASON` | With `stopped` and `ended`: the first line of why. |
+| `KINGPIN_READY` | With `ended`: `true` when a review found the PR ready to merge, otherwise `false`. |
+
+kingpin waits for the command, for at most 5 seconds, and gives it no input and
+none of the terminal. It reports the first failure as a warning in the run, and
+the run goes on.
+
+[Pigeon](https://github.com/jvinet/pigeon) colors a tmux window's tab from it, as
+it does for an agent you run yourself: yellow while the run waits on you, red
+when it stopped or ended, until you look at the window, even once kingpin has
+exited. It cannot tell this from the workers themselves: each one runs headless,
+in a process group of its own, which Pigeon takes for an agent that another agent
+started. Run kingpin in the window's pane, and point `notify` at the Pigeon
+checkout that tmux loads, as in the example above. `pigeon status` checks that
+it does.
 
 ## Use
 

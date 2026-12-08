@@ -15,6 +15,7 @@ import (
 	"github.com/pinpredict/kingpin/internal/flow"
 	"github.com/pinpredict/kingpin/internal/git"
 	"github.com/pinpredict/kingpin/internal/github"
+	"github.com/pinpredict/kingpin/internal/notify"
 	"github.com/pinpredict/kingpin/internal/profile"
 	"github.com/pinpredict/kingpin/internal/run"
 	"github.com/pinpredict/kingpin/internal/tui"
@@ -111,7 +112,7 @@ func cmdShip(ctx context.Context, args []string) int {
 	if err != nil {
 		return errf("ship", "%v", err)
 	}
-	return drive(dir, lock, gh, *plain)
+	return drive(dir, lock, gh, *plain, cfg.Notify)
 }
 
 func cmdReview(ctx context.Context, args []string) int {
@@ -172,7 +173,7 @@ func cmdReview(ctx context.Context, args []string) int {
 	if err != nil {
 		return errf("review", "%v", err)
 	}
-	return drive(dir, lock, gh, *plain)
+	return drive(dir, lock, gh, *plain, cfg.Notify)
 }
 
 func cmdResume(ctx context.Context, args []string) int {
@@ -233,7 +234,16 @@ func cmdResume(ctx context.Context, args []string) int {
 			return errf("resume", "%v", err)
 		}
 	}
-	return drive(dir, lock, &github.Client{Slug: st.Slug}, *plain)
+	// The run keeps what it started with, so only the notify command, which
+	// is not part of it, comes from the config. A config that does not load
+	// costs only that.
+	var notifyArgv []string
+	if cfg, err := profile.Load(profile.ConfigPath()); err != nil {
+		fmt.Fprintf(os.Stderr, "kingpin: warning: %v; this loop runs without a notify command\n", err)
+	} else {
+		notifyArgv = cfg.Notify
+	}
+	return drive(dir, lock, &github.Client{Slug: st.Slug}, *plain, notifyArgv)
 }
 
 // runLimits applies the flags to the configured limits.
@@ -292,23 +302,42 @@ const plainUsage = "Print lines at a prompt, not the full-screen view"
 // drive runs the run's loop in the foreground, and reports how the run came
 // out. On a terminal it runs under the full-screen view, unless plain; off a
 // terminal, on a dumb one, or plain, under the line console. It releases the
-// lock.
-func drive(dir *run.Dir, lock *run.Lock, gh flow.GitHub, plain bool) int {
+// lock. notifyArgv, the config's notify command, is told of each change in
+// what the run asks of a person, and that this process exits.
+func drive(dir *run.Dir, lock *run.Lock, gh flow.GitHub, plain bool, notifyArgv []string) int {
+	n := notify.New(notifyArgv, dir.ID)
 	if !plain && canView(isTerminal(os.Stdin), isTerminal(os.Stdout), os.Getenv) {
-		return driveView(dir, lock, gh)
+		return driveView(dir, lock, gh, n)
 	}
-	return driveConsole(dir, lock, gh)
+	return driveConsole(dir, lock, gh, n)
+}
+
+// loopDeps is what a foreground loop runs against.
+func loopDeps(gh flow.GitHub, n *notify.Command) flow.Deps {
+	deps := flow.Defaults(gh)
+	if n != nil {
+		deps.Notify = n.Send
+	}
+	return deps
+}
+
+// notifyExit tells the notify command that the process that ran the loop
+// exits: a terminal's plugin stops showing the run in its pane.
+func notifyExit(n *notify.Command) {
+	if err := n.Send(notify.Notice{Event: notify.Exit}); err != nil {
+		fmt.Fprintf(os.Stderr, "kingpin: warning: the notify command failed: %v\n", err)
+	}
 }
 
 // driveConsole runs the run's loop in the foreground with the line console.
-func driveConsole(dir *run.Dir, lock *run.Lock, gh flow.GitHub) int {
+func driveConsole(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) int {
 	defer lock.Release()
 	loopCtx, stopLoop := context.WithCancel(context.Background())
 	defer stopLoop()
 	c := console.New(dir, stopLoop, styled(isTerminal(os.Stdout), os.Getenv))
 	defer c.Close()
 
-	deps := flow.Defaults(gh)
+	deps := loopDeps(gh, n)
 	deps.Sink = c.Sink
 	deps.Wake = c.Wake()
 	if c.Raw() {
@@ -350,13 +379,14 @@ func driveConsole(dir *run.Dir, lock *run.Lock, gh flow.GitHub) int {
 	err = loop.Run(loopCtx)
 	stopInput()
 	c.Close()
+	notifyExit(n)
 	st = loop.State()
 	return report(&st, err)
 }
 
 // driveView runs the run's loop in the foreground under the full-screen
 // view, which stays open when the loop returns, until the person leaves it.
-func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub) int {
+func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) int {
 	defer lock.Release()
 	loopCtx, stopLoop := context.WithCancel(context.Background())
 	defer stopLoop()
@@ -373,7 +403,7 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub) int {
 			return "Ending the run: the loop stops the running turn first.", nil
 		},
 	})
-	deps := flow.Defaults(gh)
+	deps := loopDeps(gh, n)
 	deps.Sink = ui.Sink
 	deps.Wake = ui.Wake()
 	deps.Takeover = ui.Takeover
@@ -419,6 +449,7 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub) int {
 	// The person left, or the view failed: the loop stops, if it still runs.
 	stopLoop()
 	err = <-done
+	notifyExit(n)
 	if viewErr != nil {
 		fmt.Fprintf(os.Stderr, "kingpin: the full-screen view failed: %v; --plain prints lines instead\n", viewErr)
 	}

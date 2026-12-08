@@ -20,17 +20,19 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeClaude(os.Args[1:]))
 	case "gh":
 		os.Exit(fakeGH(os.Args[1:]))
+	case "notify":
+		os.Exit(fakeNotify(os.Args[1:]))
 	}
 	os.Exit(m.Run())
 }
 
 type env struct {
-	primary, origin, state, fakes string
+	primary, origin, state, fakes, bin string
 }
 
-// newEnv makes a repository with a bare origin, puts the fake claude and gh
-// on PATH, points kingpin's state and config at empty directories, and runs
-// the test from the primary checkout.
+// newEnv makes a repository with a bare origin, puts the fake claude, gh and
+// notify command on PATH, points kingpin's state and config at empty
+// directories, and runs the test from the primary checkout.
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	base := t.TempDir()
@@ -46,6 +48,7 @@ func newEnv(t *testing.T) *env {
 		t.Setenv(k, v)
 	}
 	bin := filepath.Join(base, "bin")
+	e.bin = bin
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +58,7 @@ func newEnv(t *testing.T) *env {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"claude", "gh"} {
+	for _, name := range []string{"claude", "gh", "notify"} {
 		if err := os.Symlink(self, filepath.Join(bin, name)); err != nil {
 			t.Fatal(err)
 		}

@@ -146,6 +146,17 @@ func runGit(args ...string) (string, error) {
 	return string(out), nil
 }
 
+// fakeNotify records each call of the config's notify command in notify.log:
+// its arguments, and the variables kingpin sets for it.
+func fakeNotify(args []string) int {
+	line := strings.Join(args, " ")
+	for _, v := range []string{"KINGPIN_PID", "KINGPIN_RUN", "KINGPIN_QUESTIONS", "KINGPIN_PAUSED_ROLE", "KINGPIN_REASON", "KINGPIN_READY"} {
+		line += fmt.Sprintf(" %s=%q", v, os.Getenv(v))
+	}
+	logTo("notify.log", line+"\n")
+	return 0
+}
+
 func logTo(name, line string) {
 	f, err := os.OpenFile(filepath.Join(os.Getenv("FAKE_STATE"), name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err == nil {

@@ -21,6 +21,7 @@ limits:
   max_rounds: 4
   block_on: low
   checks_settle: 45s
+notify: ["/opt/pigeon/bin/pigeon", "hook", "kingpin"]
 `
 
 func writeConfig(t *testing.T, body string) string {
@@ -62,6 +63,9 @@ func TestLoadAndBind(t *testing.T) {
 	if o := l.Override(Limits{MaxRounds: 7}); o.MaxRounds != 7 || o.BlockOn != "low" {
 		t.Fatalf("override %+v", o)
 	}
+	if got := strings.Join(c.Notify, " "); got != "/opt/pigeon/bin/pigeon hook kingpin" {
+		t.Fatalf("notify %q", got)
+	}
 }
 
 func TestLoadRejects(t *testing.T) {
@@ -71,6 +75,8 @@ func TestLoadRejects(t *testing.T) {
 		"bad effort":      "profiles:\n  x: {harness: claude, effort: extreme}\n",
 		"bad block_on":    "limits:\n  block_on: nit\n",
 		"bad duration":    "limits:\n  checks_wait: soon\n",
+		"notify string":   "notify: pigeon hook kingpin\n",
+		"notify no prog":  "notify: [\"\", hook, kingpin]\n",
 	} {
 		if _, err := Load(writeConfig(t, body)); err == nil {
 			t.Errorf("%s: Load accepted %q", name, body)

@@ -288,6 +288,7 @@ internal/review     the review contract, ported from ship_issue.py; the lead get
 internal/flow       the loop: each status and what follows it, the wait for checks, every push and PR comment
 internal/console    the --plain console, and the one-line event renderer that `watch` and the view share
 internal/tui        the full-screen view: ship, review and resume on a terminal, and watch
+internal/notify     the notify command, which tells a terminal such as Pigeon what a run is doing
 internal/git        the worktree and branch, every push, checks on what agents committed
 internal/github     the issue, the PR, its changed files, comments and checks, through gh
 ```
@@ -299,6 +300,7 @@ internal/github     the issue, the PR, its changed files, comments and checks, t
 | the loop: `kingpin ship` or `kingpin review`, or `kingpin resume` after one of them exits early | a person or a script | until the run stops or the process exits |
 | a worker: one harness process, e.g. `claude -p --resume <id> …` or `pi -p --mode json --session <id> …` | the loop | one turn |
 | `kingpin status`, `watch`, `steer`, `answer` or `cancel` | a person or a script | one command |
+| the config's notify command, e.g. `pigeon hook kingpin running` | the loop | one notice, at most 5 s |
 
 A run has at most one worker at a time. Each harness also runs its tool commands,
 such as shells and test runs, as its own children. The only live connection is the
@@ -838,6 +840,73 @@ underlined in the other. A terminal whose `$TERM` is `dumb` or unset gets the
 console instead: Bubble Tea would style nothing there, and a dumb terminal cannot
 place the cursor.
 
+### Telling a terminal what a run is doing
+
+A person runs kingpin in a terminal, often a tmux window among others, and wants
+to see from the others when a run needs them. Pigeon, a tmux plugin, colors a
+window's tab by the state of the agent in it, from the agent's own hooks, but it
+cannot see a kingpin worker. A claude or pi worker fires its hooks into the pane,
+and Pigeon drops their events as a child agent's, because the worker's process
+group is not the terminal's foreground group. A hax worker reports its state in
+its output, which goes to kingpin's pipe, not to the pane. And a worker's state is
+not the run's: between turns the run still works, waiting on checks or pushing,
+and a worker that ends its turn has not ended the run.
+
+So the loop reports the run itself. The config's `notify` names a command, a
+program and its arguments, that the process running a run's loop runs each time
+the run's state changes, with one word appended:
+
+| Word | When |
+|---|---|
+| `running` | the loop starts or goes on, and each turn starts |
+| `questions` | the lead's questions wait on a person, and again when a resumed loop shows them |
+| `paused` | a person stopped a turn, which waits for them |
+| `stopped` | the loop stopped before the run ended: a limit, a failure, a person who left |
+| `ended` | the run ended: ready to merge, or canceled |
+| `exit` | the process that ran the loop exits, once the view or the console has closed |
+
+The data is in environment variables. Each is set on every call, empty where it
+does not apply, so a value in kingpin's own environment never reaches the
+command: `KINGPIN_PID` (the process that runs the loop), `KINGPIN_RUN` (the run's
+ID), `KINGPIN_QUESTIONS` (how many questions wait), `KINGPIN_PAUSED_ROLE` (the
+role whose turn was stopped), `KINGPIN_REASON` (the first line of why the run
+stopped or ended) and `KINGPIN_READY` (`true` or `false`, on `ended`). The paused
+role is not `KINGPIN_ROLE`, which would make a kingpin that the command ran refuse
+to start.
+
+- **Sent on a change.** The loop sends a notice only when it differs from the last
+  one it sent, so a run's many turns are one `running`. A takeover resets that:
+  the session it opens reports its own states, so the `running` after it must not
+  be skipped as a repeat.
+- **In order, and bounded.** The loop waits for the command, so the notices arrive
+  in order, and kills it after 5 s. The command gets no input, its output is
+  discarded, and it runs in a process group of its own, so a Ctrl-C typed at the
+  terminal never reaches it.
+- **Never a stop.** The first failure is a warning among the events, and the run
+  goes on. Later failures are not reported, so a broken command cannot flood the
+  events.
+- **Not part of the run.** A loop reads `notify` when it starts, `kingpin resume`
+  included. A config that does not load leaves that loop without it, with a
+  warning, rather than stopping a run that needs none of it.
+
+With Pigeon, the command is `pigeon hook kingpin`:
+
+```yaml
+notify: ["/home/you/.tmux/plugins/pigeon/bin/pigeon", "hook", "kingpin"]
+```
+
+Pigeon counts a notice only from the kingpin that owns the pane's terminal as its
+foreground group (`KINGPIN_PID`), so a kingpin that an agent runs from its Bash
+tool changes nothing. It shows `running` as running; `questions` and `paused` as
+needs-input, waiting on `2 questions` or `lead's turn stopped`; `stopped` as done,
+on the reason; and `ended` as done, on the reason unless the PR is ready to merge.
+On `exit` it turns the pane off, unless the pane shows kingpin's done and nobody
+has looked at the window since: the console exits as soon as its run ends, and
+the red tab must outlast it. A takeover's session runs on kingpin's terminal in
+kingpin's own process group, so a Claude Code or pi session there reports its own
+states into the pane while it runs. Pigeon's hook takes about 10 ms when nothing
+changes and 20 ms for a change, measured on Linux.
+
 ### Prompts per pairing
 
 How much a brief prescribes, whether the sidekick may push back, when the lead does
@@ -1148,6 +1217,7 @@ limits:
   max_tasks: 20
   checks_settle: 60s
   checks_wait: 30m
+notify: ["/home/you/.tmux/plugins/pigeon/bin/pigeon", "hook", "kingpin"]  # optional
 ```
 
 ```sh
@@ -1190,6 +1260,12 @@ kingpin ship 123 --lead opus --sidekick deepseek --reviewer fable --prompts stro
   sizes, for its exact height and the width of every row. A few tests run the
   view as a Bubble Tea program on pipes, for what crosses goroutines: the loop's
   events, a takeover, a Ctrl-C during one, and the view's end after the loop's.
+- **The notify command** is tested at three levels. The loop's tests record the
+  notices a run sends, in order, through questions, a pause, a takeover, a stop
+  and a resume. The package's tests run a real script, for its arguments and
+  variables, its own process group, no terminal, and the kill at the limit. The
+  end-to-end tests run the CLI with a fake command, for `ship` and for `resume`'s
+  reading of the config.
 - Every concurrency test must fail every time against the unfixed code (the org's
   AGENTS.md, *Tests — deterministic, or they are not tests*).
 
@@ -1292,7 +1368,6 @@ model in any role, and nothing that v1 builds rules one out.
 - **More than one sidekick, or workers in parallel.** One writer in one worktree is
   what keeps v1 simple; a second writer needs a worktree of its own and a way to
   bring the work together.
-- **Pigeon integration** ([open decision 4](#open-decisions)).
 - **Per-repo configuration.**
 
 ## Prior art
@@ -1308,8 +1383,11 @@ model in any role, and nothing that v1 builds rules one out.
   offered to the model as a named role, and hax runs delegated work as `hax -p`
   background tasks. kingpin's profiles carry the same idea across harnesses.
 - **Pigeon:** a tmux plugin that shows the state of Claude Code, pi, opencode and
-  hax agents running in tmux windows. How it should show kingpin's headless workers
-  is open.
+  hax agents running in tmux windows. It cannot see kingpin's headless workers, so
+  kingpin reports its run to it (see
+  [Telling a terminal what a run is doing](#telling-a-terminal-what-a-run-is-doing)).
+- **hangman's `notify`:** a command, as an argv, that its client runs when a request
+  starts and stops waiting on the operator. kingpin's `notify` has the same shape.
 
 ## Open decisions
 
@@ -1322,6 +1400,11 @@ model in any role, and nothing that v1 builds rules one out.
 3. Whether kingpin follows the rest of the org's PR rules itself (labels, assignee,
    board status) or leaves them to a person.
 4. How Pigeon shows headless sessions, including a run that is waiting for answers.
+   **Decided 2026-12-08:** kingpin reports the run, not its workers, through a
+   `notify` command in its config, and Pigeon maps the run's events with
+   `pigeon hook kingpin`. Questions and a stopped turn are needs-input, a stop or
+   an end is done. See
+   [Telling a terminal what a run is doing](#telling-a-terminal-what-a-run-is-doing).
 5. Headless permissions. On claude: what auto mode denies over a whole run, which
    the logged denials will show. On pi and hax: whether a worker that nothing
    guards is acceptable, or needs a guard of kingpin's own or a sandbox.
