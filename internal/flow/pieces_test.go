@@ -362,6 +362,48 @@ func TestMaxTasksKeepsThePieceOpen(t *testing.T) {
 	})
 }
 
+// Every request for a brief says where the brief goes and shows delegate's
+// block: Implement's first prompt, the request again after an unfinished
+// brief, and the request for the next piece. A session that compacts its
+// history can lose the fixed part, which says it too.
+func TestEveryRequestForABriefSaysWhereItGoes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.delegate = true
+		w.agent.work = threePieces
+		reported := false
+		w.agent.override = func(role, _ string) (string, bool, bool) {
+			if role == profile.Sidekick && !reported {
+				reported = true
+				return reply("I could not finish it.", status.ReportStatus{Status: status.Blocked, Question: "Which parser?"}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(withSidekick)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || st.Tasks != 3 {
+			t.Fatalf("%s %q tasks %d", st.Status, st.Reason, st.Tasks)
+		}
+		rule := "Put the whole brief in your reply's text, before the status block: kingpin\n" +
+			"sends the sidekick that text, and nothing in the block.\n\n" +
+			"```json\n{\"status\": \"delegate\"}\n```"
+		for _, c := range []struct{ name, mark, ask string }{
+			{"Implement's first prompt", "## Step: Implement", "## Next: piece 1 of your plan"},
+			{"the request after an unfinished brief", "## The sidekick's report on brief 1: blocked", "## Next: piece 1 of your plan"},
+			{"the request for the next piece", "## The sidekick's report on brief 2: done", "## Next: piece 3 of your plan"},
+		} {
+			p := leadPrompt(t, w, c.mark, c.ask)
+			if ask := p[strings.Index(p, c.ask):]; !strings.Contains(ask, rule) {
+				t.Errorf("%s does not say where the brief goes:\n%s", c.name, ask)
+			}
+		}
+		if p := w.prompts[profile.Lead][0]; !strings.Contains(p, "kingpin sends the sidekick the text, and\n  nothing in the block.") {
+			t.Errorf("the fixed part does not say where the brief goes:\n%s", p)
+		}
+	})
+}
+
 // A delegate whose block holds a field kingpin does not read is sent back,
 // and the sidekick never gets its text. On 2026-12-09 a lead gave three
 // briefs in a "brief" field, and the sidekick got only the line before each

@@ -599,7 +599,10 @@ Rules:
   [Turns and statuses](#turns-and-statuses)). Before this, kingpin took such a
   field without a word: on 2026-12-09 three briefs reached a sidekick as the line
   or two before the lead's block, and the sidekick, with nothing to work from,
-  seemed to the person running the run to turn the work down.
+  seemed to the person running the run to turn the work down. Every request for
+  a brief says where the brief goes, and shows `delegate`'s block, since a session
+  that compacts its history can lose the fixed part that says it (see
+  [Prompts per pairing](#prompts-per-pairing)).
 - **kingpin adds what it can see.** To the report it adds the commits made since
   the brief and whether the worktree is clean, so the lead does not have to take
   the report's word for either.
@@ -1104,12 +1107,15 @@ Every prompt also has a fixed part that no prompt set changes:
 
 - the status that the turn must end with, and its format. Every later prompt in a
   step shows the block of the status that ends the step again, and so does every
-  correction; a brief after the sidekick's first shows its report's block again.
-  A session that compacts its history can lose the first prompt. On 2026-12-09 a
-  lead's claude session compacted twice in Clarify's first turn, and its summary
-  kept `owner` for `by`, and `decisions` with no shape. The prompt with the answers
-  to its questions asked for `ready` with no block, and the lead wrote its status
-  from the summary;
+  correction; a brief after the sidekick's first shows its report's block again,
+  and every request for a brief says that the brief is the reply's text and shows
+  `delegate`'s block. A session that compacts its history can lose the first
+  prompt. On 2026-12-09 a lead's claude session compacted twice in Clarify's first
+  turn, and its summary kept `owner` for `by`, and `decisions` with no shape. The
+  prompt with the answers to its questions asked for `ready` with no block, and the
+  lead wrote its status from the summary. Both summaries kept `delegate` with no
+  word of where the brief goes, and later in that run the lead's briefs went into
+  a field of the block (see [Turns and statuses](#turns-and-statuses));
 - what kingpin does itself (the worktree, every push, the PR, every PR comment), and
   that this replaces any repository or user instruction to do those things (see
   [What does reach a worker](#what-does-reach-a-worker));

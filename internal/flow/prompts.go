@@ -56,10 +56,24 @@ const questionsFormat = "- `questions`: you need a person's decision before you 
 	"  ```"
 
 const delegateFormat = "- `delegate`: the reply's text is a brief for your sidekick, and the status\n" +
-	"  block is `{\"status\": \"delegate\"}`. The sidekick works on it in this\n" +
-	"  worktree while you wait; its report is your next turn. You never see its\n" +
-	"  transcript; kingpin adds to the report the commits made since the brief and\n" +
-	"  whether the worktree is clean."
+	"  block is `{\"status\": \"delegate\"}`: kingpin sends the sidekick the text, and\n" +
+	"  nothing in the block. The sidekick works on it in this worktree while you\n" +
+	"  wait; its report is your next turn. You never see its transcript; kingpin\n" +
+	"  adds to the report the commits made since the brief and whether the\n" +
+	"  worktree is clean."
+
+// briefRule and delegateBlock say where a brief goes, in every request for
+// one (pieceAsk), as the fixed part's delegateFormat does: a session that
+// compacts its history can lose the fixed part. On 2026-12-09 a magellan
+// run's lead, whose session had compacted, gave three briefs of 11 to 15 KB in
+// a "brief" field of the block, and the sidekick got only the line or two of
+// text before each block. The summary of its history read: "The delegate
+// format I used: {"status": "delegate", "pieces": [n], "brief": "..."}".
+const (
+	briefRule = "Put the whole brief in your reply's text, before the status block: kingpin\n" +
+		"sends the sidekick that text, and nothing in the block."
+	delegateBlock = "```json\n{\"status\": \"delegate\"}\n```"
+)
 
 // The status blocks that end each step, and a sidekick's report. A step's
 // first prompt shows its block, and every later prompt in the step and every
@@ -290,6 +304,7 @@ func (l *Loop) implementPrompt() string {
 // pieceAsk asks the lead for the brief of piece n of its plan, a piece the
 // plan gives the sidekick. full explains the request, as Implement's first
 // prompt does. t is the brief the sidekick has just reported on, if any.
+// Each form says where the brief goes, and shows delegate's block.
 func (l *Loop) pieceAsk(n int, full bool, t *run.Task) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Next: piece %d of your plan, the sidekick's\n\n%s\n\n", n, oneLine(l.st.Work[n-1].Piece))
@@ -298,10 +313,11 @@ func (l *Loop) pieceAsk(n int, full bool, t *run.Task) string {
 		b.WriteString("Your last brief was for this piece, and the sidekick did not finish it. Brief\n" +
 			"it again, with what the report says it needs, and end your turn with\n" +
 			"`delegate`, or end it with `keep` and say why you keep the piece. You can also\n" +
-			"end with `questions`.")
+			"end with `questions`.\n\n" + briefRule + "\n\n" + delegateBlock)
 	case full:
 		b.WriteString("Write its brief and end your turn with `delegate`. If this piece needs a piece\n" +
 			"you keep, do yours first, in this turn, and commit it.\n\n" +
+			briefRule + "\n\n" + delegateBlock + "\n\n" +
 			"If you find now that you should do this piece yourself, or that it is not\n" +
 			"needed, end your turn with `keep` instead, and say why. kingpin shows your\n" +
 			"reason to the person running the run.\n\n" +
@@ -313,7 +329,8 @@ func (l *Loop) pieceAsk(n int, full bool, t *run.Task) string {
 		b.WriteString("You can also end with `questions`.")
 	default:
 		b.WriteString("Write its brief and end your turn with `delegate`, or end it with `keep` and\n" +
-			"say why you keep the piece. You can also end with `questions`.")
+			"say why you keep the piece. You can also end with `questions`.\n\n" +
+			briefRule + "\n\n" + delegateBlock)
 	}
 	return b.String()
 }
