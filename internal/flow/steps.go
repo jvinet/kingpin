@@ -246,10 +246,15 @@ func (l *Loop) delegate(ctx context.Context, r status.Reply, s leadStep) error {
 		return err
 	}
 	l.moveTo(func(p *place) { p.task = l.st.Tasks })
+	// The line counts the brief's words, so that a person sees a brief of a
+	// line or two for what it is. On 2026-12-09 three briefs reached the
+	// sidekick as the line before the lead's status block, and the run's
+	// lines said only that each went to the sidekick.
+	words := plural(len(strings.Fields(r.Text)), "word", "words")
 	if len(pieces) > 0 {
-		l.info("brief %d goes to the sidekick, for %s of the plan", l.st.Tasks, status.Numbers(pieces))
+		l.info("brief %d goes to the sidekick, for %s of the plan (%s)", l.st.Tasks, status.Numbers(pieces), words)
 	} else {
-		l.info("brief %d goes to the sidekick", l.st.Tasks)
+		l.info("brief %d goes to the sidekick (%s)", l.st.Tasks, words)
 	}
 	return nil
 }

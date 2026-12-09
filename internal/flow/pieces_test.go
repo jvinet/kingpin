@@ -79,7 +79,7 @@ func TestImplementAsksForEachSidekickPiece(t *testing.T) {
 		if !strings.Contains(report2, "## No piece is left for the sidekick") || strings.Contains(report2, "## Next: piece") {
 			t.Errorf("the report on the last piece does not say that none is left:\n%s", report2)
 		}
-		want := []string{"brief 1 goes to the sidekick, for piece 1 of the plan", "brief 2 goes to the sidekick, for piece 3 of the plan"}
+		want := []string{"brief 1 goes to the sidekick, for piece 1 of the plan (14 words)", "brief 2 goes to the sidekick, for piece 3 of the plan (14 words)"}
 		if got := briefLines(w); !slices.Equal(got, want) {
 			t.Errorf("brief lines %q, want %q", got, want)
 		}
@@ -222,9 +222,9 @@ func TestAnUnfinishedPieceIsAskedForAgain(t *testing.T) {
 					t.Errorf("the report on the unfinished brief does not ask for piece 1 again:\n%s", report1)
 				}
 				want := []string{
-					"brief 1 goes to the sidekick, for piece 1 of the plan",
-					"brief 2 goes to the sidekick, for piece 1 of the plan",
-					"brief 3 goes to the sidekick, for piece 3 of the plan",
+					"brief 1 goes to the sidekick, for piece 1 of the plan (14 words)",
+					"brief 2 goes to the sidekick, for piece 1 of the plan (14 words)",
+					"brief 3 goes to the sidekick, for piece 3 of the plan (14 words)",
 				}
 				if got := briefLines(w); !slices.Equal(got, want) {
 					t.Errorf("brief lines\n%q, want\n%q", got, want)
@@ -256,7 +256,7 @@ func TestABriefCanNameItsPieces(t *testing.T) {
 		if st.Status != run.Ended || st.Tasks != 1 {
 			t.Fatalf("%s %q tasks %d", st.Status, st.Reason, st.Tasks)
 		}
-		if got, want := briefLines(w), []string{"brief 1 goes to the sidekick, for pieces 1 and 3 of the plan"}; !slices.Equal(got, want) {
+		if got, want := briefLines(w), []string{"brief 1 goes to the sidekick, for pieces 1 and 3 of the plan (9 words)"}; !slices.Equal(got, want) {
 			t.Errorf("brief lines %q, want %q", got, want)
 		}
 		if p := leadPrompt(t, w, "## The sidekick's report on brief 1"); !strings.Contains(p, "## No piece is left for the sidekick") {
@@ -452,9 +452,35 @@ func TestABriefInTheStatusBlockIsSentBack(t *testing.T) {
 				t.Errorf("the sidekick's prompt %d holds the rejected reply's text:\n%s", i+1, p)
 			}
 		}
-		want := []string{"brief 1 goes to the sidekick, for piece 1 of the plan", "brief 2 goes to the sidekick, for piece 3 of the plan"}
+		want := []string{"brief 1 goes to the sidekick, for piece 1 of the plan (16 words)", "brief 2 goes to the sidekick, for piece 3 of the plan (14 words)"}
 		if got := briefLines(w); !slices.Equal(got, want) {
 			t.Errorf("brief lines\n%q, want\n%q", got, want)
+		}
+	})
+}
+
+// The line that sends a brief counts its words, so that a person sees a brief
+// of a line or two for what it is: in Implement beside the pieces it covers,
+// as the tests above show, and in any other step on its own.
+func TestTheBriefLineCountsItsWords(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.work = []status.Piece{{Piece: "X in a.go", By: status.ByLead, Why: "one line"}}
+		read := false
+		w.agent.override = func(role, _ string) (string, bool, bool) {
+			if role == profile.Lead && !read {
+				read = true
+				return reply("Survey.", map[string]string{"status": "delegate"}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(withSidekick)
+		if st := mustLoop(t, w, d); st.Status != run.Ended {
+			t.Fatalf("%s %q", st.Status, st.Reason)
+		}
+		if got, want := briefLines(w), []string{"brief 1 goes to the sidekick (1 word)"}; !slices.Equal(got, want) {
+			t.Errorf("brief lines %q, want %q", got, want)
 		}
 	})
 }

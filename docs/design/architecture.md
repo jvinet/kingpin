@@ -602,7 +602,10 @@ Rules:
   seemed to the person running the run to turn the work down. Every request for
   a brief says where the brief goes, and shows `delegate`'s block, since a session
   that compacts its history can lose the fixed part that says it (see
-  [Prompts per pairing](#prompts-per-pairing)).
+  [Prompts per pairing](#prompts-per-pairing)). The line that sends a brief
+  counts its words, so that a brief of a line or two stands out:
+  `brief 2 goes to the sidekick, for piece 3 of the plan (412 words)`. The three
+  that went wrong would have shown 27 to 73 words, and the lead's next brief 1801.
 - **kingpin adds what it can see.** To the report it adds the commits made since
   the brief and whether the worktree is clean, so the lead does not have to take
   the report's word for either.
