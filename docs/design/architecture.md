@@ -446,8 +446,9 @@ lead's hand-off to the sidekick looks like this:
 | Role | Status | It also carries | The loop then |
 |---|---|---|---|
 | lead | `questions` | the questions, each with its options, the lead's recommendation, and what a wrong guess would cost | waits for a person; the answers are the lead's next turn ([Questions for a person](#questions-for-a-person)) |
-| lead | `delegate` | nothing: the reply's text is the brief | runs one sidekick turn with the brief; the report is the lead's next turn ([Delegation](#delegation)) |
-| lead | `ready` | its decisions, and with a sidekick bound, who does each piece of the plan (`work`): the sidekick, or the lead, which says why it keeps the piece. The reply's text is the plan | logs who does each piece ([Delegation](#delegation)), and starts Implement |
+| lead | `delegate` | in Implement, optionally the pieces of the plan the brief covers (`pieces`); the reply's text is the brief | runs one sidekick turn with the brief; the report is the lead's next turn ([Delegation](#delegation)) |
+| lead | `keep` | why the lead keeps the piece kingpin asked it to brief, and optionally which pieces it keeps (`pieces`) | logs the decision at once, and asks for the next piece's brief ([Delegation](#delegation)) |
+| lead | `ready` | its decisions, and with a sidekick bound, who does each piece of the plan (`work`), in the order of the work: the sidekick, or the lead, which says why it keeps the piece. The reply's text is the plan | logs who does each piece ([Delegation](#delegation)), and starts Implement |
 | lead | `done` | a PR title, a summary, the requirement map, its decisions | publishes |
 | lead | `fixed` | a map from each failing check or finding to the commit that fixes it, or to the reason for rejecting it | pushes and posts the map |
 | sidekick | `done`, `blocked` or `failed` | its commits, what it verified and how, its question when blocked | gives the reply to the lead as the report |
@@ -455,6 +456,8 @@ lead's hand-off to the sidekick looks like this:
 
 The step decides which statuses a lead's turn may end with: `ready` in Clarify,
 `done` in Implement, `fixed` in a fix, and `questions` or `delegate` in any of them.
+In Implement, while kingpin asks for the brief of a piece that the plan gives the
+sidekick, `keep` takes the place of `done`.
 
 kingpin validates each status against the schema for its role and step. A reply
 with no valid status gets one more turn, in the same session, that names what is
@@ -511,6 +514,23 @@ Rules:
   was only a sentence in the plan: on 2026-12-07 a magellan run's lead wrote "I'll
   do it myself: a brief would be longer than the change", the console cut the
   plan's line off before that sentence, and the run sent its sidekick no brief.
+  The plan's lines are numbered, so that a person can follow the pieces by number.
+- **kingpin holds the lead to the plan, a piece at a time.** In Implement, kingpin
+  asks the lead for the brief of each piece the plan gives the sidekick, in the
+  plan's order. Implement's first prompt names the first such piece, and each
+  report names the next, so the lead decides about each piece when it comes up,
+  and not once for the whole step. The lead writes the brief and ends with
+  `delegate`, which may name the pieces the brief covers, in any order. Or it ends
+  with `keep` and says why it does the piece itself, or why the piece is not
+  needed. kingpin logs a `plan` line for each keep as the turn ends. A piece is
+  done when the sidekick reports `done` on a brief for it. When the sidekick
+  reports `blocked` or `failed`, the piece stays open, and kingpin asks for its
+  brief again. kingpin sends back a `done` while a piece is open, as an invalid
+  status. Once no piece is open, Implement goes on as it does without a plan for
+  the sidekick. Before this, kingpin only warned: in four magellan runs that
+  ended on 2026-12-07 and 08, the sidekick got one brief in all. The one run
+  whose plan gave the sidekick work planned two pieces for it and sent no brief,
+  and the warning came only as Implement ended, when the lead had done the work.
 - **kingpin adds what it can see.** To the report it adds the commits made since
   the brief and whether the worktree is clean, so the lead does not have to take
   the report's word for either.

@@ -127,13 +127,19 @@ func TestSessionCostCarriesToTheNextTurn(t *testing.T) {
 }
 
 // workEvents are the run's plan lines, and its warnings that name the
-// sidekick, in order, each with where it is filed.
+// sidekick, in order, each with where it is filed. The plan's lines are filed
+// under the Clarify turn that made the plan, and a keep under the Implement
+// turn that decided it.
 func workEvents(t *testing.T, w *world) (plan, warnings []string) {
 	t.Helper()
 	for _, e := range w.events {
 		switch {
 		case e.Kind == KindPlan:
-			if e.Role != profile.Lead || e.Turn == 0 || placeOf(e) != (place{StepClarify, 0, 0}) {
+			at := place{StepClarify, 0, 0}
+			if strings.HasPrefix(e.Text, "lead: keeps ") {
+				at.step = StepImplement
+			}
+			if e.Role != profile.Lead || e.Turn == 0 || placeOf(e) != at {
 				t.Errorf("plan line %q is the %q's, turn %d, filed at %+v", e.Text, e.Role, e.Turn, placeOf(e))
 			}
 			plan = append(plan, e.Text)
@@ -161,7 +167,7 @@ func TestThePlanShowsWhoDoesEachPiece(t *testing.T) {
 			t.Errorf("the Clarify prompt does not ask who does each piece:\n%s", w.prompts["lead"][0])
 		}
 		plan, warnings := workEvents(t, w)
-		if want := []string{"sidekick: X in a.go, with its test", "lead: the doc line (one line)"}; !slices.Equal(plan, want) {
+		if want := []string{"sidekick: 1. X in a.go, with its test", "lead: 2. the doc line (one line)"}; !slices.Equal(plan, want) {
 			t.Errorf("plan lines %q, want %q", plan, want)
 		}
 		if len(warnings) != 0 {
@@ -186,7 +192,7 @@ func TestAPlanThatKeepsEveryPieceWarns(t *testing.T) {
 			t.Fatalf("%s %q tasks %d", st.Status, st.Reason, st.Tasks)
 		}
 		plan, warnings := workEvents(t, w)
-		if want := []string{"lead: X in a.go (a one-line change)"}; !slices.Equal(plan, want) {
+		if want := []string{"lead: 1. X in a.go (a one-line change)"}; !slices.Equal(plan, want) {
 			t.Errorf("plan lines %q, want %q", plan, want)
 		}
 		want := []string{

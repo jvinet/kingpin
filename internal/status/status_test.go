@@ -104,11 +104,64 @@ func TestCheckQuestionsAndReport(t *testing.T) {
 	if _, p := CheckReport(r); len(p) != 1 || !strings.Contains(p[0], "no question") {
 		t.Fatalf("problems %v", p)
 	}
-	if p := CheckDelegate(parse(t, "brief\n```json\n{\"status\":\"delegate\"}\n```"), false); len(p) != 1 {
+	if _, p := CheckDelegate(parse(t, "brief\n```json\n{\"status\":\"delegate\"}\n```"), false, 0); len(p) != 1 {
 		t.Fatalf("delegate with no sidekick: %v", p)
 	}
-	if p := CheckDelegate(parse(t, "```json\n{\"status\":\"delegate\"}\n```"), true); len(p) != 1 {
+	if _, p := CheckDelegate(parse(t, "```json\n{\"status\":\"delegate\"}\n```"), true, 0); len(p) != 1 {
 		t.Fatalf("delegate with no brief: %v", p)
+	}
+}
+
+// In Implement, a brief can name the pieces of the plan it covers, by their
+// numbers from 1. In any other step there is no plan to number, and the
+// pieces are dropped.
+func TestCheckDelegatePieces(t *testing.T) {
+	brief := func(pieces string) Reply {
+		return parse(t, "The brief.\n```json\n{\"status\":\"delegate\""+pieces+"}\n```")
+	}
+	if s, p := CheckDelegate(brief(`,"pieces":[3,1,3]`), true, 3); len(p) != 0 || !slices.Equal(s.Pieces, []int{1, 3}) {
+		t.Errorf("pieces of a plan of 3, in order, each once: %+v %v", s, p)
+	}
+	if s, p := CheckDelegate(brief(""), true, 3); len(p) != 0 || s.Pieces != nil {
+		t.Errorf("no pieces: %+v %v", s, p)
+	}
+	_, p := CheckDelegate(brief(`,"pieces":[0,4]`), true, 3)
+	if len(p) != 2 || !strings.Contains(p[0], "no piece 0") || !strings.Contains(p[1], "no piece 4: number them from 1 to 3") {
+		t.Errorf("pieces outside a plan of 3: %v", p)
+	}
+	if s, p := CheckDelegate(brief(`,"pieces":[7]`), true, 0); len(p) != 0 || s.Pieces != nil {
+		t.Errorf("pieces where there is no plan: %+v %v", s, p)
+	}
+}
+
+// A keep says why, and the pieces it names are among those kingpin waits on.
+func TestCheckKeep(t *testing.T) {
+	keep := func(body string) Reply {
+		return parse(t, "I keep it.\n```json\n{\"status\":\"keep\""+body+"}\n```")
+	}
+	open := []int{2, 4}
+	if s, p := CheckKeep(keep(`,"why":"one line"`), open); len(p) != 0 || s.Pieces != nil || s.Why != "one line" {
+		t.Errorf("a keep of the asked piece: %+v %v", s, p)
+	}
+	if s, p := CheckKeep(keep(`,"pieces":[4,2,4],"why":"one line each"`), open); len(p) != 0 || !slices.Equal(s.Pieces, []int{2, 4}) {
+		t.Errorf("a keep of both open pieces: %+v %v", s, p)
+	}
+	if _, p := CheckKeep(keep(`,"why":"  "`), open); len(p) != 1 || !strings.Contains(p[0], `say in "why"`) {
+		t.Errorf("a keep with no reason: %v", p)
+	}
+	if _, p := CheckKeep(keep(`,"pieces":[3],"why":"x"`), open); len(p) != 1 || !strings.Contains(p[0], "no brief for piece 3; it waits on pieces 2 and 4") {
+		t.Errorf("a keep of a piece kingpin does not wait on: %v", p)
+	}
+}
+
+func TestNumbers(t *testing.T) {
+	for _, c := range []struct {
+		in   []int
+		want string
+	}{{nil, "no piece"}, {[]int{2}, "piece 2"}, {[]int{2, 3}, "pieces 2 and 3"}, {[]int{1, 2, 5}, "pieces 1, 2 and 5"}} {
+		if got := Numbers(c.in); got != c.want {
+			t.Errorf("Numbers(%v) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }
 

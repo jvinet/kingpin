@@ -2,6 +2,7 @@ package flow
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/pinpredict/kingpin/internal/git"
@@ -46,7 +47,7 @@ const questionsFormat = "- `questions`: you need a person's decision before you 
 	"  ```"
 
 const delegateFormat = "- `delegate`: the reply's text is a brief for your sidekick, and the status\n" +
-	"  block is only `{\"status\": \"delegate\"}`. The sidekick works on it in this\n" +
+	"  block is `{\"status\": \"delegate\"}`. The sidekick works on it in this\n" +
 	"  worktree while you wait; its report is your next turn. You never see its\n" +
 	"  transcript; kingpin adds to the report the commits made since the brief and\n" +
 	"  whether the worktree is clean."
@@ -65,7 +66,10 @@ const readyWithWork = "Then end your turn with `ready`: your plan in the reply's
 	"`work` names every piece of the plan in a few words, and who does it: the\n" +
 	"`sidekick`, on a brief, or the `lead`, which is you. For each piece you keep,\n" +
 	"say why in `why`, in one short sentence. kingpin shows this list to the person\n" +
-	"running the run as soon as your turn ends."
+	"running the run as soon as your turn ends.\n\n" +
+	"List the pieces in the order they are to be done. In Implement, kingpin asks\n" +
+	"you for the brief of each piece you give the sidekick, in that order, and the\n" +
+	"step does not end until each one is briefed, or kept by you with a reason."
 
 const unattendedNote = `## Nobody is watching this run
 
@@ -153,8 +157,13 @@ func (l *Loop) fixedPart(role string) string {
 	return b.String()
 }
 
-// allowed names the statuses a lead's turn may end with in a step.
+// allowed names the statuses a lead's turn may end with in a step. In
+// Implement, while kingpin asks for the brief of a piece of the plan, done is
+// not one of them.
 func (l *Loop) allowed(terminal string) string {
+	if terminal == status.Done && l.asking() > 0 {
+		return "`delegate`, `keep` or `questions`"
+	}
 	names := []string{"`" + terminal + "`", "`questions`"}
 	if l.st.Bindings.Sidekick != nil {
 		names = append(names, "`delegate`")
@@ -193,15 +202,27 @@ func (l *Loop) clarifyPrompt() string {
 
 func (l *Loop) implementPrompt() string {
 	var b strings.Builder
+	n := l.asking()
 	b.WriteString("## Step: Implement\n\nImplement your plan.")
-	if l.st.Bindings.Sidekick != nil {
+	switch {
+	case n > 0:
+		b.WriteString(" kingpin asks you for the brief of each piece your plan gives\n" +
+			"the sidekick, one at a time and in the plan's order; the pieces you keep, you\n" +
+			"do yourself. Every brief says what the work must meet: which behavior needs a\n" +
+			"test, and the command that shows it passing.")
+	case l.st.Bindings.Sidekick != nil:
 		b.WriteString(" Do the work yourself, or delegate it a brief at a time.\n" +
 			"Every brief says what the work must meet: which behavior needs a test, and the\n" +
 			"command that shows it passing.")
 	}
 	b.WriteString(" Commit as you go.\n\n")
 	b.WriteString(review.LeadBar(l.baseRef(), l.st.Limits.BlockOn))
-	b.WriteString("\n\nThen end your turn with `done`:\n\n" +
+	if n > 0 {
+		b.WriteString("\n\nWhen no piece of your plan waits on a brief, and the work meets the bar, end\nyour turn with `done`:\n\n")
+	} else {
+		b.WriteString("\n\nThen end your turn with `done`:\n\n")
+	}
+	b.WriteString("" +
 		"```json\n" +
 		"{\"status\": \"done\",\n" +
 		" \"title\": \"the pull request's title, in the repository's commit convention\",\n" +
@@ -213,9 +234,77 @@ func (l *Loop) implementPrompt() string {
 		"```\n\n" +
 		"Every commit you name must be on this branch. kingpin puts the summary, the\n" +
 		"requirement map and the decisions in the pull request's description, where the\n" +
-		"reviewer checks them against the issue and the code. You can still end with ")
-	b.WriteString(strings.Replace(l.allowed(status.Done), "`done`, ", "", 1) + ".")
+		"reviewer checks them against the issue and the code.")
+	if n > 0 {
+		b.WriteString("\n\n" + l.pieceAsk(n, true, nil))
+	} else {
+		b.WriteString(" You can still end with " + strings.Replace(l.allowed(status.Done), "`done`, ", "", 1) + ".")
+	}
 	return b.String()
+}
+
+// pieceAsk asks the lead for the brief of piece n of its plan, a piece the
+// plan gives the sidekick. full explains the request, as Implement's first
+// prompt does. t is the brief the sidekick has just reported on, if any.
+func (l *Loop) pieceAsk(n int, full bool, t *run.Task) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "## Next: piece %d of your plan, the sidekick's\n\n%s\n\n", n, oneLine(l.st.Work[n-1].Piece))
+	switch {
+	case t != nil && slices.Contains(t.Pieces, n):
+		b.WriteString("Your last brief was for this piece, and the sidekick did not finish it. Brief\n" +
+			"it again, with what the report says it needs, and end your turn with\n" +
+			"`delegate`, or end it with `keep` and say why you keep the piece. You can also\n" +
+			"end with `questions`.")
+	case full:
+		b.WriteString("Write its brief and end your turn with `delegate`. If this piece needs a piece\n" +
+			"you keep, do yours first, in this turn, and commit it.\n\n" +
+			"If you find now that you should do this piece yourself, or that it is not\n" +
+			"needed, end your turn with `keep` instead, and say why. kingpin shows your\n" +
+			"reason to the person running the run.\n\n" +
+			"```json\n{\"status\": \"keep\", \"why\": \"...\"}\n```\n\n")
+		if open := l.st.OpenPieces; len(open) > 1 {
+			fmt.Fprintf(&b, "A brief or a keep can cover more than one piece: name them all in its status,\n"+
+				"as in `\"pieces\": [%d, %d]`.\n\n", open[0], open[1])
+		}
+		b.WriteString("You can also end with `questions`.")
+	default:
+		b.WriteString("Write its brief and end your turn with `delegate`, or end it with `keep` and\n" +
+			"say why you keep the piece. You can also end with `questions`.")
+	}
+	return b.String()
+}
+
+// next ends a lead's prompt with what its turn is to end with: in Implement,
+// while the plan gives the sidekick a piece that is neither briefed nor kept,
+// that piece's brief, or a keep. closedLast says that what came before closed
+// the last such piece. t is the brief the sidekick has just reported on, if
+// any.
+func (l *Loop) next(terminal string, closedLast bool, t *run.Task) string {
+	if n := l.asking(); n > 0 {
+		return l.pieceAsk(n, false, t)
+	}
+	if closedLast && terminal == status.Done {
+		return "## No piece is left for the sidekick\n\n" +
+			"Every piece your plan gives the sidekick is now briefed or kept, so kingpin\n" +
+			"asks for no more briefs. Finish the pieces you keep, check the whole change\n" +
+			"against the bar, and end your turn with `done`. You can still end with\n" +
+			"`questions` or `delegate`."
+	}
+	return "End your turn with " + l.allowed(terminal) + "."
+}
+
+// stillOpen is the problem with a done that comes while the plan gives the
+// sidekick pieces that are neither briefed nor kept.
+func (l *Loop) stillOpen() string {
+	open := l.st.OpenPieces
+	n := open[0]
+	if len(open) == 1 {
+		return fmt.Sprintf("done: your plan gives the sidekick piece %d (%s), and it is neither briefed nor kept: "+
+			"write its brief and end with `delegate`, or end with `keep` and say why you keep it", n, oneLine(l.st.Work[n-1].Piece))
+	}
+	return fmt.Sprintf("done: your plan gives the sidekick %s, which are neither briefed nor kept: "+
+		"write the brief for piece %d and end with `delegate`, or end with `keep`, name in \"pieces\" each piece you keep, and say why",
+		status.Numbers(open), n)
 }
 
 func checkList(checks []review.CheckRun) string {
@@ -320,7 +409,8 @@ func briefPrompt(t *run.Task) string {
 
 // reportPrompt gives the lead the sidekick's report, with what kingpin sees
 // for itself, so the lead need not take the report's word for either.
-func reportPrompt(t *run.Task, r status.Reply, rs status.ReportStatus, commits []git.Commit, porcelain, allowed string) string {
+// then is what the lead's turn is to end with (Loop.next).
+func reportPrompt(t *run.Task, r status.Reply, rs status.ReportStatus, commits []git.Commit, porcelain, then string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## The sidekick's report on brief %d: %s\n\n%s\n", t.N, rs.Status, strings.TrimSpace(r.Text))
 	if rs.Question != "" {
@@ -355,11 +445,12 @@ func reportPrompt(t *run.Task, r status.Reply, rs status.ReportStatus, commits [
 			b.WriteString("- " + oneLine(m) + "\n")
 		}
 	}
-	b.WriteString("\nCheck the work against the bar, not against the report. Then end your turn\nwith " + allowed + ".")
+	b.WriteString("\nCheck the work against the bar, not against the report.\n\n" + then)
 	return b.String()
 }
 
-func answersPrompt(p *run.Pending, answers []run.Answer, allowed string) string {
+// then is what the lead's turn is to end with (Loop.next).
+func answersPrompt(p *run.Pending, answers []run.Answer, then string) string {
 	var b strings.Builder
 	b.WriteString("## Answers to your questions\n\n")
 	for i, q := range p.Questions {
@@ -374,7 +465,7 @@ func answersPrompt(p *run.Pending, answers []run.Answer, allowed string) string 
 			fmt.Fprintf(&b, "   Answer: %s\n", strings.TrimSpace(a.Answer))
 		}
 	}
-	b.WriteString("\nGo on with the step, and end your turn with " + allowed + ".")
+	b.WriteString("\nGo on with the step.\n\n" + then)
 	return b.String()
 }
 

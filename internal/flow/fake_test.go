@@ -514,7 +514,10 @@ type script struct {
 	step     string // the lead's step, as its last prompt with a step named it
 	asked    bool
 	question string // "", "cheap" or "expensive": the lead asks one question in Clarify
-	delegate bool   // the lead delegates the implementation once
+	// delegate: the lead delegates the implementation once, and each piece of
+	// its plan that kingpin asks it to brief. Without it, the lead keeps each
+	// piece kingpin asks for.
+	delegate bool
 	gave     bool
 	// work is who does each piece of the lead's plan; default: the sidekick
 	// gets X when delegate is set, and the lead keeps the rest.
@@ -541,6 +544,7 @@ var (
 	roundRE   = regexp.MustCompile(`round (\d+)`)
 	idRE      = regexp.MustCompile(`R\d+-F\d+`)
 	checkRE   = regexp.MustCompile(`(?m)^- (\S+) \((?:fail|cancel)\)`)
+	askRE     = regexp.MustCompile(`## Next: piece (\d+) of your plan`)
 )
 
 func (sc *script) reply(role, prompt string) (string, bool) {
@@ -608,6 +612,13 @@ func (sc *script) lead(prompt string) string {
 		return reply("The plan: make X work, with a test.", status.ReadyStatus{Status: "ready", Work: work,
 			Decisions: []status.Decision{{Decision: "keep the API", Why: "callers depend on it"}}})
 	case "Step: Implement", "Implement:":
+		if m := askRE.FindStringSubmatch(prompt); m != nil {
+			if !sc.delegate {
+				return reply("I keep piece "+m[1]+".", status.KeepStatus{Status: "keep", Why: "a one-line change"})
+			}
+			sc.gave = true
+			return reply("Brief: implement piece "+m[1]+" in a.go, with a test; `go test ./...` must pass.", map[string]string{"status": "delegate"})
+		}
 		if sc.delegate && !sc.gave {
 			sc.gave = true
 			return reply("Brief: implement X in a.go, with a test; `go test ./...` must pass.", map[string]string{"status": "delegate"})

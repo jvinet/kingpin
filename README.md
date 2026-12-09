@@ -82,11 +82,18 @@ profile can fill more than one role, and the reviewer gets a fresh session every
 round either way.
 
 With a sidekick, the lead decides what to delegate. When its plan is ready, the
-run shows a `plan` line for each piece of it: who does the piece, and for a
-piece the lead keeps, why. When no piece goes to the sidekick, a warning says
-so. Implement starts at once, and a message to the lead can still change the
-split while it works. A second warning comes when Implement ends without a
-brief to the sidekick, and the line that ends the run counts the briefs:
+run shows a numbered `plan` line for each piece of it: who does the piece, and
+for a piece the lead keeps, why. When no piece goes to the sidekick, a warning
+says so. Implement starts at once, and a message to the lead can still change
+the split while it works.
+
+In Implement, kingpin asks the lead for the brief of each piece the plan gives
+the sidekick, one at a time and in the plan's order, and Implement does not end
+while one is neither briefed nor kept. The lead can keep a piece after all: it
+says why, and the run shows that as a `plan` line at once, such as
+`lead: keeps piece 2 (the Go port mirrors my Python change)`. A second warning
+comes when Implement ends without a brief to the sidekick, and the line that
+ends the run counts the briefs:
 `ready to merge: <PR>, round 1; 0 briefs to the sidekick`.
 
 `--lead`, `--sidekick` and `--reviewer` bind a role for one run, and take the

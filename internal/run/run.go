@@ -87,6 +87,7 @@ type Task struct {
 	N       int      `json:"n"`
 	Brief   string   `json:"brief"`
 	Base    string   `json:"base"`              // HEAD when the brief was given
+	Pieces  []int    `json:"pieces,omitempty"`  // the pieces of the lead's plan the brief is for, by their numbers from 1
 	Steered []string `json:"steered,omitempty"` // a person's messages to the sidekick during the task
 	Report  string   `json:"report,omitempty"`  // set once the sidekick has reported
 }
@@ -186,6 +187,11 @@ type State struct {
 	Failing      []review.CheckRun `json:"failing,omitempty"`       // the checks a check fix is for
 	CheckFixSeq  int               `json:"check_fix_seq,omitempty"` // check fixes in the whole run; names their comments
 	ClarifyTasks int               `json:"clarify_tasks,omitempty"` // delegations made before Implement began
+	// OpenPieces are the pieces the plan gives the sidekick, by their numbers
+	// from 1, that are neither briefed to a done report nor kept by the lead,
+	// in the plan's order. In Implement, kingpin asks the lead for the first
+	// one's brief, and the step does not end while one is left.
+	OpenPieces []int `json:"open_pieces,omitempty"`
 
 	Decisions []Decision               `json:"decisions,omitempty"`
 	Queued    map[string][]string      `json:"queued,omitempty"` // role -> messages for its next prompt

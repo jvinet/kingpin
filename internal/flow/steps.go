@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,7 +39,13 @@ func (l *Loop) leadCheck(s leadStep) func(status.Reply) []string {
 			_, p := status.CheckQuestions(r)
 			return p
 		case status.Delegate:
-			return status.CheckDelegate(r, l.st.Bindings.Sidekick != nil)
+			_, p := status.CheckDelegate(r, l.st.Bindings.Sidekick != nil, l.planPieces())
+			return p
+		case status.Keep:
+			if l.asking() > 0 {
+				_, p := status.CheckKeep(r, l.st.OpenPieces)
+				return p
+			}
 		case s.terminal:
 			return s.check(r)
 		}
@@ -70,7 +77,9 @@ func (l *Loop) leadLoop(ctx context.Context, s leadStep) (status.Reply, error) {
 		case status.Questions:
 			err = l.ask(ctx, r, s)
 		case status.Delegate:
-			err = l.delegate(ctx, r)
+			err = l.delegate(ctx, r, s)
+		case status.Keep:
+			err = l.keep(r, s)
 		default:
 			return r, nil
 		}
@@ -206,7 +215,7 @@ func (l *Loop) answered(ctx context.Context, p *run.Pending, answers []run.Answe
 	if err := l.Dir.WriteJSON(filepath.Join(l.Dir.QuestionsDir(p.N), "answers.json"), answers); err != nil {
 		return err
 	}
-	l.st.LeadInput = answersPrompt(p, answers, l.allowed(s.terminal))
+	l.st.LeadInput = answersPrompt(p, answers, l.next(s.terminal, false, nil))
 	l.st.Waiting, l.st.Status = nil, run.Running
 	if err := l.save(); err != nil {
 		return err
@@ -216,8 +225,10 @@ func (l *Loop) answered(ctx context.Context, p *run.Pending, answers []run.Answe
 	return nil
 }
 
-// delegate gives the lead's brief to the sidekick, within --max-tasks.
-func (l *Loop) delegate(ctx context.Context, r status.Reply) error {
+// delegate gives the lead's brief to the sidekick, within --max-tasks. In
+// Implement, a brief that names no piece of the plan is for the piece kingpin
+// asked for.
+func (l *Loop) delegate(ctx context.Context, r status.Reply, s leadStep) error {
 	if l.st.Tasks >= l.st.Limits.MaxTasks {
 		l.st.Turn = nil
 		l.st.LeadInput = fmt.Sprintf("## Your brief was not run\n\n"+
@@ -226,6 +237,9 @@ func (l *Loop) delegate(ctx context.Context, r status.Reply) error {
 			"you still need the sidekick, delegate again: kingpin runs the brief if the\n"+
 			"limit was raised, and stops again if not. Otherwise do the work yourself.\n\n"+
 			"Your brief was:\n\n%s", l.st.Limits.MaxTasks, strings.TrimSpace(r.Text))
+		if l.asking() > 0 {
+			l.st.LeadInput += "\n\n" + l.next(s.terminal, false, nil)
+		}
 		if err := l.save(); err != nil {
 			return err
 		}
@@ -235,15 +249,65 @@ func (l *Loop) delegate(ctx context.Context, r status.Reply) error {
 	if err != nil {
 		return err
 	}
+	ds, _ := status.CheckDelegate(r, true, l.planPieces())
+	pieces := ds.Pieces
+	if n := l.asking(); len(pieces) == 0 && n > 0 {
+		pieces = []int{n}
+	}
 	l.st.Tasks++
-	l.st.Task = &run.Task{N: l.st.Tasks, Brief: r.Text, Base: head}
+	l.st.Task = &run.Task{N: l.st.Tasks, Brief: r.Text, Base: head, Pieces: pieces}
 	l.st.Turn, l.st.LeadInput = nil, ""
 	if err := l.save(); err != nil {
 		return err
 	}
 	l.moveTo(func(p *place) { p.task = l.st.Tasks })
-	l.info("brief %d goes to the sidekick", l.st.Tasks)
+	if len(pieces) > 0 {
+		l.info("brief %d goes to the sidekick, for %s of the plan", l.st.Tasks, status.Numbers(pieces))
+	} else {
+		l.info("brief %d goes to the sidekick", l.st.Tasks)
+	}
 	return nil
+}
+
+// keep records the lead's decision to keep pieces of its plan that kingpin
+// asked it to brief, and shows the person running the run that decision and
+// the lead's reason as the turn ends.
+func (l *Loop) keep(r status.Reply, s leadStep) error {
+	ks, _ := status.CheckKeep(r, l.st.OpenPieces)
+	pieces := ks.Pieces
+	if len(pieces) == 0 {
+		pieces = []int{l.st.OpenPieces[0]}
+	}
+	turn := l.st.Turn.N
+	l.st.OpenPieces = slices.DeleteFunc(l.st.OpenPieces, func(n int) bool { return slices.Contains(pieces, n) })
+	l.st.Turn = nil
+	l.st.LeadInput = fmt.Sprintf("## You keep %s\n\nkingpin showed your reason to the person running the run.\n\n", status.Numbers(pieces)) +
+		l.next(s.terminal, len(l.st.OpenPieces) == 0, nil)
+	if err := l.save(); err != nil {
+		return err
+	}
+	l.event(harness.Event{Kind: KindPlan, Role: profile.Lead, Turn: turn,
+		Text: fmt.Sprintf("%s: keeps %s (%s)", status.ByLead, status.Numbers(pieces), oneLine(ks.Why))})
+	return nil
+}
+
+// asking returns the piece of the plan whose brief kingpin asks the lead for:
+// in Implement, the first piece the plan gives the sidekick that is still
+// open, and 0 at any other time.
+func (l *Loop) asking() int {
+	if l.st.Step != StepImplement || len(l.st.OpenPieces) == 0 {
+		return 0
+	}
+	return l.st.OpenPieces[0]
+}
+
+// planPieces returns the number of pieces in the plan, in Implement, where a
+// brief can name them, and 0 in any other step.
+func (l *Loop) planPieces() int {
+	if l.st.Step != StepImplement {
+		return 0
+	}
+	return len(l.st.Work)
 }
 
 // runTask runs the sidekick on the brief, and makes its report, with what
@@ -277,7 +341,12 @@ func (l *Loop) runTask(ctx context.Context, s leadStep) error {
 	if err != nil {
 		return err
 	}
-	l.st.LeadInput = reportPrompt(t, r, rs, commits, porcelain, l.allowed(s.terminal))
+	open := len(l.st.OpenPieces)
+	if rs.Status == status.Done {
+		l.st.OpenPieces = slices.DeleteFunc(l.st.OpenPieces, func(n int) bool { return slices.Contains(t.Pieces, n) })
+	}
+	closedLast := open > 0 && len(l.st.OpenPieces) == 0
+	l.st.LeadInput = reportPrompt(t, r, rs, commits, porcelain, l.next(s.terminal, closedLast, t))
 	l.st.Task, l.st.Turn = nil, nil
 	l.moveTo(func(p *place) { p.task = 0 })
 	return l.save()
@@ -359,8 +428,16 @@ func (l *Loop) clarify(ctx context.Context) error {
 	turn := l.st.Turn.N
 	l.addDecisions(rs.Decisions)
 	l.st.Plan, l.st.Work, l.st.Turn = r.Text, rs.Work, nil
+	l.st.OpenPieces = nil
+	for i, w := range rs.Work {
+		if w.By == status.BySidekick {
+			l.st.OpenPieces = append(l.st.OpenPieces, i+1)
+		}
+	}
 	l.st.ClarifyTasks = l.st.Tasks
-	l.st.Step, l.st.LeadInput = StepImplement, l.implementPrompt()
+	// The step first: the prompt names the piece kingpin asks for in it.
+	l.st.Step = StepImplement
+	l.st.LeadInput = l.implementPrompt()
 	if err := l.save(); err != nil {
 		return err
 	}
@@ -378,11 +455,11 @@ func (l *Loop) logWork(turn int) {
 		return
 	}
 	given := 0
-	for _, w := range l.st.Work {
+	for i, w := range l.st.Work {
 		if w.By == status.BySidekick {
 			given++
 		}
-		text := w.By + ": " + oneLine(w.Piece)
+		text := fmt.Sprintf("%s: %d. %s", w.By, i+1, oneLine(w.Piece))
 		if why := oneLine(w.Why); why != "" {
 			text += " (" + why + ")"
 		}
@@ -400,6 +477,9 @@ func (l *Loop) implement(ctx context.Context) error {
 		terminal: status.Done,
 		purpose:  "Implement: do the work to the bar, and end with done and the requirement map",
 		check: func(r status.Reply) []string {
+			if l.asking() > 0 {
+				return []string{l.stillOpen()}
+			}
 			_, p := status.CheckDone(r, l.commits(ctx))
 			if cs, err := l.git().Log(ctx, l.baseRef(), "HEAD"); err == nil && len(cs) == 0 {
 				p = append(p, fmt.Sprintf("done: the branch has no commits past %s: commit your work first", l.baseRef()))
@@ -416,7 +496,7 @@ func (l *Loop) implement(ctx context.Context) error {
 	}
 	l.addDecisions(ds.Decisions)
 	l.st.Done = &ds
-	l.st.Turn, l.st.LeadInput = nil, ""
+	l.st.Turn, l.st.LeadInput, l.st.OpenPieces = nil, "", nil
 	l.st.Step = StepPublish
 	if err := l.save(); err != nil {
 		return err

@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -17,6 +19,7 @@ const (
 	// Lead.
 	Questions = "questions"
 	Delegate  = "delegate"
+	Keep      = "keep"
 	Ready     = "ready"
 	Done      = "done"
 	Fixed     = "fixed"
@@ -137,6 +140,24 @@ const (
 	BySidekick = "sidekick"
 )
 
+// DelegateStatus hands the sidekick a brief: the reply's text. In Implement,
+// Pieces names the pieces of the plan the brief covers, by their numbers from
+// 1; without it, the brief is for the piece kingpin asked for.
+type DelegateStatus struct {
+	Status string `json:"status"`
+	Pieces []int  `json:"pieces,omitempty"`
+}
+
+// KeepStatus answers kingpin's request, in Implement, for the brief of a piece
+// the plan gives the sidekick: the lead does the piece itself after all, or
+// finds it is not needed, and says why. Pieces names the pieces it keeps;
+// without it, the lead keeps the piece kingpin asked for.
+type KeepStatus struct {
+	Status string `json:"status"`
+	Pieces []int  `json:"pieces,omitempty"`
+	Why    string `json:"why"`
+}
+
 // Requirement maps one requirement of the issue to the commits that meet it
 // and the test that shows it, or to the reason it has no test.
 type Requirement struct {
@@ -255,15 +276,74 @@ func CheckReady(r Reply, sidekickBound bool) (ReadyStatus, []string) {
 	return s, append(p, checkDecisions(s.Decisions)...)
 }
 
-// CheckDelegate validates a delegate status: its text is the brief.
-func CheckDelegate(r Reply, sidekickBound bool) []string {
+// CheckDelegate validates a delegate status: its text is the brief. plan is
+// the number of pieces in the lead's plan, in a step whose briefs can name
+// them, and 0 in any other, where Pieces is dropped.
+func CheckDelegate(r Reply, sidekickBound bool, plan int) (DelegateStatus, []string) {
+	var s DelegateStatus
 	if !sidekickBound {
-		return []string{"delegate: this run has no sidekick; do the work yourself"}
+		return s, []string{"delegate: this run has no sidekick; do the work yourself"}
 	}
+	if err := r.Decode(&s); err != nil {
+		return s, []string{err.Error()}
+	}
+	var p []string
 	if r.Text == "" {
-		return []string{"delegate: the brief goes in the reply's text, before the status block, and it is empty"}
+		p = append(p, "delegate: the brief goes in the reply's text, before the status block, and it is empty")
 	}
-	return nil
+	if plan == 0 {
+		s.Pieces = nil
+		return s, p
+	}
+	for _, n := range s.Pieces {
+		if n < 1 || n > plan {
+			p = append(p, fmt.Sprintf("pieces: your plan has no piece %d: number them from 1 to %d, in the plan's order", n, plan))
+		}
+	}
+	s.Pieces = sorted(s.Pieces)
+	return s, p
+}
+
+// CheckKeep validates a keep status. open are the pieces kingpin waits on a
+// brief for, by their numbers in the plan; a keep that names pieces must name
+// some of these.
+func CheckKeep(r Reply, open []int) (KeepStatus, []string) {
+	var s KeepStatus
+	if err := r.Decode(&s); err != nil {
+		return s, []string{err.Error()}
+	}
+	var p []string
+	if strings.TrimSpace(s.Why) == "" {
+		p = append(p, `keep: say in "why" why you keep the piece: kingpin shows the reason to the person running the run`)
+	}
+	for _, n := range s.Pieces {
+		if !slices.Contains(open, n) {
+			p = append(p, fmt.Sprintf("pieces: kingpin waits on no brief for piece %d; it waits on %s", n, Numbers(open)))
+		}
+	}
+	s.Pieces = sorted(s.Pieces)
+	return s, p
+}
+
+// sorted returns the piece numbers in order, each once.
+func sorted(pieces []int) []int {
+	slices.Sort(pieces)
+	return slices.Compact(pieces)
+}
+
+// Numbers names pieces by their numbers: "piece 2", "pieces 2 and 3".
+func Numbers(pieces []int) string {
+	switch len(pieces) {
+	case 0:
+		return "no piece"
+	case 1:
+		return fmt.Sprintf("piece %d", pieces[0])
+	}
+	ns := make([]string, len(pieces))
+	for i, n := range pieces {
+		ns[i] = strconv.Itoa(n)
+	}
+	return "pieces " + strings.Join(ns[:len(ns)-1], ", ") + " and " + ns[len(ns)-1]
 }
 
 // CheckDone validates a done status. Every commit it names must be on the
