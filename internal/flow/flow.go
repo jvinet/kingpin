@@ -329,7 +329,8 @@ func (l *Loop) finish(ctx context.Context, err error) error {
 }
 
 // end ends the run, and removes its worktree and a ship run's local branch
-// unless something in them is uncommitted or unpushed.
+// unless something in them is uncommitted or unpushed. After a cancel, it
+// says how to close a ship run's PR.
 func (l *Loop) end(ctx context.Context, e *End) {
 	why := RemoveWorktreeIfDone(ctx, l.st, l.deps)
 	l.mu.Lock()
@@ -340,6 +341,11 @@ func (l *Loop) end(ctx context.Context, e *End) {
 	l.event(harness.Event{Kind: KindEnded, Text: e.Reason})
 	l.notify(notify.Notice{Event: notify.Ended, Reason: e.Reason, Ready: e.Ready})
 	l.event(harness.Event{Kind: KindInfo, Text: why})
+	if e == errCancel {
+		if note := ClosePRNote(l.st); note != "" {
+			l.event(harness.Event{Kind: KindInfo, Text: note})
+		}
+	}
 }
 
 // RemoveWorktreeIfDone removes an ended run's worktree when nothing in it is
@@ -386,6 +392,22 @@ func RemoveWorktreeIfDone(ctx context.Context, st *run.State, d Deps) string {
 		return fmt.Sprintf("removed the worktree %s; deleting the branch %s failed: %v", st.Worktree, st.Branch, err)
 	}
 	return fmt.Sprintf("removed the worktree %s and the local branch %s: origin has all its commits", st.Worktree, st.Branch)
+}
+
+// ClosePRNote tells a person how to close the PR of a ship run they
+// canceled. kingpin leaves the PR open, since a person may cancel a run to
+// finish its PR by hand. A review run's PR was there before the run, so it
+// gets no note, and neither does a run with no PR. Call it after
+// RemoveWorktreeIfDone: while the worktree stays, so does the branch checked
+// out in it, which gh pr close --delete-branch would fail to delete.
+func ClosePRNote(st *run.State) string {
+	if st.Kind == run.KindReview || st.PR == nil || st.PR.URL == "" {
+		return ""
+	}
+	if _, err := os.Stat(st.Worktree); st.Worktree != "" && err == nil {
+		return fmt.Sprintf("the PR %s stays open; to close it: gh pr close %s", st.PR.URL, st.PR.URL)
+	}
+	return fmt.Sprintf("the PR %s stays open; to close it and delete its branch: gh pr close %s --delete-branch", st.PR.URL, st.PR.URL)
 }
 
 func (l *Loop) git() Git { return l.deps.Git(l.st.Worktree) }

@@ -257,7 +257,8 @@ Leaving a run, with a second Ctrl-C, `:q` or by closing its terminal, keeps its
 worktree and branch for `kingpin resume`. To abandon a run, cancel it: kingpin
 removes its worktree, and a ship run's local branch, unless something in them is
 uncommitted or not on origin, and says what it kept and why. Origin's branch and
-the PR stay.
+the PR stay, and kingpin prints the `gh pr close` command that closes a ship run's
+PR.
 
 `kingpin help` lists the commands, and `kingpin help <command>` gives a command's
 flags and examples. A ready verdict exits 0; a run that stops or ends otherwise

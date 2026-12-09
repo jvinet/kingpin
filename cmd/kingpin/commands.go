@@ -553,7 +553,12 @@ func cancelRun(ctx context.Context, dir *run.Dir, warn io.Writer) (said string, 
 	_ = dir.Event(place(harness.Event{Kind: flow.KindEnded, Text: reason}))
 	why := flow.RemoveWorktreeIfDone(ctx, st, flow.Defaults(nil))
 	_ = dir.Event(place(harness.Event{Kind: flow.KindInfo, Text: why}))
-	return fmt.Sprintf("Run %s ended: %s.\n%s", st.ID, reason, why), false, nil
+	said = fmt.Sprintf("Run %s ended: %s.\n%s", st.ID, reason, why)
+	if note := flow.ClosePRNote(st); note != "" {
+		_ = dir.Event(place(harness.Event{Kind: flow.KindInfo, Text: note}))
+		said += "\n" + note
+	}
+	return said, false, nil
 }
 
 // waitEnded waits, up to a minute, for a loop to end the run, which stops the

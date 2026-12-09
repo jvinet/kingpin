@@ -446,8 +446,8 @@ func TestCancelBeforeTheFirstPush(t *testing.T) {
 
 	_, bare := stoppedShipRun(t, e, "r-bare", "kingpin/bare")
 	code, out := kingpin(t, "cancel", "--run", "r-bare")
-	if code != 0 || !strings.Contains(out, "removed the worktree "+bare+" and the local branch kingpin/bare") {
-		t.Errorf("cancel a run with no commits of its own: exit %d: %s", code, out)
+	if code != 0 || !strings.Contains(out, "removed the worktree "+bare+" and the local branch kingpin/bare") || strings.Contains(out, "gh pr close") {
+		t.Errorf("cancel a run with no commits of its own, and no PR: exit %d: %s", code, out)
 	}
 	if _, err := os.Stat(bare); !os.IsNotExist(err) {
 		t.Errorf("the worktree %s is still there: %v", bare, err)
@@ -471,5 +471,38 @@ func TestCancelBeforeTheFirstPush(t *testing.T) {
 	}
 	if !hasBranch(e.primary, "kingpin/worked") {
 		t.Error("the branch with unpushed work is gone")
+	}
+}
+
+// A run canceled after its push and its PR loses its worktree and its local
+// branch, keeps origin's branch, and says how to close the PR.
+func TestCancelAfterThePROpened(t *testing.T) {
+	e := newEnv(t)
+	dir, wt := stoppedShipRun(t, e, "r-pr", "kingpin/pr")
+	if err := os.WriteFile(filepath.Join(wt, "x.txt"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, wt, "git", "add", "x.txt")
+	sh(t, wt, "git", "commit", "--quiet", "-m", "feat: x")
+	sh(t, wt, "git", "push", "--quiet", "origin", "HEAD:refs/heads/kingpin/pr")
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const url = "https://github.com/o/r/pull/7"
+	st.Step, st.PR = flow.StepChecks, &run.PR{Number: 7, URL: url}
+	if err := dir.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "cancel", "--run", "r-pr")
+	note := "the PR " + url + " stays open; to close it and delete its branch: gh pr close " + url + " --delete-branch"
+	if code != 0 || !strings.Contains(out, "removed the worktree "+wt+" and the local branch kingpin/pr") || !strings.HasSuffix(strings.TrimSpace(out), note) {
+		t.Errorf("cancel: exit %d: %s", code, out)
+	}
+	if hasBranch(e.primary, "kingpin/pr") {
+		t.Error("the local branch is still there, though origin has all its commits")
+	}
+	if !hasBranch(e.origin, "kingpin/pr") {
+		t.Error("origin's branch is gone")
 	}
 }

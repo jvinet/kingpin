@@ -62,6 +62,13 @@ func TestShipToReady(t *testing.T) {
 		if !w.repo.branchDeleted() {
 			t.Error("the local branch stayed, though origin has all its commits")
 		}
+		// A PR that is ready to merge is not one to close.
+		evs, _ := d.Events()
+		for _, e := range evs {
+			if strings.Contains(e.Text, "gh pr close") {
+				t.Errorf("a ready run says how to close its PR: %q", e.Text)
+			}
+		}
 		// The fix answered R1-F1, and the second review checked it against the code.
 		if !strings.Contains(w.prompts["reviewer"][1], "R1-F1 [med] `a.go:3`") {
 			t.Errorf("round 2's reviewer was not given round 1's blocking finding:\n%s", w.prompts["reviewer"][1])
@@ -951,6 +958,64 @@ func TestRemoveWorktreeIfDone(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A canceled ship run's PR stays open, and kingpin says how to close it: with
+// its branch once no worktree holds the branch. A review run's PR was there
+// before the run, so it is not kingpin's to close.
+func TestClosePRNote(t *testing.T) {
+	kept := t.TempDir()
+	gone := filepath.Join(kept, "gone")
+	const url = "https://github.com/o/r/pull/7"
+	pr := &run.PR{Number: 7, URL: url}
+	for _, c := range []struct {
+		name string
+		st   run.State
+		want string
+	}{
+		{"ship, worktree removed", run.State{Kind: run.KindShip, Worktree: gone, PR: pr},
+			"the PR " + url + " stays open; to close it and delete its branch: gh pr close " + url + " --delete-branch"},
+		{"ship, worktree kept", run.State{Kind: run.KindShip, Worktree: kept, PR: pr},
+			"the PR " + url + " stays open; to close it: gh pr close " + url},
+		{"ship, no PR", run.State{Kind: run.KindShip, Worktree: gone}, ""},
+		{"review", run.State{Kind: run.KindReview, Worktree: gone, PR: pr}, ""},
+	} {
+		if got := ClosePRNote(&c.st); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// A cancel after the PR opened removes the worktree and the local branch, and
+// the run's last word is how to close the PR.
+func TestCancelAfterThePR(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.repo.commit("feat: X")
+		if err := w.repo.Push(t.Context(), w.repo.branch); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(w.wt, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		const url = "https://github.com/o/r/pull/1"
+		d := w.newRun(func(st *run.State) { st.Step, st.PR = StepChecks, &run.PR{Number: 1, URL: url} })
+		if err := d.Post(run.Message{Kind: run.MsgCancel}); err != nil {
+			t.Fatal(err)
+		}
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || st.Reason != "canceled by a person" {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if w.removed != 1 || !w.repo.branchDeleted() {
+			t.Errorf("worktree removed %d times, branch deleted %v", w.removed, w.repo.branchDeleted())
+		}
+		evs, _ := d.Events()
+		want := "the PR " + url + " stays open; to close it and delete its branch: gh pr close " + url + " --delete-branch"
+		if last := evs[len(evs)-1]; last.Kind != KindInfo || last.Text != want {
+			t.Errorf("the last event is %s %q, want the note %q", last.Kind, last.Text, want)
+		}
+	})
 }
 
 // Ctrl-C stops the turn and waits for what next; a continue resumes the

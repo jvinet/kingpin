@@ -210,8 +210,9 @@ var pages = map[string]page{
 		usage:   []string{"[flags]"},
 		about: "Ends the run, and stops its running turn. Its worktree is removed unless " +
 			"something in it is uncommitted or unpushed, and a ship run's local branch " +
-			"with it. Origin's branch and the PR stay. Leaving a run instead keeps all " +
-			"of it for kingpin resume.",
+			"with it. Origin's branch and the PR stay, and for a ship run it prints the " +
+			"command that closes the PR. Leaving a run instead keeps all of it for " +
+			"kingpin resume.",
 		groups:   []group{{title: "Flags", flags: []string{"run"}}},
 		examples: []string{"kingpin cancel --run 123-fix-login"},
 	},

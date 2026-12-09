@@ -661,11 +661,15 @@ branch: origin has the base's own history. With a ship run's worktree goes its l
 branch, which then holds nothing that origin lacks; left behind, it would only make
 the next run of the issue take the name `<branch>-2`. A review run's branch is the
 PR's, and may have been there before the run, so it stays. Origin's branch and the
-PR always stay. Every other stop leaves the run stopped, not ended: its worktree,
-its branch and its sessions stay, `kingpin status` shows it with the reason, and
-`kingpin resume` goes on with it, with new limits or a message for the lead when it
-is given them. Leaving a run, with a second Ctrl-C, `:q` or a closed terminal, is
-such a stop: to abandon a run, cancel it.
+PR always stay: a person may cancel a run to finish its PR by hand. After a cancel,
+kingpin says how to close a ship run's PR: with
+`gh pr close <url> --delete-branch` once no worktree holds the branch, and with
+`gh pr close <url>` while one does, since gh could not delete a branch that a
+worktree has checked out. Every other stop leaves the run stopped, not ended: its
+worktree, its branch and its sessions stay, `kingpin status` shows it with the
+reason, and `kingpin resume` goes on with it, with new limits or a message for the
+lead when it is given them. Leaving a run, with a second Ctrl-C, `:q` or a closed
+terminal, is such a stop: to abandon a run, cancel it.
 
 ### Watching and steering a run
 
