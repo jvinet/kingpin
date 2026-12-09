@@ -22,7 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -288,6 +288,28 @@ func Find(root, query string) (*Dir, error) {
 
 // List returns the IDs of every run under root, oldest first.
 func List(root string) ([]string, error) {
+	runs, err := scan(root)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(runs))
+	for i, r := range runs {
+		ids[i] = r.id
+	}
+	return ids, nil
+}
+
+// entry is what List reads of a run.
+type entry struct {
+	id      string
+	created time.Time
+}
+
+// scan reads every run under root, oldest first: by when it was created, and
+// by ID among runs created at the same instant. A directory is a run when it
+// holds run.json. A run.json that does not parse gives no time, so its run
+// sorts first, and kingpin status shows the error.
+func scan(root string) ([]entry, error) {
 	ents, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -295,16 +317,31 @@ func List(root string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	var runs []entry
 	for _, e := range ents {
-		if e.IsDir() {
-			if _, err := os.Stat(filepath.Join(root, e.Name(), "run.json")); err == nil {
-				ids = append(ids, e.Name())
-			}
+		if !e.IsDir() {
+			continue
 		}
+		path := filepath.Join(root, e.Name(), "run.json")
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		r := entry{id: e.Name()}
+		var s struct {
+			Created time.Time `json:"created"`
+		}
+		if readJSON(path, &s) == nil {
+			r.created = s.Created
+		}
+		runs = append(runs, r)
 	}
-	sort.Strings(ids)
-	return ids, nil
+	slices.SortFunc(runs, func(a, b entry) int {
+		if c := a.created.Compare(b.created); c != 0 {
+			return c
+		}
+		return strings.Compare(a.id, b.id)
+	})
+	return runs, nil
 }
 
 // File returns the path of a file in the run directory.

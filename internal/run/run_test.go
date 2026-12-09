@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,6 +61,41 @@ func TestCreateSaveLoad(t *testing.T) {
 	_ = d2.Save(&State{ID: d2.ID})
 	if _, err := Find(root, "20261204"); err == nil || !strings.Contains(err.Error(), "2 runs match") {
 		t.Fatalf("ambiguous Find: %v", err)
+	}
+}
+
+// save writes a run with the given ID and creation time under root.
+func save(t *testing.T, root, id string, created time.Time) {
+	t.Helper()
+	d, err := Create(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Save(&State{ID: id, Created: created}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Runs are listed by when they were created, not by their IDs, which start
+// with the repository and the issue: as text, "magellan-999" sorts after
+// "magellan-1424". A run.json that does not parse lists first.
+func TestListOldestFirst(t *testing.T) {
+	root := t.TempDir()
+	t0 := time.Date(2026, 12, 8, 10, 50, 3, 0, time.UTC)
+	save(t, root, "magellan-nadex-cricket-20261208-105003", t0)
+	save(t, root, "magellan-1424-mapping-20261208-155037", t0.Add(5*time.Hour))
+	save(t, root, "magellan-999-mma-20261208-182926", t0.Add(8*time.Hour))
+	d, err := Create(root, "broken")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(d.File("run.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := List(root)
+	want := []string{"broken", "magellan-nadex-cricket-20261208-105003", "magellan-1424-mapping-20261208-155037", "magellan-999-mma-20261208-182926"}
+	if err != nil || !slices.Equal(ids, want) {
+		t.Fatalf("List = %v, %v\nwant %v", ids, err, want)
 	}
 }
 

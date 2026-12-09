@@ -256,3 +256,30 @@ func TestStatusColorsByOneRule(t *testing.T) {
 		}
 	}
 }
+
+// The list puts the newest run first, by when each run was created and not
+// by its ID.
+func TestStatusListsTheNewestRunFirst(t *testing.T) {
+	t.Setenv("KINGPIN_STATE_DIR", t.TempDir())
+	t0 := time.Now().Add(-time.Hour)
+	for i, id := range []string{"magellan-nadex-cricket-20261208-105003", "magellan-1424-mapping-20261208-155037", "magellan-999-mma-20261208-182926"} {
+		d, err := run.Create(run.Root(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Save(&run.State{ID: id, Kind: run.KindShip, Created: t0.Add(time.Duration(i) * time.Minute),
+			Status: run.Ended, Step: flow.StepReview}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out strings.Builder
+	listRuns(&out, console.Plain)
+	var got []string
+	for _, l := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		got = append(got, strings.Fields(l)[0])
+	}
+	want := []string{"RUN", "magellan-999-mma-20261208-182926", "magellan-1424-mapping-20261208-155037", "magellan-nadex-cricket-20261208-105003"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the list:\n%s\nwant the runs in the order:\n%s", out.String(), strings.Join(want, "\n"))
+	}
+}
