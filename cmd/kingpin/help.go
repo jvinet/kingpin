@@ -198,8 +198,10 @@ var pages = map[string]page{
 	"answer": {
 		summary: "Answer the questions a run is waiting on",
 		usage:   []string{"[flags]"},
-		about: "Opens your editor on the open questions, each with the lead's " +
-			"recommendation. An answer left blank takes the recommendation.",
+		about: "Opens your editor on the open questions, after the lead's reply that " +
+			"asked them, each with its options under their letters and the lead's " +
+			"recommendation. A letter picks that option, and an answer left blank " +
+			"takes the recommendation.",
 		groups:   []group{{title: "Flags", flags: []string{"run", "file", "defaults"}}},
 		examples: []string{"kingpin answer --run 123-fix-login", "kingpin answer --run 123-fix-login --defaults"},
 	},

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/pinpredict/kingpin/internal/run"
@@ -54,27 +55,35 @@ func RenderQuestions(p *run.Pending) string {
 	var b strings.Builder
 	for i, q := range p.Questions {
 		if i > 0 {
-			b.WriteString("\n")
+			b.WriteString("\n\n")
 		}
-		num := fmt.Sprintf("%d. ", i+1)
-		hang := strings.Repeat(" ", len(num))
-		for k, para := range paragraphs(q.Question) {
-			if k == 0 {
-				b.WriteString(num + para + "\n")
-			} else {
-				b.WriteString(hang + para + "\n")
-			}
-		}
-		for k := range q.Options {
-			fmt.Fprintf(&b, "%s%s. %s\n", hang, status.Letter(k), oneLine(q.Option(k)))
-		}
-		b.WriteString(hang + "Recommended: " + Recommended(q) + "\n")
-		b.WriteString(hang + CostLine(q) + "\n")
+		b.WriteString(RenderQuestion(i+1, q))
 		if i < len(p.Auto) && p.Auto[i] != nil {
-			b.WriteString(hang + "Unattended: kingpin took the recommendation.\n")
+			b.WriteString("\n" + strings.Repeat(" ", len(strconv.Itoa(i+1))+2) + "Unattended: kingpin took the recommendation.")
 		}
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return b.String()
+}
+
+// RenderQuestion lays out question n of a set as RenderQuestions does, with
+// no newline after its last line.
+func RenderQuestion(n int, q status.Question) string {
+	var b strings.Builder
+	num := strconv.Itoa(n) + ". "
+	hang := strings.Repeat(" ", len(num))
+	for k, para := range paragraphs(q.Question) {
+		if k == 0 {
+			b.WriteString(num + para + "\n")
+		} else {
+			b.WriteString(hang + para + "\n")
+		}
+	}
+	for k := range q.Options {
+		fmt.Fprintf(&b, "%s%s. %s\n", hang, status.Letter(k), oneLine(q.Option(k)))
+	}
+	b.WriteString(hang + "Recommended: " + Recommended(q) + "\n")
+	b.WriteString(hang + CostLine(q))
+	return b.String()
 }
 
 // Recommended is what the lead recommends, on one line: the option's letter

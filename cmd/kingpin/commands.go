@@ -452,7 +452,7 @@ func cmdAnswer(_ context.Context, args []string) int {
 		if !isTerminal(os.Stdin) {
 			return errf("answer", "$EDITOR needs a terminal: pass --file or --defaults")
 		}
-		text, err := edit(st.Repo, "answers.md", answersTemplate(p))
+		text, err := edit(st.Repo, "answers.md", answersFile(dir, p))
 		if err != nil {
 			return errf("answer", "%v", err)
 		}

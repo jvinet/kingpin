@@ -14,28 +14,28 @@ import (
 // below it.
 const answerMark = "Your answer (blank takes the recommendation):"
 
-// answersTemplate is the file `kingpin answer` opens in the editor: each open
-// question under a "## n." heading, numbered as the lead numbered them, with
-// room for its answer.
-func answersTemplate(p *run.Pending) string {
+// answersTemplate is the file `kingpin answer` opens in the editor: the
+// lead's reply that asked, quoted, for the questions refer to it; then each
+// open question under a "## n." heading, numbered as the lead numbered them
+// and laid out as everywhere else, with room for its answer.
+func answersTemplate(p *run.Pending, reply string) string {
 	var b strings.Builder
+	if reply = strings.TrimSpace(reply); reply != "" {
+		// Quoted, so that no line of it reads as a question's heading.
+		b.WriteString("> The lead's reply, which its questions refer to:\n>\n")
+		for _, l := range strings.Split(reply, "\n") {
+			b.WriteString(strings.TrimRight("> "+l, " \t") + "\n")
+		}
+		b.WriteString("\n")
+	}
 	for _, i := range p.Open() {
-		q := p.Questions[i]
-		fmt.Fprintf(&b, "## %d. %s\n\n", i+1, strings.TrimSpace(q.Question))
-		if len(q.Options) > 0 {
-			fmt.Fprintf(&b, "Options: %s\n", strings.Join(q.Options, " | "))
-		}
-		fmt.Fprintf(&b, "Recommendation: %s\n", strings.TrimSpace(q.Recommendation))
-		cost := "A wrong guess is " + q.Cost + " to undo"
-		if q.Why != "" {
-			cost += ": " + strings.TrimSpace(q.Why)
-		}
-		fmt.Fprintf(&b, "%s.\n\n%s\n\n\n", strings.TrimSuffix(cost, "."), answerMark)
+		fmt.Fprintf(&b, "## %s\n\n%s\n\n\n", flow.RenderQuestion(i+1, p.Questions[i]), answerMark)
 	}
 	b.WriteString(flow.Scissors + "\n")
 	b.WriteString("# Answer each question below its \"" + answerMark + "\" line.\n")
-	b.WriteString("# An answer left blank takes the lead's recommendation. Everything from the\n")
-	b.WriteString("# line above down is dropped. Delete every heading to send no answers.\n")
+	b.WriteString("# A letter picks that option, and an answer left blank takes the lead's\n")
+	b.WriteString("# recommendation. Everything from the line above down is dropped. Delete\n")
+	b.WriteString("# every heading to send no answers.\n")
 	if auto := len(p.Questions) - len(p.Open()); auto > 0 {
 		fmt.Fprintf(&b, "#\n# kingpin took the recommendation on %d question(s) marked cheap to undo:\n", auto)
 		for i, q := range p.Questions {
@@ -45,6 +45,16 @@ func answersTemplate(p *run.Pending) string {
 		}
 	}
 	return b.String()
+}
+
+// answersFile is the answers file for the set p of the run in dir, with the
+// reply that asked it when the run directory still has it.
+func answersFile(dir *run.Dir, p *run.Pending) string {
+	reply := ""
+	if set, err := flow.LoadQuestions(dir, p.N); err == nil {
+		reply = set.Reply
+	}
+	return answersTemplate(p, reply)
 }
 
 var answerHeading = regexp.MustCompile(`(?m)^## (\d+)\.`)
@@ -84,6 +94,9 @@ func parseAnswers(p *run.Pending, text string) ([]run.Answer, error) {
 			return nil, fmt.Errorf("question %d is missing: answer every question, or delete every heading to send none", i+1)
 		}
 		delete(got, i+1)
+		if bad := p.Questions[i].CheckAnswer(a); bad != "" {
+			return nil, fmt.Errorf("question %d: %s", i+1, bad)
+		}
 		out = append(out, run.Answer{Answer: a, Default: a == ""})
 	}
 	for n := range got {

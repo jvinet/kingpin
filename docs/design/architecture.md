@@ -1225,9 +1225,14 @@ answers in one of three ways:
   the lead's recommendation. A letter that names none of the options is refused,
   as a slip rather than an answer;
 - with `kingpin answer`, from any terminal, which opens the questions in `$EDITOR`
-  the way `git commit` opens a message; an answer left blank takes the lead's
-  recommendation. The answers go to the run directory, so this works when no loop
-  is running too: the next loop delivers them;
+  the way `git commit` opens a message: the lead's reply that asked them first,
+  each line quoted with `>` so that none reads as a question's heading, then each
+  open question under a `## n.` heading, laid out as everywhere else. A letter
+  picks that option, an answer left blank takes the lead's recommendation, and a
+  letter that names none of the options is refused, and the file kept as a draft.
+  The line each answer goes under is unchanged, because `--file` reads the same
+  format. The answers go to the run directory, so this works when no loop is
+  running too: the next loop delivers them;
 - by taking over: `:takeover lead` in the view, or `/takeover lead` at the
   console, opens the lead's session in its own harness, to
   talk it through (see [Watching and steering a run](#watching-and-steering-a-run)).

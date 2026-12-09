@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -244,9 +245,25 @@ func TestAnswerWithNoLoopRunning(t *testing.T) {
 	if err := dir.Save(st); err != nil {
 		t.Fatal(err)
 	}
-	tmpl := answersTemplate(st.Waiting)
+	tmpl := answersFile(dir, st.Waiting)
 	if strings.Contains(tmpl, "## 2.") || !strings.Contains(tmpl, "## 1. Which store?") || !strings.Contains(tmpl, "## 3. Which port?") {
 		t.Fatalf("the template does not hold exactly the open questions:\n%s", tmpl)
+	}
+	if strings.Contains(tmpl, "> ") {
+		t.Fatalf("a reply shows that the run directory does not hold:\n%s", tmpl)
+	}
+	// With the set's files, the file starts with the reply that asked.
+	if err := dir.WriteJSON(filepath.Join(dir.QuestionsDir(2), "questions.json"), st.Waiting.Questions); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir.TurnDir(2), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir.TurnDir(2), "reply.md"), []byte("Three decisions.\n\n```json\n{\"status\":\"questions\"}\n```"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := answersFile(dir, st.Waiting); !strings.HasPrefix(got, "> The lead's reply, which its questions refer to:\n>\n> Three decisions.\n\n## 1. Which store?") {
+		t.Fatalf("the file does not start with the reply:\n%s", got)
 	}
 	filled := strings.Replace(tmpl, answerMark+"\n", answerMark+"\npostgres, because it is there\n", 1)
 	f := filepath.Join(t.TempDir(), "answers.md")
@@ -264,9 +281,46 @@ func TestAnswerWithNoLoopRunning(t *testing.T) {
 	}
 }
 
+// The answers file quotes the lead's reply, which the questions refer to,
+// so that none of its lines reads as a question's heading; lays each open
+// question out as everywhere else; and reads a letter that names none of
+// the options as a slip.
+func TestAnswersTemplate(t *testing.T) {
+	p := &run.Pending{N: 1, Questions: []status.Question{
+		{Question: "Which store?", Options: []string{"(a) postgres", "sqlite"}, Recommended: "B", Recommendation: "it is there", Cost: status.Cheap},
+		{Question: "Which port?", Recommendation: "8080", Cost: status.Expensive, Why: "clients pin it."},
+	}}
+	tmpl := answersTemplate(p, "I read the issue.\n\n## 1. What I found\n\nThe cache is cold.")
+	for _, want := range []string{
+		"> The lead's reply, which its questions refer to:\n>\n> I read the issue.\n>\n> ## 1. What I found\n>\n> The cache is cold.\n\n## 1. Which store?\n",
+		"## 1. Which store?\n   A. postgres\n   B. sqlite\n   Recommended: B — it is there\n   A wrong guess is cheap to undo.\n\n" + answerMark + "\n",
+		"## 2. Which port?\n   Recommended: 8080\n   A wrong guess is expensive to undo: clients pin it.\n\n" + answerMark + "\n",
+		"# A letter picks that option",
+	} {
+		if !strings.Contains(tmpl, want) {
+			t.Errorf("the template lacks %q:\n%s", want, tmpl)
+		}
+	}
+	answer := func(first, second string) string {
+		filled := strings.Replace(tmpl, answerMark+"\n\n\n## 2.", answerMark+"\n"+first+"\n\n## 2.", 1)
+		return strings.Replace(filled, answerMark+"\n\n\n"+flow.Scissors, answerMark+"\n"+second+"\n\n"+flow.Scissors, 1)
+	}
+	got, err := parseAnswers(p, answer("a", "9090"))
+	if want := []run.Answer{{Answer: "a"}, {Answer: "9090"}}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("answers %+v, %v; want %+v", got, err, want)
+	}
+	if _, err := parseAnswers(p, answer("c", "")); err == nil || err.Error() != "question 1: there is no option C: the options are A to B, or answer in your own words" {
+		t.Errorf("a letter that names no option: %v", err)
+	}
+	// A question with no options takes a letter as an answer.
+	if got, err := parseAnswers(p, answer("", "c")); err != nil || got[1].Answer != "c" || !got[0].Default {
+		t.Errorf("a letter for a question with no options: %+v, %v", got, err)
+	}
+}
+
 func TestParseAnswers(t *testing.T) {
 	p := &run.Pending{N: 1, Questions: []status.Question{{Question: "A?", Recommendation: "x", Cost: status.Expensive}, {Question: "B?", Recommendation: "y", Cost: status.Expensive}}}
-	tmpl := answersTemplate(p)
+	tmpl := answersTemplate(p, "")
 	got, err := parseAnswers(p, strings.Replace(tmpl, answerMark+"\n\n\n## 2.", answerMark+"\n\nfirst\nline two\n\n## 2.", 1))
 	if err != nil || len(got) != 2 || got[0].Answer != "first\nline two" || got[0].Default || !got[1].Default {
 		t.Fatalf("%+v, %v", got, err)
