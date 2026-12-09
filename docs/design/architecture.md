@@ -477,6 +477,13 @@ strings. The correction named only the first of them, and the corrected reply th
 failed on its work list, whose items used field names of their own: a second
 failure, on a problem that the first correction never mentioned.
 
+Beside a problem, the correction also names each field kingpin does not read, with
+the fields it does: `work[1]: kingpin does not read "owner" or "title"; it reads
+"piece", "by" and "why"`. Such a field is no problem in itself, and a status that
+is otherwise valid is taken as it is. Beside a problem it may be the cause. In
+that run each piece had `title` for `piece` and `owner` for `by`, and kingpin said
+only `work[1]: no piece` and `work[1]: "by" must be "lead" or "sidekick", not ""`.
+
 One format serves every harness. claude's `--json-schema` is not used. Measured: it
 works on each turn of a resumed session, but the reply is then the JSON alone,
 without the text that a brief, a report and a review consist of, and claude would

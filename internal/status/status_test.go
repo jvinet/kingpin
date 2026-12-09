@@ -290,3 +290,28 @@ func TestEveryCheckRunsPastAWrongType(t *testing.T) {
 		}
 	}
 }
+
+// A field kingpin does not read is named beside a problem, which it may
+// explain, and is no problem of its own. On 2026-12-09 a lead whose session
+// had compacted its history named each piece's fields "title" and "owner",
+// and kingpin's correction said only that each had no piece and no "by".
+func TestUnreadFieldsAreNamedBesideAProblem(t *testing.T) {
+	ready := func(body string) Reply {
+		return parse(t, "The plan.\n```json\n{\"status\":\"ready\","+body+"}\n```")
+	}
+	_, p := CheckReady(ready(`"plan":"x","work":[{"id":"W0","title":"the parser","owner":"sidekick"},`+
+		`{"Piece":"the docs","BY":"lead","why":"one line"}]`), true)
+	want := []string{
+		`work[1]: no piece`,
+		`work[1]: "by" must be "lead" or "sidekick", not ""`,
+		`work[1]: kingpin does not read "id", "owner" or "title"; it reads "piece", "by" and "why"`,
+		`ready: kingpin does not read "plan"; it reads "status", "work" and "decisions"`,
+	}
+	if !slices.Equal(p, want) {
+		t.Errorf("problems\n%q, want\n%q", p, want)
+	}
+	s, p := CheckReady(ready(`"plan":"x","work":[{"piece":"the parser","by":"sidekick","owner":"me"}]`), true)
+	if len(p) != 0 || len(s.Work) != 1 {
+		t.Errorf("a valid status with fields kingpin does not read: %+v %v", s, p)
+	}
+}

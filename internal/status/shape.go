@@ -17,12 +17,24 @@ type Shape struct {
 	// path in the block: `decisions[1]: a string, where kingpin reads an
 	// object: {"decision": "...", "why": "..."}`.
 	Wrong []string
+	// Unread has a note for each object with fields kingpin does not read:
+	// `work[1]: kingpin does not read "owner" or "title"; it reads "piece",
+	// "by" and "why"`.
+	Unread []string
 }
 
 // Problems puts a status's problems together: its values of the wrong type
-// first, then what the status's own checks found.
+// first, then what the status's own checks found, and then, when there is a
+// problem, the fields kingpin does not read. Such a field is no problem in
+// itself, and a status that is otherwise valid is taken as it is. Beside a
+// problem it may be the cause: a field the worker named in its own words, so
+// that kingpin finds the field it reads empty.
 func (s Shape) Problems(checks []string) []string {
-	return append(slices.Clip(s.Wrong), checks...)
+	p := append(slices.Clip(s.Wrong), checks...)
+	if len(p) > 0 {
+		p = append(p, s.Unread...)
+	}
+	return p
 }
 
 // Decode reads the status block into v, a pointer to a status's struct. A
@@ -30,24 +42,26 @@ func (s Shape) Problems(checks []string) []string {
 // of the block is still read, so that the status's own checks run on the rest:
 // a worker hears of every problem in one correction. json.Unmarshal names only
 // the first value it skips, so the block is walked against v's type for all of
-// them.
+// them. The walk also finds the fields kingpin does not read.
 func (r Reply) Decode(v any) Shape {
 	err := json.Unmarshal(r.Raw, v)
-	if err == nil {
-		return Shape{}
-	}
-	var w walk
+	w := walk{top: r.Name}
 	var block any
 	d := json.NewDecoder(bytes.NewReader(r.Raw))
 	d.UseNumber()
 	if d.Decode(&block) == nil {
 		w.value("", block, reflect.TypeOf(v).Elem())
 	}
-	if len(w.wrong) == 0 {
+	shape := Shape{Unread: w.unread}
+	switch {
+	case err == nil:
+	case len(w.wrong) == 0:
 		// The walk found nothing that json.Unmarshal did: say what it says.
-		return Shape{Wrong: []string{fmt.Sprintf("the %s status does not have the required shape: %v", r.Name, err)}}
+		shape.Wrong = []string{fmt.Sprintf("the %s status does not have the required shape: %v", r.Name, err)}
+	default:
+		shape.Wrong = w.wrong
 	}
-	return Shape{Wrong: w.wrong}
+	return shape
 }
 
 // walk checks a value decoded from a status block against the type that
@@ -55,7 +69,9 @@ func (r Reply) Decode(v any) Shape {
 // names a field in any case, and null is a value of every type. No status
 // embeds a struct or has a map, so the walk follows no rule for either.
 type walk struct {
-	wrong []string
+	top    string // the status's name, which names the block's top level
+	wrong  []string
+	unread []string
 }
 
 // value checks v, at path in the block, against type t.
@@ -101,16 +117,49 @@ func (w *walk) value(path string, v any, t reflect.Type) {
 }
 
 // object checks obj, at path in the block, against the fields of struct type
-// t, in the order of the fields.
+// t, in the order of the fields, and notes the keys that name none of them.
 func (w *walk) object(path string, obj map[string]any, t reflect.Type) {
 	keys := slices.Sorted(maps.Keys(obj))
-	for _, f := range fields(t) {
+	fs := fields(t)
+	read := map[string]bool{}
+	for _, f := range fs {
 		for _, k := range keys {
 			if strings.EqualFold(k, f.name) {
+				read[k] = true
 				w.value(join(path, f.name), obj[k], f.typ)
 			}
 		}
 	}
+	var unread []string
+	for _, k := range keys {
+		if !read[k] {
+			unread = append(unread, k)
+		}
+	}
+	if len(unread) == 0 {
+		return
+	}
+	names := make([]string, len(fs))
+	for i, f := range fs {
+		names[i] = f.name
+	}
+	at := path
+	if at == "" {
+		at = w.top
+	}
+	w.unread = append(w.unread, fmt.Sprintf("%s: kingpin does not read %s; it reads %s", at, quoted(unread, "or"), quoted(names, "and")))
+}
+
+// quoted names words in quotes, as a list in a sentence: `"a", "b" or "c"`.
+func quoted(words []string, conj string) string {
+	q := make([]string, len(words))
+	for i, w := range words {
+		q[i] = strconv.Quote(w)
+	}
+	if len(q) < 2 {
+		return strings.Join(q, "")
+	}
+	return strings.Join(q[:len(q)-1], ", ") + " " + conj + " " + q[len(q)-1]
 }
 
 // field is a field of a status's struct, by its name in the block.
