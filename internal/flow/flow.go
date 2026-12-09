@@ -361,24 +361,12 @@ func RemoveWorktreeIfDone(ctx context.Context, st *run.State, d Deps) string {
 	if _, err := os.Stat(st.Worktree); err != nil {
 		return "the worktree " + st.Worktree + " is already gone"
 	}
-	g := d.Git(st.Worktree)
-	porcelain, err := g.Status(ctx)
-	if err != nil {
-		return fmt.Sprintf("kept the worktree %s: git status failed: %v", st.Worktree, err)
-	}
-	if porcelain != "" {
-		return fmt.Sprintf("kept the worktree %s: it has uncommitted changes:\n%s", st.Worktree, porcelain)
-	}
-	n, err := g.Unpushed(ctx, st.Branch, st.Base)
-	if err != nil {
-		return fmt.Sprintf("kept the worktree %s: could not tell whether it is pushed: %v", st.Worktree, err)
-	}
-	if n > 0 {
-		return fmt.Sprintf("kept the worktree %s: %d commit(s) on it are not pushed", st.Worktree, n)
+	if why := WhyWorktreeStays(ctx, st, d); why != "" {
+		return fmt.Sprintf("kept the worktree %s: %s", st.Worktree, why)
 	}
 	// The commit those checks were made on: the branch is deleted only while
 	// it is still there.
-	head, headErr := g.Head(ctx)
+	head, headErr := d.Git(st.Worktree).Head(ctx)
 	if err := d.RemoveWorktree(ctx, st.Repo, st.Worktree); err != nil {
 		return fmt.Sprintf("kept the worktree %s: removing it failed: %v", st.Worktree, err)
 	}
@@ -392,6 +380,28 @@ func RemoveWorktreeIfDone(ctx context.Context, st *run.State, d Deps) string {
 		return fmt.Sprintf("removed the worktree %s; deleting the branch %s failed: %v", st.Worktree, st.Branch, err)
 	}
 	return fmt.Sprintf("removed the worktree %s and the local branch %s: origin has all its commits", st.Worktree, st.Branch)
+}
+
+// WhyWorktreeStays says why RemoveWorktreeIfDone would keep a run's worktree,
+// which is there: something in it is uncommitted or unpushed, or git could
+// not tell. It is "" when the worktree would go. It changes nothing.
+func WhyWorktreeStays(ctx context.Context, st *run.State, d Deps) string {
+	g := d.Git(st.Worktree)
+	porcelain, err := g.Status(ctx)
+	if err != nil {
+		return fmt.Sprintf("git status failed: %v", err)
+	}
+	if porcelain != "" {
+		return "it has uncommitted changes:\n" + porcelain
+	}
+	n, err := g.Unpushed(ctx, st.Branch, st.Base)
+	if err != nil {
+		return fmt.Sprintf("could not tell whether it is pushed: %v", err)
+	}
+	if n > 0 {
+		return fmt.Sprintf("%d commit(s) on it are not pushed", n)
+	}
+	return ""
 }
 
 // ClosePRNote tells a person how to close the PR of a ship run they
