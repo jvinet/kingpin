@@ -22,10 +22,11 @@ const (
 // codeRand is where codes come from; a test replaces it.
 var codeRand io.Reader = rand.Reader
 
-// NewCode returns a code that no run under root has, so a code names one run
-// for as long as its directory is kept, after the run has ended too. Two runs
-// created at the same moment could draw the same code, about once in a
-// million: --run then refuses it as naming two runs, and lists both.
+// NewCode returns a code that no run under root has, and that no run Delete
+// deleted had, so a code names one run for good: a code still in a person's
+// scrollback, or in $KINGPIN_RUN, never names a later run. Two runs created
+// at the same moment could draw the same code, about once in a million: --run
+// then refuses it as naming two runs, and lists both.
 func NewCode(root string) (string, error) {
 	runs, err := scan(root)
 	if err != nil {
@@ -34,6 +35,13 @@ func NewCode(root string) (string, error) {
 	taken := map[string]bool{}
 	for _, r := range runs {
 		taken[strings.ToUpper(r.code)] = true
+	}
+	retired, err := readRetired(root)
+	if err != nil {
+		return "", err
+	}
+	for code := range retired {
+		taken[code] = true
 	}
 	return newCode(codeRand, taken)
 }

@@ -14,6 +14,9 @@
 // Only the loop writes run.json, sessions.json and events.jsonl. Every other
 // kingpin process reads them, and writes only to inbox/, by renaming a
 // finished file into place, so the loop never reads half a message.
+//
+// Beside the run directories, retired-codes lists the codes of the runs that
+// kingpin prune deleted, which NewCode never draws again.
 package run
 
 import (
@@ -285,6 +288,9 @@ func Find(root, query string) (*Dir, error) {
 	}
 	switch len(hits) {
 	case 0:
+		if id := retiredID(root, query); id != "" {
+			return nil, fmt.Errorf("no run matches %q under %s: kingpin prune deleted %s, the run with that code", query, root, id)
+		}
 		return nil, fmt.Errorf("no run matches %q under %s", query, root)
 	case 1:
 		return Open(root, hits[0].id)
@@ -323,8 +329,9 @@ type entry struct {
 
 // scan reads every run under root, oldest first: by when it was created, and
 // by ID among runs created at the same instant. A directory is a run when it
-// holds run.json. A run.json that does not parse gives no code and no time,
-// so its run sorts first, and kingpin status shows the error.
+// holds run.json and its name does not start with a dot, which marks a run
+// that Delete is removing. A run.json that does not parse gives no code and
+// no time, so its run sorts first, and kingpin status shows the error.
 func scan(root string) ([]entry, error) {
 	ents, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -335,7 +342,7 @@ func scan(root string) ([]entry, error) {
 	}
 	var runs []entry
 	for _, e := range ents {
-		if !e.IsDir() {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
 		path := filepath.Join(root, e.Name(), "run.json")
