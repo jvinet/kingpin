@@ -23,6 +23,13 @@ type timeline struct {
 	turns  map[int]*row
 	open   *row // the turn that started and has not ended: events with no turn join it
 
+	// calls counts the tool calls that follow an event, by its index, up to
+	// the next event that is neither a tool call nor a result: with the tool
+	// calls hidden, the events pane shows the count on that event's row.
+	// caller is the event that the tool calls being added follow, or -1.
+	calls  map[int]int
+	caller int
+
 	// Where an event that carries no step stands, for a run recorded before
 	// events carried one: the step the last step event entered, and the
 	// round worked out from the steps since.
@@ -70,7 +77,7 @@ func (r *row) id() string {
 }
 
 func newTimeline() *timeline {
-	return &timeline{byKey: map[string]*group{}, turns: map[int]*row{}}
+	return &timeline{byKey: map[string]*group{}, turns: map[int]*row{}, calls: map[int]int{}, caller: -1}
 }
 
 // roundSteps are the steps that make up a round.
@@ -85,6 +92,17 @@ var briefPurpose = regexp.MustCompile(`^brief (\d+) from the lead`)
 func (tl *timeline) add(e harness.Event) int {
 	i := len(tl.events)
 	tl.events = append(tl.events, e)
+	switch e.Kind {
+	case harness.KindToolCall:
+		if tl.caller >= 0 {
+			tl.calls[tl.caller]++
+		}
+	case harness.KindToolResult:
+		// A result goes with its call: the calls after it count on the
+		// same row.
+	default:
+		tl.caller = i
+	}
 	step, round := tl.place(e)
 	switch e.Kind {
 	case flow.KindLoop, flow.KindStopped, flow.KindEnded:

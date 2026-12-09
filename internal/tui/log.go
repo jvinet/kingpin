@@ -39,7 +39,9 @@ type logPane struct {
 	filter table.RowFilter
 	expr   string
 	// hideTools leaves the tool calls and their results out, so that what
-	// the workers say reads on its own.
+	// the workers say reads on its own. A row that tool calls follow then
+	// ends with how many ("· 2 tools"), so that a worker's "Now the tests:"
+	// does not seem to be cut off.
 	hideTools bool
 	width     int // inside the frame
 	height    int // inside the frame, the header line included
@@ -192,25 +194,50 @@ func (p *logPane) span(from, to int) int {
 
 // lineCount is how many lines row i takes.
 func (p *logPane) lineCount(i int) int {
-	e := p.tl.events[p.rows[i]]
-	if !p.wrap && e.Kind != flow.KindQuestions {
+	if !p.wrap && p.tl.events[p.rows[i]].Kind != flow.KindQuestions {
 		return 1
 	}
-	text, _ := console.Text(clean(e), console.Plain)
-	return len(p.split(text, 0))
+	text, tail := p.text(p.rows[i], console.Plain)
+	return len(p.split(text, tail, 0))
+}
+
+// text is the text of event ev's row, painted by paint, and the tail that
+// ends the row: with the tool calls hidden, how many follow the event.
+func (p *logPane) text(ev int, paint console.Painter) (text, tail string) {
+	text, _ = console.Text(clean(p.tl.events[ev]), paint)
+	if n := p.tl.calls[ev]; n > 0 && p.hideTools {
+		tail = paint(toolCount(n), console.StyleDim)
+	}
+	return text, tail
+}
+
+// toolCount is the tail of a row that n hidden tool calls follow:
+// " · 2 tools". Its spaces after the first are no-break spaces, so that a
+// wrapped row moves it to the next line whole, rather than breaking it.
+func toolCount(n int) string {
+	return " " + strings.ReplaceAll("· "+plural(n, "tool", "tools"), " ", "\u00a0")
 }
 
 // split cuts a row's text into its lines: a question set's own lines, each
 // wrapped to the room for text under its own indent, or cut to the room from
-// x cells in.
-func (p *logPane) split(text string, x int) []string {
+// x cells in. tail ends the last line. A cut line keeps its tail in view, in
+// the room's last cells, unless it would take more than half of the room.
+func (p *logPane) split(text, tail string, x int) []string {
 	w := p.textWidth()
-	var out []string
-	for _, l := range strings.Split(text, "\n") {
-		if p.wrap {
-			out = append(out, console.Wrap(l, w)...)
-		} else {
-			out = append(out, window(l, x, w))
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines))
+	for j, l := range lines {
+		end := ""
+		if j == len(lines)-1 {
+			end = tail
+		}
+		switch n := ansi.StringWidth(end); {
+		case p.wrap:
+			out = append(out, console.Wrap(l+end, w)...)
+		case n > 0 && 2*n <= w:
+			out = append(out, window(l, x, w-n)+end)
+		default:
+			out = append(out, window(l+end, x, w))
 		}
 	}
 	return out
@@ -255,10 +282,14 @@ func (p *logPane) overflow() int {
 	}
 	longest, room := 0, p.body()
 	for i := p.top; i < len(p.rows) && room > 0; i++ {
-		text, _ := console.Text(clean(p.tl.events[p.rows[i]]), console.Plain)
-		for _, l := range strings.Split(text, "\n") {
+		text, tail := p.text(p.rows[i], console.Plain)
+		lines := strings.Split(text, "\n")
+		for j, l := range lines {
 			if room == 0 {
 				break
+			}
+			if j == len(lines)-1 {
+				l += tail
 			}
 			longest = max(longest, ansi.StringWidth(l))
 			room--
@@ -286,12 +317,12 @@ func (p *logPane) lines(i int, cursor, focused bool, x int) []string {
 		bar := pen{bg: bg, bar: true}.on(nil)
 		paint = func(text string, _ console.Style) string { return bar.Render(text) }
 	}
-	text, _ := console.Text(e, paint)
+	text, tail := p.text(p.rows[i], paint)
 	tag := console.Tag(e)
 	head := paint(e.Time.Local().Format("15:04:05"), console.StyleDim) + paint(" ", console.StyleNone) +
 		pad(paint(who, console.RoleStyle(who)), who, roleWidth, paint) +
 		pad(paint(tag, console.KindStyle(e.Kind)), tag, tagWidth, paint)
-	body := p.split(text, x)
+	body := p.split(text, tail, x)
 	out := make([]string, len(body))
 	indent := paint(strings.Repeat(" ", headWidth), console.StyleNone)
 	for j, l := range body {

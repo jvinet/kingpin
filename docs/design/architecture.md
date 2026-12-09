@@ -871,6 +871,15 @@ left edge. In the timeline, `h` and `l` fold and unfold a group instead. While
 the input line has the keys, as it does when the lead asks, `esc` gives them back
 and `i` returns to the line with what was typed.
 
+**Hidden tool calls.** With the tool calls hidden, a row that tool calls follow
+ends with how many, dimmed: `Now the transform: · 2 tools`. A worker often says
+what it is about to do and ends on a colon, and its tool calls are the rest of what
+it does, so without the count the row reads as cut off, and its whole text shows
+nothing more. The count runs to the next event that is neither a tool call nor a
+result, so a turn that starts with tool calls counts them on the turn's own row.
+Unwrapped, a cut line keeps its count in view, in the last cells of its column, and
+its text scrolls sideways beside it. The filter does not match the count.
+
 **Whole texts.** An open text is wrapped to the frame, and nothing in it is cut. A
 tool call shows its argument whole, on its own lines, from the event's Input.
 

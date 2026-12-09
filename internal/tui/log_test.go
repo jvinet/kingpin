@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/pinpredict/kingpin/internal/console"
 	"github.com/pinpredict/kingpin/internal/flow"
 	"github.com/pinpredict/kingpin/internal/harness"
 	"github.com/pinpredict/kingpin/internal/profile"
@@ -367,4 +368,149 @@ func TestHidingToolCalls(t *testing.T) {
 	if got := logTexts(a); len(got) != len(all)+2 || strings.Contains(ansi.Strip(a.logTitle()), "tools hidden") {
 		t.Errorf(":tools shows them again: %d rows, title %q", len(got), ansi.Strip(a.logTitle()))
 	}
+}
+
+// With the tool calls hidden, a row that tool calls follow ends with how
+// many, up to the next event that is neither a tool call nor a result: the
+// row of what the worker said before them, or of a turn that starts with
+// them. The count is kingpin's word, dimmed, and a tool call that arrives
+// adds to it. With the tool calls shown, no row is counted.
+func TestHiddenToolCallsAreCounted(t *testing.T) {
+	f := newFixture(t).running() // turn 1 starts, and the lead says "Reading."
+	call := func(turn int, cmd string) {
+		f.log(harness.Event{Kind: harness.KindToolCall, Turn: turn, Role: profile.Lead, Tool: "Bash", Text: cmd})
+		f.log(harness.Event{Kind: harness.KindToolResult, Turn: turn, Role: profile.Lead, Tool: "Bash", Text: "ok"})
+	}
+	says := func(turn int, text string) {
+		f.log(harness.Event{Kind: harness.KindText, Turn: turn, Role: profile.Lead, Text: text})
+	}
+	call(1, "go test ./...")
+	call(1, "git diff")
+	says(1, "Now the fix:")
+	call(1, "sed -i s/a/b/ main.go")
+	says(1, "Fixed.")
+	f.log(harness.Event{Kind: flow.KindTurnEnd, Turn: 1, Role: profile.Lead, Text: "finished"})
+	f.log(harness.Event{Kind: flow.KindTurn, Turn: 2, Role: profile.Lead, Text: "Implement: do the work"})
+	call(2, "make check")
+	says(2, "It passes.")
+	a := f.app(true, 120, 40)
+	counted := func(m string) bool { return strings.Contains(m, " · ") }
+	press(a, "tab")
+	if got := messages(t, a); slices.ContainsFunc(got, counted) {
+		t.Errorf("with the tool calls shown, a row is counted:\n%s", strings.Join(got, "\n"))
+	}
+	press(a, "t")
+	want := []string{
+		"loop started at step setup, round 0",
+		"clarify",
+		"turn 1: Clarify: read the issue",
+		"Reading. · 2 tools",
+		"Now the fix: · 1 tool",
+		"Fixed.",
+		"turn 1 finished",
+		"turn 2: Implement: do the work · 1 tool",
+		"It passes.",
+	}
+	if got := messages(t, a); !slices.Equal(got, want) {
+		t.Errorf("with the tool calls hidden:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if dim := a.log.st.painter(colorBase)(toolCount(2), console.StyleDim); !strings.Contains(a.log.view(true), dim) {
+		t.Errorf("the count on a row off the cursor is not dimmed:\n%q", a.log.view(true))
+	}
+	// The filter matches what the events say, not kingpin's count.
+	press(a, "/")
+	typeIn(a, "tool")
+	press(a, "enter")
+	if got := messages(t, a); slices.ContainsFunc(got, counted) {
+		t.Errorf("the filter matches a count:\n%s", strings.Join(got, "\n"))
+	}
+	press(a, "esc")
+	call(2, "git status")
+	a.Update(changedMsg{})
+	call(2, "git log")
+	a.Update(changedMsg{})
+	if got := messages(t, a); got[len(got)-1] != "It passes. · 2 tools" {
+		t.Errorf("after two more tool calls, the last row is %q", got[len(got)-1])
+	}
+	press(a, "t")
+	if got := messages(t, a); slices.ContainsFunc(got, counted) {
+		t.Errorf("with the tool calls shown again, a row is counted:\n%s", strings.Join(got, "\n"))
+	}
+}
+
+// Unwrapped, a row too long for the pane keeps its count in view: its text
+// is cut before the count, and scrolls sideways beside it, to its end.
+func TestToolCountStaysInView(t *testing.T) {
+	var b strings.Builder
+	for i := range 150 {
+		fmt.Fprintf(&b, "%03d ", i)
+	}
+	text := strings.TrimSpace(b.String())
+	f := newFixture(t).running()
+	f.log(harness.Event{Kind: harness.KindText, Turn: 1, Role: profile.Lead, Text: text})
+	for range 3 {
+		f.log(harness.Event{Kind: harness.KindToolCall, Turn: 1, Role: profile.Lead, Tool: "Bash", Text: "go test ./..."})
+	}
+	a := f.app(true, 120, 40)
+	press(a, "tab", "t")
+	tail := " · 3 tools"
+	w, step := a.log.textWidth(), a.log.textWidth()/2
+	room := w - ansi.StringWidth(tail)
+	end := len(text) - room // how far the text scrolls: its last cell beside the count
+	for _, c := range []struct {
+		keys []string
+		want string
+	}{
+		{nil, text[:room-1] + "…" + tail},
+		{[]string{"l"}, "…" + text[step+1:step+room-1] + "…" + tail},
+		{[]string{"$"}, "…" + text[end+1:] + tail},
+		{[]string{"0"}, text[:room-1] + "…" + tail},
+	} {
+		press(a, c.keys...)
+		got := messages(t, a)
+		if msg := got[len(got)-1]; msg != c.want {
+			t.Errorf("after %v: the row shows\n%q, want\n%q", c.keys, msg, c.want)
+		}
+	}
+}
+
+// Wrapped, the count ends a row's last line, or goes to the next line whole.
+// A hidden tool call that takes the last row onto another line keeps that
+// line on the screen while the log follows the run.
+func TestToolCountWraps(t *testing.T) {
+	f := newFixture(t).running().says("filler", 60)
+	a := f.app(true, 120, 40)
+	press(a, "tab", "t", "w")
+	text := strings.Repeat("x", a.log.textWidth()-3) // fits on its line; with its count, does not
+	f.log(harness.Event{Kind: harness.KindText, Turn: 1, Role: profile.Lead, Text: text})
+	a.Update(changedMsg{})
+	if got := messages(t, a); got[len(got)-1] != text {
+		t.Fatalf("the screen ends %q, want the new row", got[len(got)-1])
+	}
+	f.log(harness.Event{Kind: harness.KindToolCall, Turn: 1, Role: profile.Lead, Tool: "Bash", Text: "go test ./..."})
+	a.Update(changedMsg{})
+	got := messages(t, a)
+	if n := len(got); got[n-2] != text || got[n-1] != "· 1 tool" {
+		t.Errorf("the screen ends\n%s\nwant the row's text, then its count on the next line", strings.Join(got[len(got)-3:], "\n"))
+	}
+}
+
+// messages is the MESSAGE column of each line on the events pane's screen,
+// a wrapped row's later lines included, as plain text with its no-break
+// spaces shown as spaces. Every line must be the pane's width.
+func messages(t *testing.T, a *App) []string {
+	t.Helper()
+	var out []string
+	for _, l := range strings.Split(a.log.view(true), "\n")[1:] { // under the header line
+		if n := ansi.StringWidth(l); n != a.log.width {
+			t.Errorf("a line is %d cells wide, want %d: %q", n, a.log.width, ansi.Strip(l))
+		}
+		l = ansi.Strip(l)
+		msg := strings.ReplaceAll(ansi.Cut(l, headWidth, ansi.StringWidth(l)), "\u00a0", " ")
+		out = append(out, strings.TrimRight(msg, " "))
+	}
+	for len(out) > 0 && out[len(out)-1] == "" {
+		out = out[:len(out)-1]
+	}
+	return out
 }

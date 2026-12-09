@@ -21,11 +21,18 @@ import (
 // many scrolls the frame's top off, and a row too wide wraps.
 func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 	f := newFixture(t).shipRun()
+	// A long row that a tool call follows, whose count stays in view when
+	// the tool calls are hidden, and a long last row, which "text" opens.
+	f.log(harness.Event{Kind: harness.KindText, Turn: 7, Role: profile.Reviewer, Text: strings.Repeat("a long call, ", 40)})
+	f.log(harness.Event{Kind: harness.KindToolCall, Turn: 7, Role: profile.Reviewer, Tool: "bash", Text: "gh pr diff"})
 	f.log(harness.Event{Kind: harness.KindText, Turn: 7, Role: profile.Reviewer, Text: strings.Repeat("a long line, ", 40)})
 	states := map[string]func(a *App){
 		"panes":       func(*App) {},
 		"log":         func(a *App) { press(a, "tab", "w") },
 		"scrolled":    func(a *App) { press(a, "tab", "$") },
+		"tools":       func(a *App) { press(a, "tab", "t") },
+		"tools/wrap":  func(a *App) { press(a, "tab", "t", "w") },
+		"tools/end":   func(a *App) { press(a, "tab", "t", "$") },
 		"help":        func(a *App) { press(a, "?") },
 		"text":        func(a *App) { press(a, "tab", "enter") },
 		"search":      func(a *App) { press(a, "tab", "enter", "/", "a") },
