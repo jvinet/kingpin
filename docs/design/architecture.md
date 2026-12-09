@@ -1207,7 +1207,8 @@ block of text.
 
 The questions refer to the reply that asked them: in five recorded runs, the text
 before the status ran from 12 to 35 lines, and options said "the stopgap described
-above". So the console and `kingpin watch` show that reply first, each line behind
+above". The lead's prompt asks it to give the context there and keep each question
+to the decision itself. So the console and `kingpin watch` show that reply first, each line behind
 a bar (`│`), and then the questions. `kingpin status` shows the open questions
 after its columns, without the reply, and its `last` row gives a question set's
 event as one line. Each of them wraps a line under its own indent, its number or

@@ -42,9 +42,11 @@ const questionsFormat = "- `questions`: you need a person's decision before you 
 	"  letters A, B, C, … in their order, so do not label them yourself. When you\n" +
 	"  recommend one of them, give its letter in `recommended` and say why in\n" +
 	"  `recommendation`; for a question with no options, `recommendation` is the\n" +
-	"  answer you recommend. The answers are your next turn, and an option a person\n" +
-	"  picks comes back as its letter and its text. There is no other way to reach\n" +
-	"  a person: ask only through this status.\n\n" +
+	"  answer you recommend. A person reads your reply's text just before the\n" +
+	"  questions, so give the context there, and keep each question to the decision\n" +
+	"  itself. The answers are your next turn, and an option a person picks comes\n" +
+	"  back as its letter and its text. There is no other way to reach a person:\n" +
+	"  ask only through this status.\n\n" +
 	"  ```json\n" +
 	"  {\"status\": \"questions\", \"questions\": [\n" +
 	"    {\"question\": \"...\", \"options\": [\"...\", \"...\"], \"recommended\": \"A\",\n" +
