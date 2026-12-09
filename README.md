@@ -222,8 +222,9 @@ sidekick's work on it, or round 2 to see that round's review and fix.
   arrow keys) scroll it sideways, `0` and `$` go to its start and its end, and `w`
   wraps every line instead.
 - `i` starts a message for the lead (`@sidekick …` for the sidekick). When the
-  lead asks questions, the input line takes your answers one at a time; an empty
-  answer takes the lead's recommendation.
+  lead asks questions, the input line takes your answers one at a time: a letter
+  picks that option, and an empty answer takes the lead's recommendation. `enter`
+  on the questions shows them whole, after the lead's reply that asked them.
 - Ctrl-C stops the running turn; after that, Enter continues it and a message
   continues it with your message. A second Ctrl-C leaves the run for
   `kingpin resume`.
