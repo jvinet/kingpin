@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -137,6 +139,12 @@ func (f *fixture) shipRun() *fixture {
 // asking logs a clarify turn that ends on two questions, and leaves the run
 // waiting on them.
 func (f *fixture) asking() *fixture {
+	return f.askingAfter("Two things are unclear.")
+}
+
+// askingAfter is asking, with the lead's reply text before its status.
+func (f *fixture) askingAfter(reply string) *fixture {
+	f.t.Helper()
 	f.step = flow.StepSetup
 	f.log(harness.Event{Kind: flow.KindLoop, Text: "loop started at step setup, round 0"})
 	f.in(flow.StepClarify, 0).turn(1, profile.Lead, "Clarify: read the issue", "Two things are unclear.", "questions", time.Minute)
@@ -144,7 +152,18 @@ func (f *fixture) asking() *fixture {
 		{Question: "Keep the old API?", Options: []string{"keep it", "drop it"}, Recommendation: "keep it", Cost: status.Cheap},
 		{Question: "Which error code?", Recommendation: "401", Cost: status.Expensive},
 	}}
-	f.log(harness.Event{Kind: flow.KindQuestions, Role: profile.Lead, Text: flow.RenderQuestions(p)})
+	// The set's files, as the loop writes them.
+	if err := f.dir.WriteJSON(filepath.Join(f.dir.QuestionsDir(1), "questions.json"), p.Questions); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.MkdirAll(f.dir.TurnDir(1), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	block := "```json\n{\"status\":\"questions\"}\n```"
+	if err := os.WriteFile(filepath.Join(f.dir.TurnDir(1), "reply.md"), []byte(reply+"\n\n"+block), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	f.log(harness.Event{Kind: flow.KindQuestions, Role: profile.Lead, Text: flow.RenderQuestions(p), Questions: 1})
 	f.st.Status, f.st.Waiting, f.st.Step = run.Waiting, p, flow.StepClarify
 	f.save()
 	return f

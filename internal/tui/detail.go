@@ -14,7 +14,9 @@ import (
 	"github.com/pinpredict/kingpin/internal/flow"
 	"github.com/pinpredict/kingpin/internal/harness"
 	"github.com/pinpredict/kingpin/internal/highlight"
+	"github.com/pinpredict/kingpin/internal/markdown"
 	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/pinpredict/kingpin/internal/status"
 )
 
 // detail shows one text whole, in place of the two panes: an event's text,
@@ -28,6 +30,9 @@ type detail struct {
 	view  *tail.Model
 	lines func(width int) []string // the text, laid out for a width
 	width int                      // the width it is laid out for
+	// start is the line the text opens at, laid out for a width; nil opens
+	// it at its top.
+	start func(width int) int
 }
 
 func newDetail(st *styles, title, crumb string, lines func(width int) []string) *detail {
@@ -75,16 +80,23 @@ func (d *detail) resize(w, h int) {
 	d.view.Resize(w, h)
 	if first {
 		d.view.HandleScrollKey("g")
+		if d.start != nil {
+			// The view scrolls a line at a time, and stops at the end.
+			for range d.start(w) {
+				d.view.HandleScrollKey("j")
+			}
+		}
 	}
 }
 
 // eventDetail is an event's whole text, under a line that says what it is.
 // A tool call shows its argument whole, as the worker wrote it, colored in
 // its language. What a worker writes for a person, its words, its plan and
-// its questions, is Markdown. The rest is shown as it is: a tool's output,
-// or kingpin's own words, would not read as Markdown, where a line that
-// starts with # is a heading.
-func eventDetail(st *styles, e harness.Event) *detail {
+// its questions, is Markdown, and a question set is laid out from its files
+// in d, after the reply that asked it (questionsDetail). The rest is shown
+// as it is: a tool's output, or kingpin's own words, would not read as
+// Markdown, where a line that starts with # is a heading.
+func eventDetail(st *styles, d *run.Dir, e harness.Event) *detail {
 	raw := e
 	e = clean(e)
 	who := e.Role
@@ -122,6 +134,11 @@ func eventDetail(st *styles, e harness.Event) *detail {
 		return newDetail(st, title, "event", fixed(st.code(spans)))
 	case harness.KindText, flow.KindPlan, flow.KindQuestions:
 		head := st.code(plainText(strings.TrimSuffix(lead, "\n")))
+		if e.Kind == flow.KindQuestions && e.Questions > 0 {
+			if set, err := flow.LoadQuestions(d, e.Questions); err == nil {
+				return questionsDetail(st, title, head, set)
+			}
+		}
 		text := markdownText(st, strings.TrimSpace(body))
 		return newDetail(st, title, "event", func(width int) []string { return slices.Concat(head, text(width)) })
 	case flow.KindTurn, flow.KindTurnEnd, harness.KindUsage, flow.KindSteer:
@@ -130,6 +147,84 @@ func eventDetail(st *styles, e harness.Event) *detail {
 		body, _ = console.Text(e, console.Plain)
 	}
 	return newDetail(st, title, "event", fixed(st.code(plainText(lead+strings.TrimSpace(body)))))
+}
+
+// questionsDetail is a question set's whole text: the event's head line, the
+// lead's reply that asked, which the questions refer to, and then each
+// question with its options under their letters, the recommendation and
+// what a wrong guess would cost. It is laid out at most console.Measure
+// wide, and opens where the questions start, after the reply.
+func questionsDetail(st *styles, title string, head []string, set *flow.QuestionSet) *detail {
+	md := func(s string) string { return strings.ToValidUTF8(safeTabs(strings.TrimSpace(s)), "\uFFFD") }
+	reply := md(set.Reply)
+	qs := set.Pending.Questions
+	start := 0
+	lines := func(width int) []string {
+		w := min(width, console.Measure)
+		out := slices.Clone(head) // it ends with a blank line
+		if reply != "" {
+			out = append(append(out, st.markdown(reply, w)...), "")
+		}
+		// The heading is laid out apart from the reply, so the rule that
+		// Markdown draws over a heading after text is drawn here.
+		start = len(out)
+		out = append(out, st.markdownLine(markdown.SeparatorLine(w)), "")
+		out = append(out, st.markdown("## The lead asks "+plural(len(qs), "question", "questions"), w)...)
+		for i, q := range qs {
+			out = append(append(out, ""), st.markdown(fmt.Sprintf("### Question %d of %d", i+1, len(qs)), w)...)
+			out = append(append(out, ""), st.markdown(md(q.Question), w)...)
+			if len(q.Options) > 0 {
+				out = append(append(out, ""), st.options(q, w)...)
+			}
+			out = append(append(out, ""), st.markdown("**Recommended:** "+md(flow.Recommended(q)), w)...)
+			out = append(append(out, ""), st.markdown(md(flow.CostLine(q)), w)...)
+			if i < len(set.Pending.Auto) && set.Pending.Auto[i] != nil {
+				out = append(append(out, ""), st.markdown("_Unattended: kingpin took the recommendation._", w)...)
+			}
+		}
+		return out
+	}
+	d := newDetail(st, title, "event", lines)
+	d.start = func(width int) int {
+		lines(width)
+		return start
+	}
+	return d
+}
+
+// optionHang is how far an option's text is indented: past its letter.
+const optionHang = "     "
+
+// options lays out a question's options, each under its letter in bold, its
+// text as Markdown hanging past the letter. When an option takes more than
+// one line, a blank line comes between two options.
+func (s *styles) options(q status.Question, width int) []string {
+	var blocks [][]string
+	wraps := false
+	for k := range q.Options {
+		text := s.markdown(strings.ToValidUTF8(safeTabs(q.Option(k)), "\uFFFD"), max(width-len(optionHang), 10))
+		if len(text) == 0 {
+			text = []string{""}
+		}
+		wraps = wraps || len(text) > 1
+		letter := s.markdownStyle(markdown.Style{Bold: true}).Render(status.Letter(k))
+		for j, l := range text {
+			if j == 0 {
+				text[j] = "  " + letter + "  " + l
+			} else {
+				text[j] = optionHang + l
+			}
+		}
+		blocks = append(blocks, text)
+	}
+	var out []string
+	for k, b := range blocks {
+		if k > 0 && wraps {
+			out = append(out, "")
+		}
+		out = append(out, b...)
+	}
+	return out
 }
 
 // turnFile is a turn's prompt.md or reply.md.

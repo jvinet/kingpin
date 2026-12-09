@@ -68,8 +68,8 @@ func RenderQuestions(p *run.Pending) string {
 		for k := range q.Options {
 			fmt.Fprintf(&b, "%s%s. %s\n", hang, status.Letter(k), oneLine(q.Option(k)))
 		}
-		b.WriteString(hang + "Recommended: " + recommended(q) + "\n")
-		b.WriteString(hang + costLine(q) + "\n")
+		b.WriteString(hang + "Recommended: " + Recommended(q) + "\n")
+		b.WriteString(hang + CostLine(q) + "\n")
 		if i < len(p.Auto) && p.Auto[i] != nil {
 			b.WriteString(hang + "Unattended: kingpin took the recommendation.\n")
 		}
@@ -77,9 +77,9 @@ func RenderQuestions(p *run.Pending) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// recommended is what the lead recommends, on one line: the option's letter
+// Recommended is what the lead recommends, on one line: the option's letter
 // and why, or, when it recommends none of the options, its answer.
-func recommended(q status.Question) string {
+func Recommended(q status.Question) string {
 	k, why := q.Recommends()
 	switch {
 	case k < 0:
@@ -90,8 +90,8 @@ func recommended(q status.Question) string {
 	return status.Letter(k) + " — " + oneLine(why)
 }
 
-// costLine says what a wrong guess would cost to undo, as a sentence.
-func costLine(q status.Question) string {
+// CostLine says what a wrong guess would cost to undo, as a sentence.
+func CostLine(q status.Question) string {
 	s := "A wrong guess is " + q.Cost + " to undo"
 	if why := oneLine(q.Why); why != "" {
 		s += ": " + why

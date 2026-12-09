@@ -240,17 +240,22 @@ func (s *styles) markdownStyle(st markdown.Style) lipgloss.Style {
 func (s *styles) markdown(text string, width int) []string {
 	var out []string
 	for _, line := range markdown.Render(text, width) {
-		var b strings.Builder
-		for _, sp := range line {
-			if sp.Style == (markdown.Style{}) {
-				b.WriteString(sp.Text)
-				continue
-			}
-			b.WriteString(s.markdownStyle(sp.Style).Render(sp.Text))
-		}
-		out = append(out, b.String())
+		out = append(out, s.markdownLine(line))
 	}
 	return out
+}
+
+// markdownLine draws a line of laid-out Markdown in mdterm's colors.
+func (s *styles) markdownLine(line markdown.Line) string {
+	var b strings.Builder
+	for _, sp := range line {
+		if sp.Style == (markdown.Style{}) {
+			b.WriteString(sp.Text)
+			continue
+		}
+		b.WriteString(s.markdownStyle(sp.Style).Render(sp.Text))
+	}
+	return b.String()
 }
 
 // tabWidth is how far apart the tab stops of a text are.

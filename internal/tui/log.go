@@ -201,13 +201,14 @@ func (p *logPane) lineCount(i int) int {
 }
 
 // split cuts a row's text into its lines: a question set's own lines, each
-// wrapped to the room for text, or cut to the room from x cells in.
+// wrapped to the room for text under its own indent, or cut to the room from
+// x cells in.
 func (p *logPane) split(text string, x int) []string {
 	w := p.textWidth()
 	var out []string
 	for _, l := range strings.Split(text, "\n") {
 		if p.wrap {
-			out = append(out, strings.Split(ansi.Wrap(l, w, ""), "\n")...)
+			out = append(out, console.Wrap(l, w)...)
 		} else {
 			out = append(out, window(l, x, w))
 		}

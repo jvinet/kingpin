@@ -104,6 +104,13 @@ const (
 
 var md = goldmark.New(goldmark.WithExtensions(extension.GFM))
 
+// SeparatorLine is the rule drawn before a level-1 or level-2 heading that
+// follows other text, laid out for width: for a heading laid out apart from
+// the text before it.
+func SeparatorLine(width int) Line {
+	return Line{{strings.Repeat("─", min(width, separatorWidth)), Style{Role: Separator}}}
+}
+
 // Render lays src out in lines that fit width, which is at least MinWidth.
 // A table too wide for it, even with each column cut to 3 cells, is wider,
 // and so is a line nested in lists or quotes deeper than width leaves room
@@ -139,7 +146,7 @@ func (r *renderer) blocks(parent ast.Node, width int, quote, tight bool) []Line 
 		}
 		if len(out) > 0 {
 			if h, ok := n.(*ast.Heading); ok && h.Level <= 2 {
-				out = append(out, nil, Line{{strings.Repeat("─", min(width, separatorWidth)), Style{Role: Separator}}}, nil)
+				out = append(out, nil, SeparatorLine(width), nil)
 			} else if !tight {
 				out = append(out, nil)
 			}

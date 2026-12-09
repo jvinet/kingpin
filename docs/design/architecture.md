@@ -859,9 +859,16 @@ decides what a SIGINT does: one that arrives while a session has the terminal is
 that session's, and the view drops it.
 
 **Questions.** The lead's questions show among the events, every line of them, wrapped
-or not; a line cut at the pane's edge scrolls sideways like any other. The input line
-takes the answers one at a time. An empty answer takes the recommendation, and
-completion offers each question's options and its recommendation.
+or not; wrapped, a line hangs under its own number or letter, and cut at the pane's
+edge, it scrolls sideways like any other. Enter on the set opens its detail: the
+lead's reply that asked, as Markdown, then under a rule each question, its options
+under their letters in bold, the recommendation and what a wrong guess would cost,
+at most 100 columns wide. It opens where the questions start, with the reply above
+them, and a set from before events named their set shows its event's text. The
+input line takes the answers one at a time: a letter picks that option, and an empty
+answer takes the recommendation, which the placeholder names. A letter that names
+none of the options is refused and stays in the line. Completion offers the options'
+texts, or for a question with none, the lead's recommendation.
 
 **A worker's text** reaches the screen with each C0 control shown as its picture
 (an escape as `␛`) and each C1 control as `�`, so nothing a model writes can move

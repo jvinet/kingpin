@@ -11,11 +11,12 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/blairham/tuikit/chrome"
@@ -26,6 +27,7 @@ import (
 	"github.com/pinpredict/kingpin/internal/harness"
 	"github.com/pinpredict/kingpin/internal/profile"
 	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/pinpredict/kingpin/internal/status"
 )
 
 // Options attach the TUI to a run.
@@ -372,7 +374,7 @@ func (a *App) checkQuestions(live bool) {
 	}
 	a.pending, a.open, a.answers = p, p.Open(), nil
 	a.mode = modeAnswering
-	a.say(chrome.LevelWarn, false, "The lead asks: answer %s in the line below, one at a time; an empty answer takes the lead's recommendation. :takeover lead talks it through instead.", numbers(a.open))
+	a.say(chrome.LevelWarn, false, "The lead asks: answer %s below, one at a time. A letter picks an option; an empty answer takes the recommendation. :takeover lead talks it through.", numbers(a.open))
 	if live && a.detail == nil && !a.command.Active() && !a.filter.Active() && !a.modal.Active() {
 		a.typing = true
 		a.input.focus()
@@ -566,7 +568,7 @@ func (a *App) logKey(k string) {
 		a.log.left = a.log.overflow()
 	case "enter":
 		if i := a.log.current(); i >= 0 {
-			a.detail = eventDetail(&a.st, a.tl.events[i])
+			a.detail = eventDetail(&a.st, a.dir, a.tl.events[i])
 		}
 	}
 }
@@ -694,6 +696,11 @@ func (a *App) submit(text string) {
 // answer takes an answer to the open question it is on, and sends them all
 // after the last.
 func (a *App) answer(text string) {
+	if bad := a.pending.Questions[a.open[len(a.answers)]].CheckAnswer(text); bad != "" {
+		a.input.setValue(text)
+		a.say(chrome.LevelError, true, "%s.", upperFirst(bad))
+		return
+	}
 	a.answers = append(a.answers, run.Answer{Answer: text, Default: text == ""})
 	if len(a.answers) < len(a.open) {
 		return
@@ -911,13 +918,16 @@ func (a *App) suggestCommands(string) []string {
 }
 
 // suggestInput completes the input line: a role to address, or an answer's
-// options and the lead's recommendation.
+// options, or, for a question with none, the lead's recommendation.
 func (a *App) suggestInput(string) []string {
 	if a.mode == modeAnswering && len(a.answers) < len(a.open) {
 		q := a.pending.Questions[a.open[len(a.answers)]]
-		s := append([]string(nil), q.Options...)
-		if q.Recommendation != "" && !slices.Contains(s, q.Recommendation) {
-			s = append(s, q.Recommendation)
+		var s []string
+		for k := range q.Options {
+			s = append(s, q.Option(k))
+		}
+		if len(s) == 0 && strings.TrimSpace(q.Recommendation) != "" {
+			s = append(s, strings.TrimSpace(q.Recommendation))
 		}
 		return s
 	}
@@ -942,6 +952,9 @@ func (a *App) syncInput() {
 		q := a.pending.Questions[a.open[len(a.answers)]]
 		p = fmt.Sprintf("answer %d> ", a.open[len(a.answers)]+1)
 		ph = "empty takes the recommendation: " + oneLine(q.Recommendation)
+		if k, _ := q.Recommends(); k >= 0 {
+			ph = fmt.Sprintf("a letter, or your own words; empty takes %s: %s", status.Letter(k), oneLine(q.Option(k)))
+		}
 	case a.mode == modeStopped:
 		p = a.stopped + " (stopped)> "
 		ph = "a message continues the turn; Enter on an empty line continues it"
@@ -1068,3 +1081,9 @@ func numbers(idx []int) string {
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// upperFirst is s with its first letter in upper case, to start a sentence.
+func upperFirst(s string) string {
+	r, n := utf8.DecodeRuneInString(s)
+	return string(unicode.ToUpper(r)) + s[n:]
+}
