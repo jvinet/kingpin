@@ -1,6 +1,7 @@
 package review
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -152,5 +153,20 @@ func TestPromptCarriesTheContract(t *testing.T) {
 	}
 	if strings.Contains(Prompt(PromptInput{Round: 1, BlockOn: "med"}), "Ledger") {
 		t.Error("a first round has no ledger")
+	}
+}
+
+// A value of the wrong type does not stop the review's own checks: the
+// reviewer hears of every problem in one correction.
+func TestCheckRunsPastAWrongType(t *testing.T) {
+	_, problems, _ := Check(reply(t, "", `{"status":"reviewed","findings":[],"coverage":[{"path":"a.go","findings":"none"}],"code_paths":1}`),
+		Context{Round: 1, Files: []string{"a.go", "b.go"}})
+	want := []string{
+		`coverage[1].findings: a string, where kingpin reads a whole number`,
+		"coverage omits 1 of 2 changed files: b.go; review those files and add an entry for each",
+		"no claims_checked count: the Claims pass was not reported",
+	}
+	if !slices.Equal(problems, want) {
+		t.Errorf("problems\n%q, want\n%q", problems, want)
 	}
 }

@@ -196,3 +196,97 @@ func TestCheckReady(t *testing.T) {
 		t.Errorf("problems\n%q, want\n%q", p, want)
 	}
 }
+
+// A value of the wrong type does not stop the checks: one correction names
+// every problem in the status, each value of the wrong type by its path. On
+// 2026-12-09 a lead's ready status gave its decisions as strings. kingpin
+// named only the first of them, so its correction never said that the work
+// list used field names of its own, and the run stopped on the second reply.
+func TestEveryProblemIsNamedAtOnce(t *testing.T) {
+	r := parse(t, "The plan.\n```json\n"+`{"status":"ready",`+
+		`"work":[{"piece":"the parser","by":5},{"piece":" ","by":"lead","why":["one line"]}],`+
+		`"decisions":["keep the API",{"decision":"one migration","why":true}]}`+"\n```")
+	_, p := CheckReady(r, true)
+	want := []string{
+		`work[1].by: the number 5, where kingpin reads a string`,
+		`work[2].why: a list, where kingpin reads a string`,
+		`decisions[1]: a string, where kingpin reads an object: {"decision": "...", "why": "..."}`,
+		`decisions[2].why: true, where kingpin reads a string`,
+		`work[1]: "by" must be "lead" or "sidekick", not ""`,
+		`work[2]: no piece`,
+		`work[2]: you keep this piece, so say why in "why"`,
+		`decisions[1]: empty`,
+	}
+	if !slices.Equal(p, want) {
+		t.Errorf("problems\n%q, want\n%q", p, want)
+	}
+}
+
+// Every status's own checks run past a value of the wrong type.
+func TestEveryCheckRunsPastAWrongType(t *testing.T) {
+	commits := onBranch("abc1234567")
+	for name, c := range map[string]struct {
+		check func(Reply) []string
+		block string
+		want  []string
+	}{
+		"questions": {
+			check: func(r Reply) []string { _, p := CheckQuestions(r); return p },
+			block: `{"status":"questions","questions":[{"question":"q","options":"a or b","recommendation":"a","cost":"maybe"}]}`,
+			want: []string{
+				`questions[1].options: a string, where kingpin reads a list: ["..."]`,
+				`questions[1]: cost must be "cheap" or "expensive": what a wrong guess would cost to undo`,
+			},
+		},
+		// A skipped value is read as its type's zero value, so the checks
+		// see a piece 0. The problem before theirs says where it came from.
+		"delegate": {
+			check: func(r Reply) []string { _, p := CheckDelegate(r, true, 2); return p },
+			block: `{"status":"delegate","pieces":["1",3]}`,
+			want: []string{
+				`pieces[1]: a string, where kingpin reads a whole number`,
+				`pieces: your plan has no piece 0: number them from 1 to 2, in the plan's order`,
+				`pieces: your plan has no piece 3: number them from 1 to 2, in the plan's order`,
+			},
+		},
+		"keep": {
+			check: func(r Reply) []string { _, p := CheckKeep(r, []int{2}); return p },
+			block: `{"status":"keep","pieces":[3],"why":7}`,
+			want: []string{
+				`why: the number 7, where kingpin reads a string`,
+				`keep: say in "why" why you keep the piece: kingpin shows the reason to the person running the run`,
+				`pieces: kingpin waits on no brief for piece 3; it waits on piece 2`,
+			},
+		},
+		"done": {
+			check: func(r Reply) []string { _, p := CheckDone(r, commits); return p },
+			block: `{"status":"done","title":"feat: x","summary":["s"],"requirements":[{"requirement":"a","commits":["abc1"]}]}`,
+			want: []string{
+				`summary: a list, where kingpin reads a string`,
+				`done: no summary`,
+				`requirements[1]: name the test that shows it, or give the reason it has none in no_test`,
+			},
+		},
+		"fixed": {
+			check: func(r Reply) []string { _, p := CheckFixed(r, []string{"R1-F1", "lint"}, commits); return p },
+			block: `{"status":"fixed","fixes":[{"item":"R1-F1","commit":1234}]}`,
+			want: []string{
+				`fixes[1].commit: the number 1234, where kingpin reads a string`,
+				`fixes: "R1-F1" has neither a commit nor a reason for rejecting it`,
+				`fixes: no entry for "lint"`,
+			},
+		},
+		"report": {
+			check: func(r Reply) []string { _, p := CheckReport(r); return p },
+			block: `{"status":"blocked","commits":"abc1"}`,
+			want: []string{
+				`commits: a string, where kingpin reads a list: ["..."]`,
+				`blocked: no question`,
+			},
+		},
+	} {
+		if p := c.check(parse(t, "x\n```json\n"+c.block+"\n```")); !slices.Equal(p, c.want) {
+			t.Errorf("%s: problems\n%q, want\n%q", name, p, c.want)
+		}
+	}
+}

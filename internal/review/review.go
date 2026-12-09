@@ -147,9 +147,7 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 	if r.Name != status.Reviewed {
 		return rev, []string{fmt.Sprintf("the status is %q; a review ends with status \"reviewed\"", r.Name)}, nil
 	}
-	if err := r.Decode(rev); err != nil {
-		return rev, []string{err.Error()}, nil
-	}
+	shape := r.Decode(rev)
 	rev.Notes = r.Text
 	p := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
 	w := func(format string, a ...any) { warnings = append(warnings, fmt.Sprintf(format, a...)) }
@@ -246,7 +244,7 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 			p("previous: %s has state %q; it must be fixed or still_open", prev.ID, state)
 		}
 	}
-	return rev, problems, warnings
+	return rev, shape.Problems(problems), warnings
 }
 
 var lineSuffix = regexp.MustCompile(`:\d+(-\d+)?$`)

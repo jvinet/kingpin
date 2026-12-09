@@ -81,14 +81,6 @@ func Parse(reply string) (Reply, error) {
 	}, nil
 }
 
-// Decode reads the status block into v.
-func (r Reply) Decode(v any) error {
-	if err := json.Unmarshal(r.Raw, v); err != nil {
-		return fmt.Errorf("the %s status does not have the required shape: %v", r.Name, err)
-	}
-	return nil
-}
-
 // Question is one question for a person. Each gives the options, the lead's
 // recommendation, and whether a wrong guess would be cheap or expensive to
 // undo. kingpin shows the options under the letters A, B, C, … in their
@@ -222,9 +214,7 @@ type Commits func(ref string) (sha string, ok bool)
 // a person writes around one: "(b)" and "B." name option B.
 func CheckQuestions(r Reply) (QuestionsStatus, []string) {
 	var s QuestionsStatus
-	if err := r.Decode(&s); err != nil {
-		return s, []string{err.Error()}
-	}
+	shape := r.Decode(&s)
 	var p []string
 	if len(s.Questions) == 0 {
 		p = append(p, "questions: the list is empty")
@@ -252,7 +242,7 @@ func CheckQuestions(r Reply) (QuestionsStatus, []string) {
 			p = append(p, fmt.Sprintf(`questions[%d]: "recommended" must be the letter of one of the options, %s, not %q; leave it out when you recommend none of them`, n, letters(len(q.Options)), q.Recommended))
 		}
 	}
-	return s, p
+	return s, shape.Problems(p)
 }
 
 // CheckReady validates a ready status: its text is the plan. With a sidekick
@@ -261,16 +251,14 @@ func CheckQuestions(r Reply) (QuestionsStatus, []string) {
 // is dropped.
 func CheckReady(r Reply, sidekickBound bool) (ReadyStatus, []string) {
 	var s ReadyStatus
-	if err := r.Decode(&s); err != nil {
-		return s, []string{err.Error()}
-	}
+	shape := r.Decode(&s)
 	var p []string
 	if r.Text == "" {
 		p = append(p, "ready: the plan goes in the reply's text, before the status block, and it is empty")
 	}
 	if !sidekickBound {
 		s.Work = nil
-		return s, append(p, checkDecisions(s.Decisions)...)
+		return s, shape.Problems(append(p, checkDecisions(s.Decisions)...))
 	}
 	if len(s.Work) == 0 {
 		p = append(p, `ready: "work" is missing or empty: list each piece of the plan and who does it, as {"piece": "...", "by": "sidekick"}, or {"piece": "...", "by": "lead", "why": "..."} for a piece you keep`)
@@ -291,7 +279,7 @@ func CheckReady(r Reply, sidekickBound bool) (ReadyStatus, []string) {
 			p = append(p, fmt.Sprintf(`work[%d]: "by" must be "lead" or "sidekick", not %q`, n, w.By))
 		}
 	}
-	return s, append(p, checkDecisions(s.Decisions)...)
+	return s, shape.Problems(append(p, checkDecisions(s.Decisions)...))
 }
 
 // CheckDelegate validates a delegate status: its text is the brief. plan is
@@ -302,16 +290,14 @@ func CheckDelegate(r Reply, sidekickBound bool, plan int) (DelegateStatus, []str
 	if !sidekickBound {
 		return s, []string{"delegate: this run has no sidekick; do the work yourself"}
 	}
-	if err := r.Decode(&s); err != nil {
-		return s, []string{err.Error()}
-	}
+	shape := r.Decode(&s)
 	var p []string
 	if r.Text == "" {
 		p = append(p, "delegate: the brief goes in the reply's text, before the status block, and it is empty")
 	}
 	if plan == 0 {
 		s.Pieces = nil
-		return s, p
+		return s, shape.Problems(p)
 	}
 	for _, n := range s.Pieces {
 		if n < 1 || n > plan {
@@ -319,7 +305,7 @@ func CheckDelegate(r Reply, sidekickBound bool, plan int) (DelegateStatus, []str
 		}
 	}
 	s.Pieces = sorted(s.Pieces)
-	return s, p
+	return s, shape.Problems(p)
 }
 
 // CheckKeep validates a keep status. open are the pieces kingpin waits on a
@@ -327,9 +313,7 @@ func CheckDelegate(r Reply, sidekickBound bool, plan int) (DelegateStatus, []str
 // some of these.
 func CheckKeep(r Reply, open []int) (KeepStatus, []string) {
 	var s KeepStatus
-	if err := r.Decode(&s); err != nil {
-		return s, []string{err.Error()}
-	}
+	shape := r.Decode(&s)
 	var p []string
 	if strings.TrimSpace(s.Why) == "" {
 		p = append(p, `keep: say in "why" why you keep the piece: kingpin shows the reason to the person running the run`)
@@ -340,7 +324,7 @@ func CheckKeep(r Reply, open []int) (KeepStatus, []string) {
 		}
 	}
 	s.Pieces = sorted(s.Pieces)
-	return s, p
+	return s, shape.Problems(p)
 }
 
 // sorted returns the piece numbers in order, each once.
@@ -369,9 +353,7 @@ func Numbers(pieces []int) string {
 // cannot check that the map covers the issue: the reviewer does that.
 func CheckDone(r Reply, commits Commits) (DoneStatus, []string) {
 	var s DoneStatus
-	if err := r.Decode(&s); err != nil {
-		return s, []string{err.Error()}
-	}
+	shape := r.Decode(&s)
 	var p []string
 	if strings.TrimSpace(s.Title) == "" {
 		p = append(p, "done: no PR title")
@@ -399,7 +381,7 @@ func CheckDone(r Reply, commits Commits) (DoneStatus, []string) {
 			req.Commits[j] = full
 		}
 	}
-	return s, append(p, checkDecisions(s.Decisions)...)
+	return s, shape.Problems(append(p, checkDecisions(s.Decisions)...))
 }
 
 // CheckFixed validates a fixed status: every item kingpin asked about has an
@@ -407,9 +389,7 @@ func CheckDone(r Reply, commits Commits) (DoneStatus, []string) {
 // it.
 func CheckFixed(r Reply, items []string, commits Commits) (FixedStatus, []string) {
 	var s FixedStatus
-	if err := r.Decode(&s); err != nil {
-		return s, []string{err.Error()}
-	}
+	shape := r.Decode(&s)
 	var p []string
 	seen := map[string]bool{}
 	for i := range s.Fixes {
@@ -432,15 +412,13 @@ func CheckFixed(r Reply, items []string, commits Commits) (FixedStatus, []string
 			p = append(p, fmt.Sprintf("fixes: no entry for %q", it))
 		}
 	}
-	return s, append(p, checkDecisions(s.Decisions)...)
+	return s, shape.Problems(append(p, checkDecisions(s.Decisions)...))
 }
 
 // CheckReport validates a sidekick's status.
 func CheckReport(r Reply) (ReportStatus, []string) {
 	var s ReportStatus
-	if err := r.Decode(&s); err != nil {
-		return s, []string{err.Error()}
-	}
+	shape := r.Decode(&s)
 	var p []string
 	if s.Status == Blocked && strings.TrimSpace(s.Question) == "" {
 		p = append(p, "blocked: no question")
@@ -448,7 +426,7 @@ func CheckReport(r Reply) (ReportStatus, []string) {
 	if r.Text == "" {
 		p = append(p, s.Status+": the report goes in the reply's text, before the status block, and it is empty")
 	}
-	return s, p
+	return s, shape.Problems(p)
 }
 
 func checkDecisions(ds []Decision) []string {

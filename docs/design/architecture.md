@@ -467,6 +467,16 @@ with no valid status gets one more turn, in the same session, that names what is
 wrong, as ship_issue.py sends back a malformed review. A second failure stops the
 run.
 
+So the correction names every problem at once. A value of the wrong type is named
+by its path in the block, with what kingpin reads there: `decisions[1]: a string,
+where kingpin reads an object: {"decision": "...", "why": "..."}`. kingpin reads
+the rest of the block past it, and the status's own checks run on what it read.
+Before this, the first value of the wrong type ended the checks, and the decoder
+names only that one. On 2026-12-09 a magellan run's lead gave its decisions as
+strings. The correction named only the first of them, and the corrected reply then
+failed on its work list, whose items used field names of their own: a second
+failure, on a problem that the first correction never mentioned.
+
 One format serves every harness. claude's `--json-schema` is not used. Measured: it
 works on each turn of a resumed session, but the reply is then the JSON alone,
 without the text that a brief, a report and a review consist of, and claude would
