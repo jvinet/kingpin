@@ -171,8 +171,12 @@ func TestDoneWhileAPieceIsOpenIsSentBack(t *testing.T) {
 				if st.Status != run.Ended || st.Tasks != 0 {
 					t.Fatalf("%s %q tasks %d", st.Status, st.Reason, st.Tasks)
 				}
-				if p := leadPrompt(t, w, "## kingpin could not accept your status"); !strings.Contains(p, c.problem) {
+				p := leadPrompt(t, w, "## kingpin could not accept your status")
+				if !strings.Contains(p, c.problem) {
 					t.Errorf("the correction lacks %q:\n%s", c.problem, p)
+				}
+				if strings.Contains(p, doneBlock) {
+					t.Errorf("the correction shows done's block while done cannot end the step:\n%s", p)
 				}
 				plan, _ := workEvents(t, w)
 				keeps := "lead: keeps piece 1 (done in my turn)"

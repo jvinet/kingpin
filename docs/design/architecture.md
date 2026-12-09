@@ -490,6 +490,13 @@ rejected event and the reason the run stops carry the same list. In that run the
 had repeated both problems for each of the plan's nine pieces, eighteen in all, as
 one line in the full-screen view.
 
+The correction also shows the status block that the reply is to end with, as the
+step's first prompt shows it: the one that ends the lead's step, or the sidekick's
+report (see [Prompts per pairing](#prompts-per-pairing)). A correction of a
+`questions`, `delegate` or `keep` status shows none, because its problems name what
+it lacks. In Implement, while kingpin asks for a brief, `done` cannot end the step,
+and its block is not shown.
+
 One format serves every harness. claude's `--json-schema` is not used. Measured: it
 works on each turn of a resumed session, but the reply is then the JSON alone,
 without the text that a brief, a report and a review consist of, and claude would
@@ -1026,7 +1033,14 @@ run.
 
 Every prompt also has a fixed part that no prompt set changes:
 
-- the status that the turn must end with, and its format;
+- the status that the turn must end with, and its format. Every later prompt in a
+  step shows the block of the status that ends the step again, and so does every
+  correction; a brief after the sidekick's first shows its report's block again.
+  A session that compacts its history can lose the first prompt. On 2026-12-09 a
+  lead's claude session compacted twice in Clarify's first turn, and its summary
+  kept `owner` for `by`, and `decisions` with no shape. The prompt with the answers
+  to its questions asked for `ready` with no block, and the lead wrote its status
+  from the summary;
 - what kingpin does itself (the worktree, every push, the PR, every PR comment), and
   that this replaces any repository or user instruction to do those things (see
   [What does reach a worker](#what-does-reach-a-worker));

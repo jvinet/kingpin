@@ -59,17 +59,65 @@ const delegateFormat = "- `delegate`: the reply's text is a brief for your sidek
 	"  transcript; kingpin adds to the report the commits made since the brief and\n" +
 	"  whether the worktree is clean."
 
+// The status blocks that end each step, and a sidekick's report. A step's
+// first prompt shows its block, and every later prompt in the step and every
+// correction shows it again (endsStep), as a brief after the sidekick's first
+// shows its block (reportShape): a session that compacts its history can lose
+// the first prompt. On 2026-12-09 a lead's session compacted twice in Clarify's
+// first turn, and its summary kept "owner" for "by", and "decisions" with no
+// shape. The lead's next turn was asked for ready with no block, and wrote its
+// status from the summary.
+const (
+	readyBlock = "```json\n{\"status\": \"ready\", \"decisions\": [{\"decision\": \"...\", \"why\": \"...\"}]}\n```"
+
+	readyWorkBlock = "```json\n" +
+		"{\"status\": \"ready\",\n" +
+		" \"work\": [\n" +
+		"   {\"piece\": \"...\", \"by\": \"sidekick\"},\n" +
+		"   {\"piece\": \"...\", \"by\": \"lead\", \"why\": \"...\"}],\n" +
+		" \"decisions\": [{\"decision\": \"...\", \"why\": \"...\"}]}\n" +
+		"```"
+
+	doneBlock = "```json\n" +
+		"{\"status\": \"done\",\n" +
+		" \"title\": \"the pull request's title, in the repository's commit convention\",\n" +
+		" \"summary\": \"the pull request's description: what changed, and why\",\n" +
+		" \"requirements\": [\n" +
+		"   {\"requirement\": \"one requirement of the issue\", \"commits\": [\"<sha>\"], \"test\": \"the test that shows it\"},\n" +
+		"   {\"requirement\": \"...\", \"commits\": [\"<sha>\"], \"no_test\": \"why it has no test\"}],\n" +
+		" \"decisions\": [{\"decision\": \"...\", \"why\": \"...\"}]}\n" +
+		"```"
+
+	fixedChecksBlock = "```json\n" +
+		"{\"status\": \"fixed\", \"fixes\": [\n" +
+		"  {\"item\": \"<check name>\", \"commit\": \"<sha>\", \"note\": \"...\"},\n" +
+		"  {\"item\": \"<check name>\", \"rejected\": \"why, with the evidence\"}]}\n" +
+		"```"
+
+	// Its items are placeholders, not IDs: a later prompt in the step does
+	// not list the findings, and an example ID could name a finding that
+	// does not exist.
+	fixedFindingsBlock = "```json\n" +
+		"{\"status\": \"fixed\", \"fixes\": [\n" +
+		"  {\"item\": \"<finding ID>\", \"commit\": \"<sha>\", \"note\": \"...\"},\n" +
+		"  {\"item\": \"<finding ID>\", \"rejected\": \"why the finding is wrong, with the evidence\"}]}\n" +
+		"```"
+
+	reportBlock = "```json\n" +
+		"{\"status\": \"done\", \"commits\": [\"<sha>\"],\n" +
+		" \"verified\": [{\"what\": \"...\", \"how\": \"the command you ran, and what it printed\"}]}\n" +
+		"```"
+)
+
+// reportShape shows the sidekick's status block again.
+const reportShape = "End your reply with your report, then its status, `done`, `blocked` or\n" +
+	"`failed`, in a block like this one:\n\n" + reportBlock
+
 // readyWithWork is how Clarify ends when a sidekick is bound: the plan says
 // who does each piece of it, which kingpin shows the person running the run.
 const readyWithWork = "Then end your turn with `ready`: your plan in the reply's text, and in the\n" +
 	"status, who does each piece of the plan and any decisions you made:\n\n" +
-	"```json\n" +
-	"{\"status\": \"ready\",\n" +
-	" \"work\": [\n" +
-	"   {\"piece\": \"...\", \"by\": \"sidekick\"},\n" +
-	"   {\"piece\": \"...\", \"by\": \"lead\", \"why\": \"...\"}],\n" +
-	" \"decisions\": [{\"decision\": \"...\", \"why\": \"...\"}]}\n" +
-	"```\n\n" +
+	readyWorkBlock + "\n\n" +
 	"`work` names every piece of the plan in a few words, and who does it: the\n" +
 	"`sidekick`, on a brief, or the `lead`, which is you. For each piece you keep,\n" +
 	"say why in `why`, in one short sentence. kingpin shows this list to the person\n" +
@@ -151,10 +199,7 @@ func (l *Loop) fixedPart(role string) string {
 		b.WriteString("## How every turn ends\n\n" +
 			"End every reply with your report, then a status: one fenced JSON block, the\n" +
 			"last thing in the reply.\n\n" +
-			"```json\n" +
-			"{\"status\": \"done\", \"commits\": [\"<sha>\"],\n" +
-			" \"verified\": [{\"what\": \"...\", \"how\": \"the command you ran, and what it printed\"}]}\n" +
-			"```\n\n" +
+			reportBlock + "\n\n" +
 			"- `done`: the brief is done. `commits` lists the commits you made.\n" +
 			"- `blocked`: you need an answer before you can go on. Put the question in\n" +
 			"  `question`; the lead answers it in its next brief.\n" +
@@ -195,8 +240,7 @@ func (l *Loop) clarifyPrompt() string {
 		b.WriteString(" You may delegate reading whose answer your plan depends\non.\n\n" + readyWithWork)
 	} else {
 		b.WriteString("\n\nThen end your turn with `ready`: your plan in the reply's text, and any\n" +
-			"decisions you made in the status:\n\n" +
-			"```json\n{\"status\": \"ready\", \"decisions\": [{\"decision\": \"...\", \"why\": \"...\"}]}\n```")
+			"decisions you made in the status:\n\n" + readyBlock)
 	}
 	b.WriteString("\n\nOr end it with `questions`, for decisions you need from a person first.")
 	if l.st.Issue != nil && l.st.Issue.Local {
@@ -229,16 +273,7 @@ func (l *Loop) implementPrompt() string {
 	} else {
 		b.WriteString("\n\nThen end your turn with `done`:\n\n")
 	}
-	b.WriteString("" +
-		"```json\n" +
-		"{\"status\": \"done\",\n" +
-		" \"title\": \"the pull request's title, in the repository's commit convention\",\n" +
-		" \"summary\": \"the pull request's description: what changed, and why\",\n" +
-		" \"requirements\": [\n" +
-		"   {\"requirement\": \"one requirement of the issue\", \"commits\": [\"<sha>\"], \"test\": \"the test that shows it\"},\n" +
-		"   {\"requirement\": \"...\", \"commits\": [\"<sha>\"], \"no_test\": \"why it has no test\"}],\n" +
-		" \"decisions\": [{\"decision\": \"...\", \"why\": \"...\"}]}\n" +
-		"```\n\n" +
+	b.WriteString(doneBlock + "\n\n" +
 		"Every commit you name must be on this branch. kingpin puts the summary, the\n" +
 		"requirement map and the decisions in the pull request's description, where the\n" +
 		"reviewer checks them against the issue and the code.")
@@ -295,9 +330,54 @@ func (l *Loop) next(terminal string, closedLast bool, t *run.Task) string {
 			"Every piece your plan gives the sidekick is now briefed or kept, so kingpin\n" +
 			"asks for no more briefs. Finish the pieces you keep, check the whole change\n" +
 			"against the bar, and end your turn with `done`. You can still end with\n" +
-			"`questions` or `delegate`."
+			"`questions` or `delegate`." + l.restate()
 	}
-	return "End your turn with " + l.allowed(terminal) + "."
+	return "End your turn with " + l.allowed(terminal) + "." + l.restate()
+}
+
+// endsStep shows the status that ends the lead's step, with its block as the
+// step's first prompt shows it. It is empty in Implement while kingpin asks
+// for a brief, when done cannot end the step.
+func (l *Loop) endsStep() string {
+	var name, block string
+	switch l.st.Step {
+	case StepClarify:
+		name, block = status.Ready, readyBlock
+		if l.st.Bindings.Sidekick != nil {
+			block = readyWorkBlock
+		}
+	case StepImplement:
+		if l.asking() > 0 {
+			return ""
+		}
+		name, block = status.Done, doneBlock
+	case StepCheckFix:
+		name, block = status.Fixed, fixedChecksBlock
+	case StepFix:
+		name, block = status.Fixed, fixedFindingsBlock
+	default:
+		return ""
+	}
+	return fmt.Sprintf("`%s` ends this step, with this status block:\n\n%s", name, block)
+}
+
+// restate ends a later prompt in a step with endsStep.
+func (l *Loop) restate() string {
+	if s := l.endsStep(); s != "" {
+		return "\n\n" + s
+	}
+	return ""
+}
+
+// leadShape is what a correction of the lead's reply shows: the block that
+// ends the step, unless the reply's status is another the step takes, whose
+// problems name what it lacks. A reply with no status names none.
+func (l *Loop) leadShape(name string) string {
+	switch name {
+	case status.Questions, status.Delegate, status.Keep:
+		return ""
+	}
+	return l.endsStep()
 }
 
 // stillOpen is the problem with a done that comes while the plan gives the
@@ -341,11 +421,7 @@ func (l *Loop) checkFixPrompt() string {
 		"Make the narrowest change that fixes each failure. Do not restructure, rename,\n" +
 		"extend or improve anything else.\n\n" +
 		"Then end your turn with `fixed`: one entry for each failing check, by its name.\n\n" +
-		"```json\n" +
-		"{\"status\": \"fixed\", \"fixes\": [\n" +
-		"  {\"item\": \"<check name>\", \"commit\": \"<sha>\", \"note\": \"...\"},\n" +
-		"  {\"item\": \"<check name>\", \"rejected\": \"why, with the evidence\"}]}\n" +
-		"```\n\n" +
+		fixedChecksBlock + "\n\n" +
 		"You can still end with ")
 	b.WriteString(strings.Replace(l.allowed(status.Fixed), "`fixed`, ", "", 1) + ".")
 	return b.String()
@@ -394,11 +470,7 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	if len(v.Failing) > 0 {
 		b.WriteString(", and\none for each failing check, by its name")
 	}
-	b.WriteString(".\n\n```json\n" +
-		"{\"status\": \"fixed\", \"fixes\": [\n" +
-		"  {\"item\": \"R1-F1\", \"commit\": \"<sha>\", \"note\": \"...\"},\n" +
-		"  {\"item\": \"R1-F2\", \"rejected\": \"why the finding is wrong, with the evidence\"}]}\n" +
-		"```\n\nYou can still end with ")
+	b.WriteString(".\n\n" + fixedFindingsBlock + "\n\nYou can still end with ")
 	b.WriteString(strings.Replace(l.allowed(status.Fixed), "`fixed`, ", "", 1) + ".")
 	return b.String()
 }
@@ -410,8 +482,14 @@ func (l *Loop) prURL() string {
 	return l.st.PR.URL
 }
 
+// briefPrompt gives the sidekick a brief. A brief after the first shows the
+// report's status block again: the first came with the fixed part.
 func briefPrompt(t *run.Task) string {
-	return fmt.Sprintf("## Brief %d, from your lead\n\n%s", t.N, strings.TrimSpace(t.Brief))
+	p := fmt.Sprintf("## Brief %d, from your lead\n\n%s", t.N, strings.TrimSpace(t.Brief))
+	if t.N > 1 {
+		p += "\n\n" + reportShape
+	}
+	return p
 }
 
 // reportPrompt gives the lead the sidekick's report, with what kingpin sees
@@ -572,11 +650,16 @@ func takeoverPrompt(purpose string) string {
 	return fmt.Sprintf("## After the takeover\n\nA person worked with you in your own interface. Your turn is for: %s.\n\nNow end your turn with your status for this step, as before. Put every\ndecision you and the person reached in the status's \"decisions\", so it goes on\nrecord under the pull request's \"## Decisions\".", purpose)
 }
 
-func correctionPrompt(problems []string) string {
+// correctionPrompt sends a rejected reply's problems back, with shape, the
+// status block the role's turn ends with, if any.
+func correctionPrompt(problems []string, shape string) string {
 	var b strings.Builder
 	b.WriteString("## kingpin could not accept your status\n\n")
 	for _, p := range problems {
 		b.WriteString("- " + p + "\n")
+	}
+	if shape != "" {
+		b.WriteString("\n" + shape + "\n")
 	}
 	b.WriteString("\nDo not redo work that is done. Reply again, and end with the corrected status\nblock as the last thing in your reply.")
 	return b.String()

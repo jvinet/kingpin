@@ -23,6 +23,9 @@ type turnSpec struct {
 	prompt  string // used when no turn of the role is in flight
 	check   func(status.Reply) []string
 	retry   func([]string) string // the correction prompt; default correctionPrompt
+	// shape is the status block correctionPrompt shows for a reply whose
+	// status has the name given ("" for a reply with no status), if any.
+	shape func(name string) string
 }
 
 // stopCause is why a running turn was stopped from outside: a message in
@@ -84,11 +87,16 @@ func (l *Loop) exchange(ctx context.Context, ts turnSpec) (status.Reply, error) 
 			}
 			return status.Reply{}, stopf("the %s's reply failed validation twice (turn %d): %s", ts.role, t.N, strings.Join(problems, "; "))
 		}
-		retry := correctionPrompt
-		if ts.retry != nil {
-			retry = ts.retry
+		var prompt string
+		switch {
+		case ts.retry != nil:
+			prompt = ts.retry(problems)
+		case ts.shape != nil:
+			prompt = correctionPrompt(problems, ts.shape(r.Name))
+		default:
+			prompt = correctionPrompt(problems, "")
 		}
-		text, err = l.runTurns(ctx, ts.role, t.Purpose, retry(problems), true, false)
+		text, err = l.runTurns(ctx, ts.role, t.Purpose, prompt, true, false)
 	}
 }
 

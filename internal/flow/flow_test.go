@@ -329,8 +329,12 @@ func TestACorrectionNamesEveryProblemOnce(t *testing.T) {
 			`decisions[1] and decisions[2]: empty`,
 			`work[1] to work[3]: kingpin does not read "owner" or "title"; it reads "piece", "by" and "why"`,
 		}
-		if p := w.prompts["lead"][1]; !strings.Contains(p, "\n- "+strings.Join(problems, "\n- ")+"\n") {
+		p := w.prompts["lead"][1]
+		if !strings.Contains(p, "\n- "+strings.Join(problems, "\n- ")+"\n") {
 			t.Errorf("the correction does not name every problem once:\n%s", p)
+		}
+		if !strings.Contains(p, "`ready` ends this step, with this status block:\n\n"+readyWorkBlock) {
+			t.Errorf("the correction does not show ready's block:\n%s", p)
 		}
 		if want := strings.Join(problems, "; "); !strings.HasSuffix(st.Reason, want) {
 			t.Errorf("the reason the run stopped is\n%s\nwant it to end\n%s", st.Reason, want)
@@ -338,6 +342,78 @@ func TestACorrectionNamesEveryProblemOnce(t *testing.T) {
 		st = mustLoop(t, w, d)
 		if st.Status != run.Ended {
 			t.Fatalf("after resume: %s: %s", st.Status, st.Reason)
+		}
+	})
+}
+
+// A prompt after a step's first shows the block that ends the step again, as
+// a brief after the sidekick's first shows its report's: a session that
+// compacts its history can lose the first prompt, as a lead's did on
+// 2026-12-09. While kingpin asks for a brief, done cannot end the step, and
+// its block is not shown.
+func TestLaterPromptsShowTheirStatusBlockAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.delegate = true
+		w.agent.question = status.Cheap
+		w.agent.work = threePieces
+		d := w.newRun(func(st *run.State) {
+			withSidekick(st)
+			st.Unattended = true
+		})
+		if st := mustLoop(t, w, d); st.Status != run.Ended || st.Tasks != 2 {
+			t.Fatalf("%s %q tasks %d", st.Status, st.Reason, st.Tasks)
+		}
+		ready := "`ready` ends this step, with this status block:\n\n" + readyWorkBlock
+		if p := leadPrompt(t, w, "## Answers to your questions"); !strings.Contains(p, ready) {
+			t.Errorf("the answers do not show ready's block:\n%s", p)
+		}
+		done := "`done` ends this step, with this status block:\n\n" + doneBlock
+		if p := leadPrompt(t, w, "## No piece is left for the sidekick"); !strings.Contains(p, done) {
+			t.Errorf("the report that closed the last piece does not show done's block:\n%s", p)
+		}
+		if p := leadPrompt(t, w, "## The sidekick's report on brief 1"); strings.Contains(p, doneBlock) {
+			t.Errorf("the report asks for piece 3's brief and shows done's block:\n%s", p)
+		}
+		briefs := w.prompts[profile.Sidekick]
+		if len(briefs) != 2 || strings.Contains(briefs[0], reportShape) || !strings.Contains(briefs[1], reportShape) {
+			t.Errorf("only the second brief should show the report's block again: %d briefs\n%s", len(briefs), strings.Join(briefs, "\n====\n"))
+		}
+	})
+}
+
+// A correction shows the block of the status the reply is to end with: the
+// one that ends the lead's step, or the sidekick's report. A rejected
+// questions status names what it lacks, and shows no other block.
+func TestACorrectionShowsTheStatusBlock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.delegate = true
+		var lead, side int
+		w.agent.override = func(role, _ string) (string, bool, bool) {
+			switch {
+			case role == profile.Lead && lead == 0:
+				lead++
+				return reply("I need one decision.", status.QuestionsStatus{Status: "questions",
+					Questions: []status.Question{{Question: "Which way?", Recommendation: "a", Cost: "maybe"}}}), false, true
+			case role == profile.Sidekick && side == 0:
+				side++
+				return "Done, but I forgot the status block.", false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(withSidekick)
+		if st := mustLoop(t, w, d); st.Status != run.Ended {
+			t.Fatalf("%s %q", st.Status, st.Reason)
+		}
+		if p := leadPrompt(t, w, "## kingpin could not accept your status"); strings.Contains(p, "```json") {
+			t.Errorf("the correction of a questions status shows a block:\n%s", p)
+		}
+		side1 := w.prompts[profile.Sidekick][1]
+		if !strings.Contains(side1, "## kingpin could not accept your status") || !strings.Contains(side1, reportShape) {
+			t.Errorf("the sidekick's correction does not show the report's block:\n%s", side1)
 		}
 	})
 }

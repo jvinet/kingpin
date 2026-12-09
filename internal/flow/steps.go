@@ -69,7 +69,7 @@ func (l *Loop) leadLoop(ctx context.Context, s leadStep) (status.Reply, error) {
 			}
 			continue
 		}
-		r, err := l.exchange(ctx, turnSpec{role: profile.Lead, purpose: s.purpose, prompt: l.st.LeadInput, check: l.leadCheck(s)})
+		r, err := l.exchange(ctx, turnSpec{role: profile.Lead, purpose: s.purpose, prompt: l.st.LeadInput, check: l.leadCheck(s), shape: l.leadShape})
 		if err != nil {
 			return r, err
 		}
@@ -312,6 +312,7 @@ func (l *Loop) runTask(ctx context.Context, s leadStep) error {
 			_, p := status.CheckReport(r)
 			return p
 		},
+		shape: func(string) string { return reportShape },
 	})
 	if err != nil {
 		return err
