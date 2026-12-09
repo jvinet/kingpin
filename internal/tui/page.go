@@ -228,11 +228,11 @@ func (a *App) sendAnswers() {
 		return
 	}
 	a.mode = modeNormal // and syncPage closes the page
-	where := "to the lead"
+	where := " to the lead"
 	if a.loopPID == 0 && !a.opts.Foreground {
 		where = "; no loop runs the run: kingpin resume delivers them"
 	}
-	a.say(chrome.LevelInfo, true, "Sent %s %s.", plural(len(a.answers), "answer", "answers"), where)
+	a.say(chrome.LevelInfo, true, "Sent %s%s.", plural(len(a.answers), "answer", "answers"), where)
 }
 
 // pageKey handles a key that means something else on the question page

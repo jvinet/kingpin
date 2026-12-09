@@ -405,6 +405,20 @@ func TestAnEarlierSetsRowOpensItsDetail(t *testing.T) {
 	}
 }
 
+// Watching a run that no loop runs, the answers wait in the run's inbox,
+// and the status line says that kingpin resume delivers them.
+func TestAnswersSentWithNoLoop(t *testing.T) {
+	f := newFixture(t).asking()
+	a := f.app(false, 120, 40)
+	press(a, "i", "enter", "enter", "enter")
+	if ms := f.inbox(); len(ms) != 1 || ms[0].Kind != run.MsgAnswers {
+		t.Fatalf("inbox %+v", ms)
+	}
+	if want := "Sent 2 answers; no loop runs the run: kingpin resume delivers them."; a.flash != want {
+		t.Errorf("flash %q, want %q", a.flash, want)
+	}
+}
+
 // The page closes once the run waits on no answers: when they were sent
 // from elsewhere, with kingpin answer.
 func TestThePageClosesWhenTheRunGoesOn(t *testing.T) {
