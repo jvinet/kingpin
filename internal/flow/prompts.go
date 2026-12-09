@@ -42,8 +42,9 @@ const questionsFormat = "- `questions`: you need a person's decision before you 
 	"  letters A, B, C, … in their order, so do not label them yourself. When you\n" +
 	"  recommend one of them, give its letter in `recommended` and say why in\n" +
 	"  `recommendation`; for a question with no options, `recommendation` is the\n" +
-	"  answer you recommend. The answers are your next turn. There is no other way\n" +
-	"  to reach a person: ask only through this status.\n\n" +
+	"  answer you recommend. The answers are your next turn, and an option a person\n" +
+	"  picks comes back as its letter and its text. There is no other way to reach\n" +
+	"  a person: ask only through this status.\n\n" +
 	"  ```json\n" +
 	"  {\"status\": \"questions\", \"questions\": [\n" +
 	"    {\"question\": \"...\", \"options\": [\"...\", \"...\"], \"recommended\": \"A\",\n" +
@@ -459,18 +460,64 @@ func answersPrompt(p *run.Pending, answers []run.Answer, then string) string {
 	b.WriteString("## Answers to your questions\n\n")
 	for i, q := range p.Questions {
 		fmt.Fprintf(&b, "%d. %s\n", i+1, oneLine(q.Question))
-		a := answerFor(p, answers, i)
-		switch {
-		case i < len(p.Auto) && p.Auto[i] != nil:
-			fmt.Fprintf(&b, "   This run is unattended and you marked it cheap: kingpin took your\n   recommendation: %s\n", oneLine(q.Recommendation))
-		case a.Default || strings.TrimSpace(a.Answer) == "":
-			fmt.Fprintf(&b, "   A person took your recommendation: %s\n", oneLine(q.Recommendation))
+		o := outcomeOf(p, answers, i)
+		switch o.how {
+		case byKingpin:
+			fmt.Fprintf(&b, "   This run is unattended and you marked it cheap: kingpin took your\n   recommendation: %s\n", oneLine(o.says(q)))
+		case byDefault:
+			fmt.Fprintf(&b, "   A person took your recommendation: %s\n", oneLine(o.says(q)))
 		default:
-			fmt.Fprintf(&b, "   Answer: %s\n", strings.TrimSpace(a.Answer))
+			fmt.Fprintf(&b, "   Answer: %s\n", o.says(q))
 		}
 	}
 	b.WriteString("\nGo on with the step.\n\n" + then)
 	return b.String()
+}
+
+// How a question was answered.
+const (
+	byPerson  = iota // in the person's own words, or by an option's letter
+	byDefault        // by an empty answer, which takes the lead's recommendation
+	byKingpin        // by kingpin: a question an unattended run's lead marked cheap
+)
+
+// outcome is what the answer to a question comes to.
+type outcome struct {
+	how    int
+	option int // the option it picks, by its index, or -1
+	// words are the person's own; for a recommendation, the lead's, without
+	// what names the option it recommends.
+	words string
+}
+
+// outcomeOf is what the answer to question i comes to. An answer that is only
+// an option's letter picks that option, and the recommendation picks the one
+// the lead recommends.
+func outcomeOf(p *run.Pending, answers []run.Answer, i int) outcome {
+	q := p.Questions[i]
+	a := answerFor(p, answers, i)
+	how := byPerson
+	switch {
+	case i < len(p.Auto) && p.Auto[i] != nil:
+		how = byKingpin
+	case a.Default || strings.TrimSpace(a.Answer) == "":
+		how = byDefault
+	}
+	if how != byPerson {
+		option, words := q.Recommends()
+		return outcome{how, option, words}
+	}
+	return outcome{byPerson, q.Picks(a.Answer), strings.TrimSpace(a.Answer)}
+}
+
+// says is what an outcome decides: the option picked, by its letter and its
+// text, so that a reader who never saw the options knows what it was; or
+// the words.
+func (o outcome) says(q status.Question) string {
+	if o.option >= 0 {
+		return status.Letter(o.option) + ": " + oneLine(q.Option(o.option))
+	}
+	return o.words
 }
 
 // answerFor returns the answer to question i: kingpin's own in an unattended

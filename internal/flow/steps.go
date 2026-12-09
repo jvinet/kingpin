@@ -199,16 +199,17 @@ func (l *Loop) takeoverWaiting(ctx context.Context, purpose string) (string, boo
 // turn.
 func (l *Loop) answered(ctx context.Context, p *run.Pending, answers []run.Answer, s leadStep) error {
 	for i, q := range p.Questions {
-		a := answerFor(p, answers, i)
-		d := run.Decision{Question: oneLine(q.Question), By: run.ByPerson}
-		switch {
-		case i < len(p.Auto) && p.Auto[i] != nil:
-			d.Decision, d.By = q.Recommendation, run.ByLead
+		o := outcomeOf(p, answers, i)
+		d := run.Decision{Question: oneLine(q.Question), Decision: o.says(q), By: run.ByPerson}
+		switch o.how {
+		case byKingpin:
+			d.By = run.ByLead
 			d.Why = "unattended run: the lead's recommendation, on a question it marked cheap to undo"
-		case a.Default || strings.TrimSpace(a.Answer) == "":
-			d.Decision, d.Why = q.Recommendation, "took the lead's recommendation"
-		default:
-			d.Decision = strings.TrimSpace(a.Answer)
+		case byDefault:
+			d.Why = "took the lead's recommendation"
+			if o.option >= 0 && o.words != "" {
+				d.Why += ": " + oneLine(o.words)
+			}
 		}
 		l.st.Decisions = append(l.st.Decisions, d)
 	}

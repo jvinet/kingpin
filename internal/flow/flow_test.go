@@ -578,11 +578,69 @@ func TestUnattendedTakesCheapRecommendation(t *testing.T) {
 		if st.Status != run.Ended {
 			t.Fatalf("%s: %s", st.Status, st.Reason)
 		}
-		if !strings.Contains(w.prompts["lead"][1], "kingpin took your\n   recommendation: a") {
+		// The recommendation is option a's own words, so it names option A.
+		if !strings.Contains(w.prompts["lead"][1], "kingpin took your\n   recommendation: A: a") {
 			t.Errorf("the lead was not told kingpin took its recommendation:\n%s", w.prompts["lead"][1])
 		}
-		if d := st.Decisions[0]; d.By != run.ByLead || d.Decision != "a" {
+		if d := st.Decisions[0]; d.By != run.ByLead || d.Decision != "A: a" {
 			t.Errorf("decision %+v", d)
+		}
+	})
+}
+
+// An answer that is only an option's letter picks the option, and an empty
+// answer takes the option the lead recommends: the lead, and the decisions
+// the PR records, get the option's letter and its text, so that a reader who
+// never saw the options knows what was picked. Any other answer is the
+// person's own words.
+func TestAnswersNameTheOptionTheyPick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		asked := false
+		w.agent.override = func(role, _ string) (string, bool, bool) {
+			if role != profile.Lead || asked {
+				return "", false, false
+			}
+			asked = true
+			return reply("Three decisions.", status.QuestionsStatus{Status: "questions", Questions: []status.Question{
+				{Question: "Which store?", Options: []string{"postgres", "sqlite", "a file"}, Recommendation: "postgres: it is there", Cost: status.Cheap},
+				{Question: "Which flag?", Options: []string{"on", "off"}, Recommended: "B", Recommendation: "nothing reads it yet", Cost: status.Expensive},
+				{Question: "Which name?", Options: []string{"kp", "kingpin"}, Recommendation: "kingpin", Cost: status.Cheap},
+			}}), false, true
+		}
+		d := w.newRun(nil)
+		done := make(chan *run.State)
+		go func() { done <- mustLoop(t, w, d) }()
+		synctest.Wait()
+		if st := w.state(d); st.Status != run.Waiting {
+			t.Fatalf("not waiting: %s", st.Status)
+		}
+		answers := []run.Answer{{Answer: "c"}, {Default: true}, {Answer: "kp, it is shorter"}}
+		if err := d.Post(run.Message{Kind: run.MsgAnswers, Questions: w.state(d).Waiting.N, Answers: answers}); err != nil {
+			t.Fatal(err)
+		}
+		st := <-done
+		if st.Status != run.Ended {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		prompt := w.prompts["lead"][1]
+		for _, want := range []string{
+			"1. Which store?\n   Answer: C: a file\n",
+			"2. Which flag?\n   A person took your recommendation: B: off\n",
+			"3. Which name?\n   Answer: kp, it is shorter\n",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("the answers prompt lacks %q:\n%s", want, prompt)
+			}
+		}
+		want := []run.Decision{
+			{Question: "Which store?", Decision: "C: a file", By: run.ByPerson},
+			{Question: "Which flag?", Decision: "B: off", Why: "took the lead's recommendation: nothing reads it yet", By: run.ByPerson},
+			{Question: "Which name?", Decision: "kp, it is shorter", By: run.ByPerson},
+		}
+		if got := st.Decisions[:3]; !slices.Equal(got, want) {
+			t.Errorf("decisions:\n%+v\nwant:\n%+v", got, want)
 		}
 	})
 }

@@ -1193,6 +1193,14 @@ answers in one of three ways:
   kingpin then asks the lead, in its status, for the decisions that conversation
   reached.
 
+An answer that is only an option's letter (`b`, `B.`, `(b)`) or its whole text
+picks that option, and an empty answer takes the option the lead recommends. The
+lead's next turn and the decisions record the option's letter and its text, `B:
+Ship the typing behind a setting`, never the bare letter, so that a reader who
+never saw the options knows what was decided. A recommendation taken by default
+keeps the lead's reasons as the decision's why. Any other answer is recorded in the
+person's own words.
+
 kingpin writes each decision into the PR body under `## Decisions`, marked as a
 person's answer or the lead's own choice. The reviewer's intent pass reads the PR
 body, so it judges the work against those decisions, and a decision a person made
