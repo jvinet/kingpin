@@ -105,9 +105,10 @@ func (d *detail) scrollTo(line int) {
 // A tool call shows its argument whole, as the worker wrote it, colored in
 // its language. What a worker writes for a person, its words, its plan and
 // its questions, is Markdown, and a question set is laid out from its files
-// in d, after the reply that asked it (questionsDetail). The rest is shown
-// as it is: a tool's output, or kingpin's own words, would not read as
-// Markdown, where a line that starts with # is a heading.
+// in d, after the reply that asked it (questionsDetail), as are the answers
+// it took (answersDetail). The rest is shown as it is: a tool's output, or
+// kingpin's own words, would not read as Markdown, where a line that starts
+// with # is a heading.
 func eventDetail(st *styles, d *run.Dir, e harness.Event) *detail {
 	raw := e
 	e = clean(e)
@@ -153,6 +154,12 @@ func eventDetail(st *styles, d *run.Dir, e harness.Event) *detail {
 		}
 		text := markdownText(st, strings.TrimSpace(body))
 		return newDetail(st, title, "event", func(width int) []string { return slices.Concat(head, text(width)) })
+	case flow.KindAnswers:
+		if e.Questions > 0 {
+			if set, err := flow.LoadQuestions(d, e.Questions); err == nil && set.Answered {
+				return answersDetail(st, title, st.code(plainText(lead+strings.TrimSpace(body))), set)
+			}
+		}
 	case flow.KindTurn, flow.KindTurnEnd, harness.KindUsage, flow.KindSteer:
 		// What kingpin writes about these says more than their bare text:
 		// a turn's number, its cost, where a message went.
@@ -180,6 +187,43 @@ func questionsDetail(st *styles, title string, head []string, set *flow.Question
 		return start
 	}
 	return d
+}
+
+// answersDetail is what an answered question set's answers came to: the
+// event's head line and its text, then each question, and the answer it
+// took, as the lead was told it. The options, the recommendation and the
+// reply that asked are in the set's own detail. It is laid out at most
+// console.Measure wide.
+func answersDetail(st *styles, title string, head []string, set *flow.QuestionSet) *detail {
+	return newDetail(st, title, "event", func(width int) []string {
+		w := min(width, console.Measure)
+		qs := set.Pending.Questions
+		out := slices.Clone(head)
+		for i, q := range qs {
+			out = append(out, "")
+			out = append(out, st.markdown(fmt.Sprintf("### Question %d of %d", i+1, len(qs)), w)...)
+			out = append(append(out, ""), st.markdown(mdSafe(q.Question), w)...)
+			out = append(append(out, ""), st.answer("Answer", q, set.Answer(i), w)...)
+			if i < len(set.Pending.Auto) && set.Pending.Auto[i] != nil {
+				out = append(append(out, ""), st.markdown("_Unattended: kingpin took the recommendation._", w)...)
+			}
+		}
+		return out
+	})
+}
+
+// answer is the answer a to q under a bold label: the option it picks, by
+// its letter and its text, or its words, and whether it takes the lead's
+// recommendation.
+func (s *styles) answer(label string, q status.Question, a run.Answer, width int) []string {
+	text, rec := flow.Says(q, a)
+	switch {
+	case rec && text == "":
+		text = "the lead's recommendation"
+	case rec:
+		text += " (the lead's recommendation)"
+	}
+	return s.markdown("**"+label+":** "+mdSafe(text), width)
 }
 
 // setView is how a question set is laid out: in an event's detail, or on
@@ -251,14 +295,7 @@ func (s *styles) setLines(head []string, v setView, width int) (out []string, at
 			out = append(append(out, ""), s.markdown("_Unattended: kingpin took the recommendation._", w)...)
 		}
 		if a, ok := v.answers[i]; ok {
-			text, rec := flow.Says(q, a)
-			switch {
-			case rec && text == "":
-				text = "the lead's recommendation"
-			case rec:
-				text += " (the lead's recommendation)"
-			}
-			out = append(append(out, ""), s.markdown("**Your answer:** "+mdSafe(text), w)...)
+			out = append(append(out, ""), s.answer("Your answer", q, a, w)...)
 		}
 	}
 	return out, at

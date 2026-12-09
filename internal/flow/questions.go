@@ -16,12 +16,21 @@ import (
 
 // QuestionSet is a question set as the run directory holds it, for a
 // reader: the questions, the answers kingpin took itself in an unattended
-// run, and the text of the lead's reply that asked, which the questions
-// refer to.
+// run, the text of the lead's reply that asked, which the questions refer
+// to, and once the set is answered, a person's answers.
 type QuestionSet struct {
 	Pending run.Pending
 	Reply   string // "" when the reply has no text before its status
+	// Answered is whether the set was answered, and Answers are a person's
+	// answers, in the order of the open questions (Answer gives each
+	// question's). A set kingpin answered whole has none.
+	Answered bool
+	Answers  []run.Answer
 }
+
+// Answer is the answer that question i took: kingpin's own in an unattended
+// run, or a person's. Says tells what it comes to.
+func (s *QuestionSet) Answer(i int) run.Answer { return answerFor(&s.Pending, s.Answers, i) }
 
 // LoadQuestions reads question set n.
 func LoadQuestions(d *run.Dir, n int) (*QuestionSet, error) {
@@ -31,6 +40,12 @@ func LoadQuestions(d *run.Dir, n int) (*QuestionSet, error) {
 	}
 	// Only an unattended run writes auto.json.
 	if err := d.ReadJSON(filepath.Join(d.QuestionsDir(n), "auto.json"), &set.Pending.Auto); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("question set %d: %w", n, err)
+	}
+	switch err := d.ReadJSON(filepath.Join(d.QuestionsDir(n), "answers.json"), &set.Answers); {
+	case err == nil:
+		set.Answered = true
+	case !errors.Is(err, fs.ErrNotExist):
 		return nil, fmt.Errorf("question set %d: %w", n, err)
 	}
 	b, err := os.ReadFile(filepath.Join(d.TurnDir(n), "reply.md"))

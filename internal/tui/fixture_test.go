@@ -184,10 +184,14 @@ func (f *fixture) asks(n int, reply string, qs ...status.Question) *fixture {
 	return f
 }
 
-// answered is asking, once the person has answered: the run goes on, and
-// waits on no answers.
-func (f *fixture) answered() *fixture {
+// answered is asking, once the person has answered: their answers, in the
+// order of the open questions, as the loop writes them, and the run goes on,
+// and waits on no answers.
+func (f *fixture) answered(answers ...run.Answer) *fixture {
 	f.t.Helper()
+	if err := f.dir.WriteJSON(filepath.Join(f.dir.QuestionsDir(1), "answers.json"), answers); err != nil {
+		f.t.Fatal(err)
+	}
 	f.log(harness.Event{Kind: flow.KindAnswers, Role: profile.Lead, Text: "question set 1 answered", Questions: 1})
 	f.st.Status, f.st.Waiting = run.Running, nil
 	f.save()

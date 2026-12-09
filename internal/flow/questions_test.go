@@ -93,6 +93,21 @@ func TestLoadQuestions(t *testing.T) {
 		if len(set.Pending.Auto) != 1 || set.Pending.Auto[0] == nil {
 			t.Errorf("kingpin's own answers: %+v", set.Pending.Auto)
 		}
+		// kingpin answered the whole set: it is answered, with no answer of
+		// a person's, and its question took the recommendation.
+		if !set.Answered || set.Answers != nil {
+			t.Errorf("answered %v, a person's answers %+v", set.Answered, set.Answers)
+		}
+		if a := set.Answer(0); !a.Default || a.Answer != "a" {
+			t.Errorf("the answer to question 1: %+v", a)
+		}
+		// Before its answers, a set is not answered.
+		if err := os.Remove(filepath.Join(d.QuestionsDir(1), "answers.json")); err != nil {
+			t.Fatal(err)
+		}
+		if set, err := LoadQuestions(d, 1); err != nil || set.Answered {
+			t.Errorf("without answers.json: %+v, %v", set, err)
+		}
 		// Attended, there is no auto.json, and the questions still load.
 		if err := os.Remove(filepath.Join(d.QuestionsDir(1), "auto.json")); err != nil {
 			t.Fatal(err)

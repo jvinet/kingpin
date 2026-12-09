@@ -172,6 +172,100 @@ func TestTheDetailOfAnUnnamedSet(t *testing.T) {
 	}
 }
 
+// The detail of a set's answers event shows what each question was
+// answered: an option by its letter and its text, a person's own words, and
+// the lead's recommendation, marked, when an empty answer took it.
+func TestTheDetailOfTheAnswers(t *testing.T) {
+	cases := map[string]struct {
+		answers []run.Answer
+		want    []string
+	}{
+		"a letter and the recommendation": {
+			answers: []run.Answer{{Answer: "b"}, {Default: true}},
+			want:    []string{"Answer: B: drop it", "Answer: 401 (the lead's recommendation)"},
+		},
+		"words and the recommended option": {
+			answers: []run.Answer{{Default: true}, {Answer: "403, as the spec says"}},
+			want:    []string{"Answer: A: keep it (the lead's recommendation)", "Answer: 403, as the spec says"},
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			a := newFixture(t).asking().answered(c.answers...).app(true, 120, 40)
+			press(a, "tab", "enter")
+			lines := detailText(a)
+			if len(lines) == 0 || !strings.Contains(lines[0], "lead · answers") {
+				t.Fatalf("enter on the answers opened no detail:\n%s", strings.Join(screen(a), "\n"))
+			}
+			text := strings.Join(lines, "\n")
+			at := -1
+			for _, want := range []string{
+				"question set 1 answered", "Question 1 of 2", "Keep the old API?", c.want[0],
+				"Question 2 of 2", "Which error code?", c.want[1],
+			} {
+				i := strings.Index(text, want)
+				if i < 0 {
+					t.Errorf("the detail lacks %q:\n%s", want, text)
+					continue
+				}
+				if i < at {
+					t.Errorf("%q is out of order:\n%s", want, text)
+				}
+				at = i
+			}
+			// The set's own detail has the reply and the options.
+			for _, not := range []string{"Two things are unclear.", "Recommended:"} {
+				if strings.Contains(text, not) {
+					t.Errorf("the answers' detail shows %q:\n%s", not, text)
+				}
+			}
+		})
+	}
+}
+
+// In an unattended run, the answers' detail marks the question kingpin
+// answered itself, and a person's answer goes to the question left open.
+func TestTheDetailOfUnattendedAnswers(t *testing.T) {
+	f := newFixture(t).asking()
+	if err := f.dir.WriteJSON(filepath.Join(f.dir.QuestionsDir(1), "auto.json"), []*run.Answer{{Answer: "keep it", Default: true}, nil}); err != nil {
+		t.Fatal(err)
+	}
+	a := f.answered(run.Answer{Answer: "418"}).app(true, 120, 40)
+	press(a, "tab", "enter")
+	text := strings.Join(detailText(a), "\n")
+	at := -1
+	for _, want := range []string{
+		"Keep the old API?", "Answer: A: keep it (the lead's recommendation)", "Unattended: kingpin took the recommendation.",
+		"Which error code?", "Answer: 418",
+	} {
+		i := strings.Index(text, want)
+		if i < 0 {
+			t.Errorf("the detail lacks %q:\n%s", want, text)
+			continue
+		}
+		if i < at {
+			t.Errorf("%q is out of order:\n%s", want, text)
+		}
+		at = i
+	}
+	if strings.Count(text, "Unattended:") != 1 {
+		t.Errorf("not one question marked unattended:\n%s", text)
+	}
+}
+
+// An answers event from before events named their set, or whose set has no
+// answers file, shows its event's text.
+func TestTheDetailOfAnswersWithNoFile(t *testing.T) {
+	f := newFixture(t).asking()
+	f.log(harness.Event{Kind: flow.KindAnswers, Role: profile.Lead, Text: "question set 1 answered", Questions: 1})
+	a := f.app(true, 120, 40)
+	press(a, "tab", "enter")
+	text := strings.Join(detailText(a), "\n")
+	if !strings.Contains(text, "question set 1 answered") || strings.Contains(text, "Question 1 of 2") {
+		t.Errorf("the detail:\n%s", text)
+	}
+}
+
 // Wrapped, a long option's lines hang under its text, past its letter.
 func TestALongOptionWrapsUnderItsLetter(t *testing.T) {
 	f := newFixture(t).running()

@@ -14,6 +14,7 @@ import (
 
 	"github.com/pinpredict/kingpin/internal/harness"
 	"github.com/pinpredict/kingpin/internal/profile"
+	"github.com/pinpredict/kingpin/internal/run"
 )
 
 // Whatever is open, the screen is exactly the terminal's size: a row too
@@ -35,6 +36,7 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 		"modal":       func(a *App) { press(a, ":"); typeIn(a, "cancel"); press(a, "enter") },
 		"noheader":    func(a *App) { press(a, "ctrl+e", "ctrl+g") },
 		"questions":   func(a *App) { press(a, "tab", "k", "enter") },
+		"answers":     func(a *App) { press(a, "tab", "enter") },
 		"page":        func(a *App) { press(a, "i") },
 		"page/chosen": func(a *App) { press(a, "i", "down") },
 		"page/typed":  func(a *App) { press(a, "i"); typeIn(a, strings.Repeat("y", 300)) },
@@ -45,7 +47,8 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 	// needs a run whose lead asked, after a long reply, and the question
 	// page one that waits on the answers.
 	reply := strings.Repeat("a long reply, ", 60)
-	on := map[string]*fixture{"questions": newFixture(t).askingAfter(reply).answered()}
+	answered := newFixture(t).askingAfter(reply).answered(run.Answer{Answer: "b"}, run.Answer{Answer: strings.Repeat("in my own words, ", 30)})
+	on := map[string]*fixture{"questions": answered, "answers": answered}
 	asking := newFixture(t).askingAfter(reply)
 	for name := range states {
 		if strings.HasPrefix(name, "page") {

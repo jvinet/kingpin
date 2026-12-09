@@ -876,6 +876,12 @@ the lead's reply that asked, as Markdown, then under a rule each question, its
 options under their letters in bold, the recommendation and what a wrong guess would
 cost, at most 100 columns wide. It opens where the questions start, with the reply
 above them, and a set from before events named their set shows its event's text.
+Enter on the set's answers event opens what each question was answered, from
+`answers.json` and `auto.json`, so a past run shows the inputs it went on: each
+question, then its answer as the lead was told it, an option by its letter and its
+text or the person's words, marked when it took the lead's recommendation, and when
+kingpin took it in an unattended run. An answers event whose set has no
+`answers.json`, or from before events named their set, shows its event's text.
 
 The set the run waits on has a page of its own, the question page, laid out as that
 detail is. It opens by itself when the lead asks, in place of the panes, with the
