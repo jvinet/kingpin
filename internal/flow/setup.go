@@ -319,5 +319,8 @@ func Defaults(gh GitHub) Deps {
 		RemoveWorktree: func(ctx context.Context, primary, path string) error {
 			return git.Repo{Dir: primary}.RemoveWorktree(ctx, path)
 		},
+		DeleteBranch: func(ctx context.Context, primary, branch, at string) error {
+			return git.Repo{Dir: primary}.DeleteBranch(ctx, branch, at)
+		},
 	}
 }

@@ -262,3 +262,21 @@ func (r Repo) RemoveWorktree(ctx context.Context, path string) error {
 	_, err := r.Run(ctx, "worktree", "remove", "--force", path)
 	return err
 }
+
+// DeleteBranch deletes a local branch while it is at commit at, the one the
+// caller checked: a branch that has moved since stays. git refuses, too, to
+// delete a branch that a worktree has checked out.
+func (r Repo) DeleteBranch(ctx context.Context, branch, at string) error {
+	if !r.BranchExists(ctx, branch) {
+		return fmt.Errorf("there is no branch %s", branch)
+	}
+	tip, err := r.Resolve(ctx, "refs/heads/"+branch)
+	if err != nil {
+		return err
+	}
+	if tip != at {
+		return fmt.Errorf("the branch is at %.7s, not at %.7s, the commit that was checked", tip, at)
+	}
+	_, err = r.Run(ctx, "branch", "--quiet", "-D", branch)
+	return err
+}

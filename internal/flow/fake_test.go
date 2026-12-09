@@ -39,7 +39,8 @@ type fakeRepo struct {
 	branch   string
 	remote   map[string]string
 	pushedAt map[string]time.Time
-	pushes   int // pushes that moved the remote
+	pushes   int  // pushes that moved the remote
+	deleted  bool // the local branch was deleted
 }
 
 func newFakeRepo(branch string) *fakeRepo {
@@ -115,6 +116,27 @@ func (r *fakeRepo) Unpushed(_ context.Context, branch, _ string) (int, error) {
 		n++
 	}
 	return n, nil
+}
+
+// deleteBranch deletes the local branch while it is at at, as git.Repo's
+// DeleteBranch does.
+func (r *fakeRepo) deleteBranch(branch, at string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if branch != r.branch || r.deleted {
+		return fmt.Errorf("there is no branch %s", branch)
+	}
+	if h := r.headLocked(); h != at {
+		return fmt.Errorf("the branch is at %.7s, not at %.7s, the commit that was checked", h, at)
+	}
+	r.deleted = true
+	return nil
+}
+
+func (r *fakeRepo) branchDeleted() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.deleted
 }
 
 // commit makes a commit once: an agent that is continued after a stop checks
@@ -326,6 +348,9 @@ func (w *world) deps() Deps {
 			w.removed++
 			w.mu.Unlock()
 			return os.RemoveAll(path)
+		},
+		DeleteBranch: func(_ context.Context, _, branch, at string) error {
+			return w.repo.deleteBranch(branch, at)
 		},
 		MakeWorktree: func(ctx context.Context, st *run.State) (string, error) {
 			if err := os.MkdirAll(st.Worktree, 0o700); err != nil {

@@ -155,6 +155,45 @@ func TestWorktreeBranchAndPush(t *testing.T) {
 	}
 }
 
+// DeleteBranch deletes a branch only at the commit the caller checked, and
+// never one that a worktree has checked out.
+func TestDeleteBranch(t *testing.T) {
+	ctx := context.Background()
+	primary := origin(t)
+	p := Repo{Dir: primary}
+	if err := p.Fetch(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(filepath.Dir(primary), "repo-1-x")
+	if err := p.AddWorktree(ctx, wt, "kingpin/1-x", "origin/main"); err != nil {
+		t.Fatal(err)
+	}
+	checked := run(t, wt, "rev-parse", "HEAD")
+	if err := p.DeleteBranch(ctx, "kingpin/1-x", checked); err == nil {
+		t.Error("deleted a branch that a worktree has checked out")
+	}
+	// The branch moves on after the check.
+	tip := commit(t, wt, "b.txt", "feat: b")
+	if err := p.RemoveWorktree(ctx, wt); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.DeleteBranch(ctx, "kingpin/1-x", checked); err == nil || !strings.Contains(err.Error(), "not at") {
+		t.Errorf("deleting a branch that moved after the check: %v", err)
+	}
+	if !p.BranchExists(ctx, "kingpin/1-x") {
+		t.Fatal("a branch that moved after the check was deleted")
+	}
+	if err := p.DeleteBranch(ctx, "kingpin/1-x", tip); err != nil {
+		t.Fatal(err)
+	}
+	if p.BranchExists(ctx, "kingpin/1-x") {
+		t.Error("the branch is still there")
+	}
+	if err := p.DeleteBranch(ctx, "kingpin/1-x", tip); err == nil || !strings.Contains(err.Error(), "there is no branch") {
+		t.Errorf("deleting a branch that is gone: %v", err)
+	}
+}
+
 // A push that origin rejects is an error, never forced.
 func TestPushNeverForces(t *testing.T) {
 	ctx := context.Background()

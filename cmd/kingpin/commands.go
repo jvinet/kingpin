@@ -551,8 +551,7 @@ func cancelRun(ctx context.Context, dir *run.Dir, warn io.Writer) (said string, 
 		return e
 	}
 	_ = dir.Event(place(harness.Event{Kind: flow.KindEnded, Text: reason}))
-	d := flow.Defaults(nil)
-	why := flow.RemoveWorktreeIfDone(ctx, st, d.Git, d.RemoveWorktree)
+	why := flow.RemoveWorktreeIfDone(ctx, st, flow.Defaults(nil))
 	_ = dir.Event(place(harness.Event{Kind: flow.KindInfo, Text: why}))
 	return fmt.Sprintf("Run %s ended: %s.\n%s", st.ID, reason, why), false, nil
 }

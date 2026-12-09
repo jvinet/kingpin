@@ -655,10 +655,17 @@ and the next loop stops the worker it left, as above.
 
 A run ends in two ways: on a ready verdict, and on `kingpin cancel`. kingpin then
 removes the worktree, unless something in it is uncommitted or unpushed, in which
-case it leaves the worktree and says why. The branch stays. Every other stop leaves
-the run stopped, not ended: its worktree and its sessions stay, `kingpin status`
-shows it with the reason, and `kingpin resume` goes on with it, with new limits or a
-message for the lead when it is given them.
+case it leaves the worktree and says why. Unpushed counts the commits that are not
+on origin's branch, or, before the branch's first push, those past origin's base
+branch: origin has the base's own history. With a ship run's worktree goes its local
+branch, which then holds nothing that origin lacks; left behind, it would only make
+the next run of the issue take the name `<branch>-2`. A review run's branch is the
+PR's, and may have been there before the run, so it stays. Origin's branch and the
+PR always stay. Every other stop leaves the run stopped, not ended: its worktree,
+its branch and its sessions stay, `kingpin status` shows it with the reason, and
+`kingpin resume` goes on with it, with new limits or a message for the lead when it
+is given them. Leaving a run, with a second Ctrl-C, `:q` or a closed terminal, is
+such a stop: to abandon a run, cancel it.
 
 ### Watching and steering a run
 

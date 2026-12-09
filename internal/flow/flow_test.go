@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -57,6 +58,9 @@ func TestShipToReady(t *testing.T) {
 		}
 		if w.removed != 1 {
 			t.Errorf("worktree removed %d times", w.removed)
+		}
+		if !w.repo.branchDeleted() {
+			t.Error("the local branch stayed, though origin has all its commits")
 		}
 		// The fix answered R1-F1, and the second review checked it against the code.
 		if !strings.Contains(w.prompts["reviewer"][1], "R1-F1 [med] `a.go:3`") {
@@ -892,7 +896,61 @@ func TestCancelDuringTurn(t *testing.T) {
 		if _, err := os.Stat(w.wt); err != nil || w.removed != 0 {
 			t.Errorf("a worktree with unpushed work was removed (removed %d, stat %v)", w.removed, err)
 		}
+		if w.repo.branchDeleted() {
+			t.Error("the branch of a worktree with unpushed work was deleted")
+		}
 	})
+}
+
+// Ending a run removes its worktree when nothing in it is uncommitted or
+// unpushed, and a ship run's local branch with it. A review run's branch is
+// the PR's, and stays.
+func TestRemoveWorktreeIfDone(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		kind          string
+		commit, push  bool   // the branch has a commit of its own; it is on origin
+		dirty         string // the worktree's git status
+		want          string
+		removed, gone bool // the worktree was removed; the local branch is gone
+	}{
+		{name: "ship, nothing of its own, never pushed", kind: run.KindShip,
+			want: "removed the worktree WT and the local branch kingpin/1-do-x: origin has all its commits", removed: true, gone: true},
+		{name: "ship, pushed", kind: run.KindShip, commit: true, push: true,
+			want: "removed the worktree WT and the local branch kingpin/1-do-x: origin has all its commits", removed: true, gone: true},
+		{name: "ship, a commit not pushed", kind: run.KindShip, commit: true,
+			want: "kept the worktree WT: 1 commit(s) on it are not pushed"},
+		{name: "ship, uncommitted", kind: run.KindShip, dirty: "?? x.txt",
+			want: "kept the worktree WT: it has uncommitted changes:\n?? x.txt"},
+		{name: "review", kind: run.KindReview, commit: true, push: true,
+			want: "removed the worktree WT; the branch kingpin/1-do-x is the PR's, so it stays", removed: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			if err := os.MkdirAll(w.wt, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if c.commit {
+				w.repo.commit("feat: x")
+			}
+			if c.push {
+				if err := w.repo.Push(t.Context(), w.repo.branch); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.repo.dirty = c.dirty
+			st := &run.State{Kind: c.kind, Repo: filepath.Dir(w.wt), Base: "main", Worktree: w.wt, Branch: w.repo.branch}
+			if got, want := RemoveWorktreeIfDone(t.Context(), st, w.deps()), strings.ReplaceAll(c.want, "WT", w.wt); got != want {
+				t.Errorf("said %q, want %q", got, want)
+			}
+			if _, err := os.Stat(w.wt); os.IsNotExist(err) != c.removed {
+				t.Errorf("worktree removed %v, want %v", os.IsNotExist(err), c.removed)
+			}
+			if w.repo.branchDeleted() != c.gone {
+				t.Errorf("branch deleted %v, want %v", w.repo.branchDeleted(), c.gone)
+			}
+		})
+	}
 }
 
 // Ctrl-C stops the turn and waits for what next; a continue resumes the

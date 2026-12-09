@@ -179,6 +179,9 @@ func TestShipALocalIssueToReady(t *testing.T) {
 	if _, err := os.Stat(st.Worktree); !os.IsNotExist(err) {
 		t.Errorf("the worktree %s is still there: %v", st.Worktree, err)
 	}
+	if hasBranch(e.primary, "kingpin/add-the-feature") {
+		t.Error("the local branch is still there, though origin has all its commits")
+	}
 
 	// Each turn ran in the right harness session: the lead's second turn
 	// resumed its first, and the review ran in a session of its own.
@@ -427,9 +430,14 @@ func stoppedShipRun(t *testing.T, e *env, id, branch string) (*run.Dir, string) 
 	return dir, wt
 }
 
+// hasBranch reports whether the repository in dir has a local branch.
+func hasBranch(dir, branch string) bool {
+	return exec.Command("git", "-C", dir, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch).Run() == nil
+}
+
 // A run canceled before its first push has a branch that origin has never
-// had. Its worktree goes when the branch holds only its base, which origin
-// has, and stays when the branch has a commit of its own; neither count
+// had. Its worktree and branch go when the branch holds only its base, which
+// origin has, and stay when the branch has a commit of its own; neither count
 // includes the base's history.
 func TestCancelBeforeTheFirstPush(t *testing.T) {
 	e := newEnv(t)
@@ -438,11 +446,14 @@ func TestCancelBeforeTheFirstPush(t *testing.T) {
 
 	_, bare := stoppedShipRun(t, e, "r-bare", "kingpin/bare")
 	code, out := kingpin(t, "cancel", "--run", "r-bare")
-	if code != 0 || !strings.Contains(out, "removed the worktree "+bare) {
+	if code != 0 || !strings.Contains(out, "removed the worktree "+bare+" and the local branch kingpin/bare") {
 		t.Errorf("cancel a run with no commits of its own: exit %d: %s", code, out)
 	}
 	if _, err := os.Stat(bare); !os.IsNotExist(err) {
 		t.Errorf("the worktree %s is still there: %v", bare, err)
+	}
+	if hasBranch(e.primary, "kingpin/bare") {
+		t.Error("the branch kingpin/bare is still there")
 	}
 
 	_, worked := stoppedShipRun(t, e, "r-worked", "kingpin/worked")
@@ -457,5 +468,8 @@ func TestCancelBeforeTheFirstPush(t *testing.T) {
 	}
 	if _, err := os.Stat(worked); err != nil {
 		t.Errorf("the worktree with unpushed work is gone: %v", err)
+	}
+	if !hasBranch(e.primary, "kingpin/worked") {
+		t.Error("the branch with unpushed work is gone")
 	}
 }

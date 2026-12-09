@@ -96,6 +96,9 @@ type Deps struct {
 	// primary checkout for removing the worktree.
 	Git            func(dir string) Git
 	RemoveWorktree func(ctx context.Context, primary, path string) error
+	// DeleteBranch deletes a local branch from the primary checkout, while
+	// the branch is at commit at.
+	DeleteBranch func(ctx context.Context, primary, branch, at string) error
 	// MakeWorktree creates the run's worktree, or checks the one that is
 	// there, and returns its HEAD; default MakeWorktree.
 	MakeWorktree func(ctx context.Context, st *run.State) (string, error)
@@ -325,10 +328,10 @@ func (l *Loop) finish(ctx context.Context, err error) error {
 	return nil
 }
 
-// end ends the run and removes its worktree, unless something in it is
-// uncommitted or unpushed. The branch stays.
+// end ends the run, and removes its worktree and a ship run's local branch
+// unless something in them is uncommitted or unpushed.
 func (l *Loop) end(ctx context.Context, e *End) {
-	why := RemoveWorktreeIfDone(ctx, l.st, l.deps.Git, l.deps.RemoveWorktree)
+	why := RemoveWorktreeIfDone(ctx, l.st, l.deps)
 	l.mu.Lock()
 	l.st.Status, l.st.Reason, l.st.Ended, l.st.Ready = run.Ended, e.Reason, time.Now(), e.Ready
 	l.st.Waiting = nil
@@ -339,16 +342,20 @@ func (l *Loop) end(ctx context.Context, e *End) {
 	l.event(harness.Event{Kind: KindInfo, Text: why})
 }
 
-// RemoveWorktreeIfDone removes a run's worktree when nothing in it is
-// uncommitted or unpushed, and says what it did.
-func RemoveWorktreeIfDone(ctx context.Context, st *run.State, gitFor func(string) Git, remove func(context.Context, string, string) error) string {
+// RemoveWorktreeIfDone removes an ended run's worktree when nothing in it is
+// uncommitted or unpushed, and with it a ship run's local branch, which then
+// holds nothing that origin lacks: left behind, it only makes the next run of
+// the issue take the name <branch>-2. A review run's branch is the PR's, and
+// may have been there before the run, so it stays. Origin's branch and the PR
+// always stay. It says what it did, and why anything stays.
+func RemoveWorktreeIfDone(ctx context.Context, st *run.State, d Deps) string {
 	if st.Worktree == "" {
 		return "the run has no worktree"
 	}
 	if _, err := os.Stat(st.Worktree); err != nil {
 		return "the worktree " + st.Worktree + " is already gone"
 	}
-	g := gitFor(st.Worktree)
+	g := d.Git(st.Worktree)
 	porcelain, err := g.Status(ctx)
 	if err != nil {
 		return fmt.Sprintf("kept the worktree %s: git status failed: %v", st.Worktree, err)
@@ -363,10 +370,22 @@ func RemoveWorktreeIfDone(ctx context.Context, st *run.State, gitFor func(string
 	if n > 0 {
 		return fmt.Sprintf("kept the worktree %s: %d commit(s) on it are not pushed", st.Worktree, n)
 	}
-	if err := remove(ctx, st.Repo, st.Worktree); err != nil {
+	// The commit those checks were made on: the branch is deleted only while
+	// it is still there.
+	head, headErr := g.Head(ctx)
+	if err := d.RemoveWorktree(ctx, st.Repo, st.Worktree); err != nil {
 		return fmt.Sprintf("kept the worktree %s: removing it failed: %v", st.Worktree, err)
 	}
-	return fmt.Sprintf("removed the worktree %s; the branch %s stays", st.Worktree, st.Branch)
+	if st.Kind == run.KindReview {
+		return fmt.Sprintf("removed the worktree %s; the branch %s is the PR's, so it stays", st.Worktree, st.Branch)
+	}
+	if headErr != nil {
+		return fmt.Sprintf("removed the worktree %s; kept the branch %s: reading the worktree's HEAD failed: %v", st.Worktree, st.Branch, headErr)
+	}
+	if err := d.DeleteBranch(ctx, st.Repo, st.Branch, head); err != nil {
+		return fmt.Sprintf("removed the worktree %s; deleting the branch %s failed: %v", st.Worktree, st.Branch, err)
+	}
+	return fmt.Sprintf("removed the worktree %s and the local branch %s: origin has all its commits", st.Worktree, st.Branch)
 }
 
 func (l *Loop) git() Git { return l.deps.Git(l.st.Worktree) }
