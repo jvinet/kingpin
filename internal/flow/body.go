@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/pinpredict/kingpin/internal/markdown"
 	"github.com/pinpredict/kingpin/internal/run"
 )
 
@@ -97,3 +98,12 @@ func (l *Loop) prBody() string {
 }
 
 func cellText(s string) string { return strings.ReplaceAll(oneLine(s), "|", `\|`) }
+
+// forGitHub is a body kingpin sends to GitHub, a PR description or a
+// comment, with each placeholder in angle brackets escaped: GitHub would
+// hide a worker's rounds_<a>_<b> as HTML, and make the rest of its line bold
+// after the <b>. It shows what the view shows, as the same rule tells a
+// placeholder from formatting (markdown.EscapeLiteralTags). An escaped body
+// is unchanged by a second pass, so a body read back from GitHub compares
+// equal to the one sent.
+func forGitHub(body string) string { return markdown.EscapeLiteralTags(body) }

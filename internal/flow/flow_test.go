@@ -780,6 +780,87 @@ func TestAnswersNameTheOptionTheyPick(t *testing.T) {
 	})
 }
 
+// A worker's placeholder in angle brackets reaches GitHub escaped, in the PR
+// description, in a decision added once the PR is open, and in a comment, so
+// that GitHub shows it as written rather than hiding it as HTML; formatting
+// and kingpin's own markers do not change, and the description is edited
+// only for the new decision.
+func TestGitHubShowsAPlaceholderAsWritten(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {{Severity: "med", Path: "a.go", Line: 3, What: "writes to <path> unchecked", Trigger: "t", Consequence: "c"}}}
+		asked := map[string]bool{}
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			step := "clarify"
+			if strings.Contains(prompt, "Step: fix the review's findings") {
+				step = "fix"
+			}
+			if role != profile.Lead || asked[step] {
+				return "", false, false
+			}
+			asked[step] = true
+			return reply("One decision.", status.QuestionsStatus{Status: "questions", Questions: []status.Question{
+				{Question: "How is a " + step + " leg encoded?", Options: []string{"side " + step + "_<a>_<b>, <b>bold</b> as is", "a type of its own"}, Recommended: "A", Recommendation: "one type", Cost: status.Expensive},
+			}}), false, true
+		}
+		d := w.newRun(nil)
+		done := make(chan *run.State)
+		go func() { done <- mustLoop(t, w, d) }()
+		// Answer the clarify's set, then the fix's: each once the run waits
+		// on it. Between the two, the loop runs on virtual time.
+		last := 0
+		for range 2 {
+			synctest.Wait()
+			st := w.state(d)
+			for st.Status != run.Waiting || st.Waiting.N == last {
+				if st.Status == run.Ended || st.Status == run.Stopped {
+					t.Fatalf("not waiting: %s %s", st.Status, st.Reason)
+				}
+				time.Sleep(time.Second)
+				synctest.Wait()
+				st = w.state(d)
+			}
+			if last != 0 {
+				// The fix's set: the PR is open, with the clarify's decision
+				// in the description publish wrote, and no sync since.
+				w.gh.mu.Lock()
+				body := w.gh.prs[0].Body
+				w.gh.mu.Unlock()
+				if !strings.Contains(body, `side clarify_\<a>_\<b>, <b>bold</b> as is`) {
+					t.Errorf("the description publish wrote lacks the escaped placeholder:\n%s", body)
+				}
+			}
+			last = st.Waiting.N
+			if err := d.Post(run.Message{Kind: run.MsgAnswers, Questions: last, Answers: []run.Answer{{Default: true}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		st := <-done
+		if st.Status != run.Ended {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		body := w.gh.prs[0].Body
+		for _, want := range []string{`side clarify_\<a>_\<b>, <b>bold</b> as is`, `side fix_\<a>_\<b>, <b>bold</b> as is`, decisionsStart, decisionsEnd} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the description lacks %q:\n%s", want, body)
+			}
+		}
+		var rev string
+		for _, c := range w.gh.comments {
+			if review.HasMarker(c.Body, st.ID, 1, review.KindReview) {
+				rev = c.Body
+			}
+		}
+		if !strings.Contains(rev, `writes to \<path> unchecked`) {
+			t.Errorf("the review comment, found by its marker, lacks the escaped placeholder:\n%s", rev)
+		}
+		if w.gh.edits != 1 {
+			t.Errorf("%d edits of the description, want 1, for the decision made in the fix", w.gh.edits)
+		}
+	})
+}
+
 // A message for the role whose turn runs stops the turn, and its session
 // goes on with the message.
 func TestSteerStopsTheRunningTurn(t *testing.T) {

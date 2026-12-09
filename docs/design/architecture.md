@@ -691,6 +691,14 @@ and `kingpin resume` goes on from it, in the foreground, as `kingpin ship` does.
   the comment's kind, as ship_issue.py marks its review comments, and kingpin looks
   for the marker before posting, so a comment posted just before a loop died is not
   posted twice.
+- **GitHub shows a placeholder as written.** In a PR description or a comment,
+  kingpin puts a backslash before each placeholder in angle brackets, told apart from
+  formatting as the view tells them apart (see the full-screen view's Markdown):
+  GitHub would hide a worker's `rounds_<a>_<b>` as HTML, and make the rest of its
+  line bold after the `<b>`. Its own markers and `<details>` are HTML blocks, and do
+  not change. An escaped body is unchanged by a second pass, so a description read
+  back from GitHub compares equal to the one kingpin would send, and is not edited
+  again.
 
 On SIGHUP or SIGTERM, the loop stops the running turn before it exits, so a closed
 terminal leaves no worker running. A loop that is killed outright cannot do that,

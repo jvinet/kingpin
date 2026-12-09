@@ -532,7 +532,7 @@ func (l *Loop) publish(ctx context.Context) error {
 	if err := l.push(ctx, head); err != nil {
 		return err
 	}
-	body := l.prBody()
+	body := forGitHub(l.prBody())
 	gh := l.deps.GitHub
 	pr, err := gh.OpenPRFor(ctx, l.st.Branch)
 	if err != nil {
@@ -1083,6 +1083,7 @@ func (l *Loop) postOnce(ctx context.Context, round int, kind, body string) error
 			return nil
 		}
 	}
+	body = forGitHub(body)
 	if len(body) > review.MaxComment {
 		body = strings.ToValidUTF8(body[:review.MaxComment], "") + "\n\n(truncated: the whole text is in the run directory)\n"
 	}
@@ -1106,7 +1107,7 @@ func (l *Loop) syncDecisions(ctx context.Context) {
 		l.warn("reading %s to update its decisions: %v", l.prURL(), err)
 		return
 	}
-	body := WithDecisions(pr.Body, l.st.Decisions)
+	body := forGitHub(WithDecisions(pr.Body, l.st.Decisions))
 	if body == pr.Body {
 		return
 	}
