@@ -89,7 +89,9 @@ the split while it works.
 
 In Implement, kingpin asks the lead for the brief of each piece the plan gives
 the sidekick, one at a time and in the plan's order, and Implement does not end
-while one is neither briefed nor kept. The lead can keep a piece after all: it
+while one is neither briefed nor kept. A brief is the text of the lead's reply:
+kingpin sends a brief put in the status block back to the lead, since the
+sidekick would get none of it. The lead can keep a piece after all: it
 says why, and the run shows that as a `plan` line at once, such as
 `lead: keeps piece 2 (the Go port mirrors my Python change)`. A second warning
 comes when Implement ends without a brief to the sidekick, and the line that

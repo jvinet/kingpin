@@ -497,6 +497,22 @@ is otherwise valid is taken as it is. Beside a problem it may be the cause. In
 that run each piece had `title` for `piece` and `owner` for `by`, and kingpin said
 only `work[1]: no piece` and `work[1]: "by" must be "lead" or "sidekick", not ""`.
 
+`delegate` is the exception: there, a field kingpin does not read is a problem of
+its own. The sidekick gets the reply's text and nothing in the block, so what the
+lead puts in such a field never reaches it. The correction says so, and gives the
+block back with the pieces the lead named: ``delegate: the sidekick gets your
+reply's text, before the status block, and nothing in the block: write the whole
+brief in the reply's text, and end with `{"status": "delegate", "pieces": [4]}` ``.
+In that run, once resumed, the lead gave each of its five briefs a `brief` field.
+The first two held a summary beside the brief. Then a compaction's summary read
+`The delegate format I used: {"status": "delegate", "pieces": [n], "brief": "..."}`,
+and the next three held the whole brief, 11 to 15 KB each, while the reply's text
+was a line or two, 138 to 411 bytes: all the sidekick got. It reported each one
+blocked, with no brief to work from. The lead did one of those pieces itself, and
+had started on the next when a person's message told it where the brief goes. Its
+next brief, 13 KB of text with only the status and the piece in its block, reached
+the sidekick whole.
+
 Each problem is given once, and a problem that several items of a list share is
 given once for all of them, naming the items: `work[1] to work[9]: no piece`. The
 rejected event and the reason the run stops carry the same list. In that run they
@@ -577,6 +593,13 @@ Rules:
   ended on 2026-12-07 and 08, the sidekick got one brief in all. The one run
   whose plan gave the sidekick work planned two pieces for it and sent no brief,
   and the warning came only as Implement ended, when the lead had done the work.
+- **The brief is the reply's text, and nothing else reaches the sidekick.**
+  kingpin sends the sidekick the text before the status block, and sends back a
+  `delegate` whose block holds a field other than `status` and `pieces` (see
+  [Turns and statuses](#turns-and-statuses)). Before this, kingpin took such a
+  field without a word: on 2026-12-09 three briefs reached a sidekick as the line
+  or two before the lead's block, and the sidekick, with nothing to work from,
+  seemed to the person running the run to turn the work down.
 - **kingpin adds what it can see.** To the report it adds the commits made since
   the brief and whether the worktree is clean, so the lead does not have to take
   the report's word for either.

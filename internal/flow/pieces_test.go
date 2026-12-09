@@ -361,3 +361,58 @@ func TestMaxTasksKeepsThePieceOpen(t *testing.T) {
 		}
 	})
 }
+
+// A delegate whose block holds a field kingpin does not read is sent back,
+// and the sidekick never gets its text. On 2026-12-09 a lead gave three
+// briefs in a "brief" field, and the sidekick got only the line before each
+// block. The correction says where the brief goes, and the corrected brief
+// reaches the sidekick whole.
+func TestABriefInTheStatusBlockIsSentBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.delegate = true
+		w.agent.work = threePieces
+		const brief = "STEP 1. Write the parser in parse.go.\n\nSTEP 2. Test it: `go test ./...` must pass."
+		sent := false
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			switch {
+			case role != profile.Lead:
+			case !sent && strings.Contains(prompt, "## Step: Implement"):
+				sent = true
+				return reply("Sending the parser's brief.", map[string]any{"status": "delegate", "pieces": []int{1}, "brief": brief}), false, true
+			case strings.Contains(prompt, "## kingpin could not accept your status"):
+				return reply(brief, status.DelegateStatus{Status: "delegate", Pieces: []int{1}}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(withSidekick)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || st.Tasks != 2 {
+			t.Fatalf("%s %q tasks %d", st.Status, st.Reason, st.Tasks)
+		}
+		correction := leadPrompt(t, w, "## kingpin could not accept your status")
+		for _, want := range []string{
+			"- delegate: the sidekick gets your reply's text, before the status block, and nothing in the block: " +
+				"write the whole brief in the reply's text, and end with `{\"status\": \"delegate\", \"pieces\": [1]}`\n",
+			"- delegate: kingpin does not read \"brief\"; it reads \"status\" and \"pieces\"\n",
+		} {
+			if !strings.Contains(correction, want) {
+				t.Errorf("the correction lacks %q:\n%s", want, correction)
+			}
+		}
+		sidekick := w.prompts[profile.Sidekick]
+		if !strings.Contains(sidekick[0], "## Brief 1, from your lead\n\n"+brief) {
+			t.Errorf("the sidekick's first brief is not the corrected one:\n%s", sidekick[0])
+		}
+		for i, p := range sidekick {
+			if strings.Contains(p, "Sending the parser's brief.") {
+				t.Errorf("the sidekick's prompt %d holds the rejected reply's text:\n%s", i+1, p)
+			}
+		}
+		want := []string{"brief 1 goes to the sidekick, for piece 1 of the plan", "brief 2 goes to the sidekick, for piece 3 of the plan"}
+		if got := briefLines(w); !slices.Equal(got, want) {
+			t.Errorf("brief lines\n%q, want\n%q", got, want)
+		}
+	})
+}

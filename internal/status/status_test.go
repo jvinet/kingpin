@@ -135,6 +135,48 @@ func TestCheckDelegatePieces(t *testing.T) {
 	}
 }
 
+// The sidekick gets a delegate's text and nothing in its block, so a field
+// kingpin does not read is a problem there, as in no other status. The
+// correction says where the brief goes, and gives the block with the pieces
+// the lead named. On 2026-12-09 a lead gave three briefs in a "brief" field,
+// and the sidekick got only the line or two before each block.
+func TestADelegateFieldKingpinDoesNotReadIsAProblem(t *testing.T) {
+	const where = "delegate: the sidekick gets your reply's text, before the status block, and nothing in the block: " +
+		"write the whole brief in the reply's text, and end with "
+	for _, c := range []struct {
+		name, text, body string
+		plan             int
+		want             []string
+	}{
+		{"the brief in a field", "Resending the brief in full.\n", `,"pieces":[4,4],"brief":"STEP 1. ..."`, 9, []string{
+			where + "`{\"status\": \"delegate\", \"pieces\": [4]}`",
+			`delegate: kingpin does not read "brief"; it reads "status" and "pieces"`,
+		}},
+		{"a summary beside the brief", "The whole brief.\n", `,"pieces":[3,2],"summary":"x"`, 9, []string{
+			where + "`{\"status\": \"delegate\", \"pieces\": [2, 3]}`",
+			`delegate: kingpin does not read "summary"; it reads "status" and "pieces"`,
+		}},
+		{"no text either", "", `,"brief":"x"`, 9, []string{
+			where + "`{\"status\": \"delegate\"}`",
+			`delegate: kingpin does not read "brief"; it reads "status" and "pieces"`,
+		}},
+		{"a step with no plan", "The brief.\n", `,"pieces":[4],"note":"x"`, 0, []string{
+			where + "`{\"status\": \"delegate\"}`",
+			`delegate: kingpin does not read "note"; it reads "status" and "pieces"`,
+		}},
+		{"a piece the plan does not have", "The brief.\n", `,"pieces":[12,4],"brief":"x"`, 9, []string{
+			where + "`{\"status\": \"delegate\", \"pieces\": [4]}`",
+			"pieces: your plan has no piece 12: number them from 1 to 9, in the plan's order",
+			`delegate: kingpin does not read "brief"; it reads "status" and "pieces"`,
+		}},
+	} {
+		r := parse(t, c.text+"```json\n{\"status\":\"delegate\""+c.body+"}\n```")
+		if _, p := CheckDelegate(r, true, c.plan); !slices.Equal(p, c.want) {
+			t.Errorf("%s: problems\n%q, want\n%q", c.name, p, c.want)
+		}
+	}
+}
+
 // A keep says why, and the pieces it names are among those kingpin waits on.
 func TestCheckKeep(t *testing.T) {
 	keep := func(body string) Reply {

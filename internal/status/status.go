@@ -285,19 +285,29 @@ func CheckReady(r Reply, sidekickBound bool) (ReadyStatus, []string) {
 // CheckDelegate validates a delegate status: its text is the brief. plan is
 // the number of pieces in the lead's plan, in a step whose briefs can name
 // them, and 0 in any other, where Pieces is dropped.
+//
+// A field kingpin does not read is a problem here, as in no other status: the
+// sidekick gets the reply's text and nothing in the block, so what the lead
+// put in such a field never reaches it. On 2026-12-09 a magellan run's lead,
+// whose session had compacted its history, gave three briefs of 11 to 15 KB
+// in a "brief" field. Each reply's text was the line or two before the block,
+// and that was all the sidekick got.
 func CheckDelegate(r Reply, sidekickBound bool, plan int) (DelegateStatus, []string) {
 	var s DelegateStatus
 	if !sidekickBound {
 		return s, []string{"delegate: this run has no sidekick; do the work yourself"}
 	}
 	shape := r.Decode(&s)
-	var p []string
-	if r.Text == "" {
-		p = append(p, "delegate: the brief goes in the reply's text, before the status block, and it is empty")
-	}
 	if plan == 0 {
 		s.Pieces = nil
-		return s, shape.Problems(p)
+	}
+	var p []string
+	switch {
+	case len(shape.Unread) > 0:
+		p = append(p, "delegate: the sidekick gets your reply's text, before the status block, and nothing in the block: "+
+			"write the whole brief in the reply's text, and end with `"+delegateBlock(s.Pieces, plan)+"`")
+	case r.Text == "":
+		p = append(p, "delegate: the brief goes in the reply's text, before the status block, and it is empty")
 	}
 	for _, n := range s.Pieces {
 		if n < 1 || n > plan {
@@ -306,6 +316,21 @@ func CheckDelegate(r Reply, sidekickBound bool, plan int) (DelegateStatus, []str
 	}
 	s.Pieces = sorted(s.Pieces)
 	return s, shape.Problems(p)
+}
+
+// delegateBlock is the status block of a delegate, as a correction shows it:
+// with the pieces it names that the plan has, in order.
+func delegateBlock(pieces []int, plan int) string {
+	var in []string
+	for _, n := range sorted(slices.Clone(pieces)) {
+		if n >= 1 && n <= plan {
+			in = append(in, strconv.Itoa(n))
+		}
+	}
+	if len(in) == 0 {
+		return `{"status": "delegate"}`
+	}
+	return `{"status": "delegate", "pieces": [` + strings.Join(in, ", ") + `]}`
 }
 
 // CheckKeep validates a keep status. open are the pieces kingpin waits on a
