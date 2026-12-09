@@ -880,8 +880,18 @@ colors, which are Hangman's (`internal/markdown`):
 - A code block is in a rounded box with its language in the top border. A table
   is in a rounded box too, with a rule between each two rows; its columns are
   narrowed to fit the frame, and their cells wrap.
-- HTML shows its text without its tags, so the marker at the top of a review comment
-  is gone and a `<details>` keeps its summary.
+- An HTML block shows its text without its tags, so the marker at the top of a
+  review comment is gone and a `<details>` keeps its summary.
+- A tag inside a paragraph, a heading or a table cell is either formatting or a
+  placeholder, told apart by its shape. Formatting is a comment, a `<br>`, `<hr>` or
+  `<wbr>`, an `<img>` with attributes, a list item, or a tag closed by its match in
+  the same paragraph or cell. It shows nothing, but a `<br>` breaks the line and a
+  `<li>` starts one with a bullet, closed or not, as in a table cell, which has no
+  other way to break a line; a cell is as wide as its widest line. Any other tag is a
+  placeholder, such as `<repo>` or `rounds_<a>_<b>`, and shows as written. Among the
+  31 inline tags in 9 kingpin runs and 374 Claude Code transcripts (2026-12-09), the
+  12 placeholders were never closed, and the 19 tags that formatted were each a
+  `<br>`, or a list closed tag by tag.
 
 The text is laid out for the frame's width, and again when the width changes. A
 tool's output and kingpin's own words are shown as they are, since a line of output

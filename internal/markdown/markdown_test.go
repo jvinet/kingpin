@@ -230,6 +230,66 @@ func TestHTML(t *testing.T) {
 		"Head", "", "Notes & more", "", "Body here.")
 }
 
+// An inline tag that formats nothing is a placeholder, and shows as written:
+// an open tag never closed, a close never opened, a tag that closes itself.
+// Its words are what the worker meant.
+func TestAPlaceholderShowsAsWritten(t *testing.T) {
+	expectLines(t, "side 'rounds_<a>_<b>' (e.g. rounds_1_3), line NULL.", 80,
+		"side 'rounds_<a>_<b>' (e.g. rounds_1_3), line NULL.")
+	expectLines(t, "aws --profile <Account>/<Role>, then \"Fury - <book>: <outcome>\".", 80,
+		"aws --profile <Account>/<Role>, then \"Fury - <book>: <outcome>\".")
+	expectLines(t, "A List<String>, a <Widget />, a stray </div> and <input>.", 80,
+		"A List<String>, a <Widget />, a stray </div> and <input>.")
+	// Only its match closes a tag, in any case, and an open tag inside a
+	// pair is still a placeholder.
+	expectLines(t, "<B>bold</b> and <span class=\"x\"><n> words</span>.", 80, "bold and <n> words.")
+	// A tag across lines shows on one.
+	expectLines(t, "a <file\npath> b", 80, "a <file path> b")
+	// An <img> with no attributes is a placeholder too.
+	expectLines(t, "run <img> and <img src=\"x.png\">.", 80, "run <img> and .")
+}
+
+// A <br> breaks the line, and a list item starts one with a bullet, closed
+// or not, as in a table cell, where Markdown has no other way to break one.
+// A cell is as wide as its widest line.
+func TestTagsThatBreakLines(t *testing.T) {
+	expectLines(t, "one<br>two<br/>three<BR />four", 80, "one", "two", "three", "four")
+	expectLines(t, "**4 medium:** <ul><li>The mask lets a wrong clock pass.</li><li>A recording is never used.</ul>", 80,
+		"4 medium:", "• The mask lets a wrong clock pass.", "• A recording is never used.")
+	expectLines(t, "| commit | what |\n|---|---|\n| `abc` | moved to the background.<br>`6bb8a5e` adds needs-approval |", 80,
+		"  ╭────────┬───────────────────────────────╮",
+		"  │ commit │ what                          │",
+		"  ├────────┼───────────────────────────────┤",
+		"  │ `abc`  │ moved to the background.      │",
+		"  │        │ `6bb8a5e` adds needs-approval │",
+		"  ╰────────┴───────────────────────────────╯")
+	// A cell that starts or ends with a break has no blank line for it.
+	expectLines(t, "| a | b |\n|---|---|\n| <ul> <li>x</li><li>y</li> </ul> | z<br> |", 80,
+		"  ╭─────┬─────╮",
+		"  │ a   │ b   │",
+		"  ├─────┼─────┤",
+		"  │ • x │ z   │",
+		"  │ • y │     │",
+		"  ╰─────┴─────╯")
+	expectLines(t, "| a | b |\n|---|---|\n| x | z<br> |", 80,
+		"  ╭─────┬─────╮",
+		"  │ a   │ b   │",
+		"  ├─────┼─────┤",
+		"  │ x   │ z   │",
+		"  ╰─────┴─────╯")
+	// At the start of a line, <li> opens an HTML block, which html lays
+	// out: inline, its bullet is a list's.
+	lines := Render("a <li>x", 80)
+	if s := styleOf(t, lines, "• "); s.Role != Bullet {
+		t.Errorf("a list item's bullet is in %+v", s)
+	}
+}
+
+// A comment inline shows nothing.
+func TestAnInlineCommentShowsNothing(t *testing.T) {
+	expectLines(t, "a <!-- note --> b <?pi?> c", 80, "a  b  c")
+}
+
 // A text ends at its last line that is not blank.
 func TestNoTrailingBlankLine(t *testing.T) {
 	expectLines(t, "a\n\n&#32;\n", 40, "a")

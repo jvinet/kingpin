@@ -13,6 +13,7 @@ package markdown
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 
@@ -309,9 +310,13 @@ func (r *renderer) html(n *ast.HTMLBlock, width int, st Style) []Line {
 }
 
 // inlines is the text of a block, or of an inline node, in spans: each piece
-// in st, but for the styles its own Markdown adds.
+// in st, but for the styles its own Markdown adds. An inline tag that is a
+// placeholder shows as written, a <br> breaks the line, a list item starts a
+// line with a bullet, and the other tags that format show nothing (see
+// html.go). A block neither starts nor ends with a break a tag made.
 func (r *renderer) inlines(parent ast.Node, st Style) []Span {
 	var out []Span
+	literal := literalTags(r.src, parent)
 	for n := parent.FirstChild(); n != nil; n = n.NextSibling() {
 		switch n := n.(type) {
 		case *ast.Text:
@@ -369,10 +374,31 @@ func (r *renderer) inlines(parent ast.Node, st Style) []Span {
 				alt = []Span{{"image", s}}
 			}
 			out = append(out, alt...)
-		case *ast.RawHTML, *east.TaskCheckBox:
-			// A tag shows nothing, and a task's box is its list item's mark.
+		case *ast.RawHTML:
+			raw := rawText(r.src, n)
+			switch t := parseTag(raw); {
+			case literal[n]:
+				out = append(out, Span{plainTabs(strings.ReplaceAll(raw, "\n", " ")), st})
+			case t.name == "br":
+				out = append(out, Span{"\n", st})
+			case t.name == "li" && !t.closing:
+				out = append(out, Span{"\n", st}, Span{"• ", Style{Role: Bullet}})
+			}
+		case *east.TaskCheckBox:
+			// A task's box is its list item's mark.
 		default:
 			out = append(out, r.inlines(n, st)...)
+		}
+	}
+	if parent.Type() == ast.TypeBlock {
+		// A hard line break neither starts nor ends a block, so a break
+		// here is a tag's, and so is the space around it.
+		blank := func(s Span) bool { return strings.TrimSpace(s.Text) == "" }
+		for len(out) > 0 && blank(out[0]) {
+			out = out[1:]
+		}
+		for len(out) > 0 && blank(out[len(out)-1]) {
+			out = out[:len(out)-1]
 		}
 	}
 	return out
@@ -509,7 +535,10 @@ func (r *renderer) table(t *east.Table, width int, quote bool) []Line {
 	widths := make([]int, cols)
 	for _, row := range rows {
 		for i, c := range row {
-			widths[i] = max(widths[i], Line(c).Width())
+			// A cell's widest line: a <br> or a list item breaks it.
+			for _, l := range wrap(c, math.MaxInt) {
+				widths[i] = max(widths[i], l.Width())
+			}
 		}
 	}
 	fit(widths, width-3-3*cols)
