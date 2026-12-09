@@ -1082,7 +1082,12 @@ Every prompt also has a fixed part that no prompt set changes:
   that this replaces any repository or user instruction to do those things (see
   [What does reach a worker](#what-does-reach-a-worker));
 - for the lead and the reviewer, the review contract's passes (see
-  [What done means](#what-done-means)).
+  [What done means](#what-done-means));
+- for every role, to put anything in angle brackets in backticks in any Markdown it
+  writes. kingpin shows a placeholder such as `rounds_<a>_<b>` as written, in the
+  view and on GitHub, when it can tell it from formatting, but not in a file the
+  worker commits, which GitHub renders, nor in a pair such as `<T>…</T>`, which
+  looks like formatting.
 
 The reviewer has no file in the set. Its whole prompt is the review contract, the
 same for every pairing, so that rounds and evaluations compare like with like.

@@ -34,7 +34,9 @@ reject; never bypass them.
 
 Stop what you start: a server, a database or a background job you start must
 be stopped before your turn ends. Your scratch files may not last from one turn
-to the next: put what a later turn needs in your reply or in the worktree.`
+to the next: put what a later turn needs in your reply or in the worktree.
+
+` + review.AngleBrackets
 
 const questionsFormat = "- `questions`: you need a person's decision before you can go on. Each\n" +
 	"  question gives the options, your recommendation, and what a wrong guess would\n" +

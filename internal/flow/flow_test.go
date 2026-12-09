@@ -83,6 +83,9 @@ func TestShipToReady(t *testing.T) {
 		if !strings.Contains(lead[0], "## What kingpin does, and you do not") || strings.Contains(lead[1], "## What kingpin does") {
 			t.Error("the fixed part is not on the lead's first turn only")
 		}
+		if !strings.Contains(lead[0], review.AngleBrackets) {
+			t.Error("the lead's fixed part does not ask for angle brackets in backticks")
+		}
 		// With no sidekick, the lead does all the work: the plan is not asked
 		// who does each piece, and the split this lead sends anyway is dropped.
 		if strings.Contains(lead[0], `"work"`) || st.Work != nil {
@@ -923,6 +926,9 @@ func TestSteerWaitsForTheNextTurn(t *testing.T) {
 		p := w.prompts["sidekick"][0]
 		if !strings.Contains(p, "## A person's messages for you") || !strings.Contains(p, "> keep it small") {
 			t.Errorf("the sidekick's prompt lacks the queued message:\n%s", p)
+		}
+		if !strings.Contains(p, review.AngleBrackets) {
+			t.Error("the sidekick's fixed part does not ask for angle brackets in backticks")
 		}
 		if strings.Index(p, "keep it small") > strings.Index(p, "## Brief 1") {
 			t.Error("the queued message is not above the brief")

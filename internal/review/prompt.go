@@ -21,6 +21,15 @@ A wrong number in a docstring is low; it is med only if you can name the wrong
 action it would cause. Never rank a finding higher to make sure it gets fixed:
 every finding is read, and text-only ones are fixed whatever their rank.`
 
+// AngleBrackets asks a worker to put text in angle brackets in backticks:
+// Markdown takes rounds_<a>_<b> for HTML. kingpin shows it as written when
+// it can tell it from formatting (markdown.EscapeLiteralTags), but not in a
+// file the worker commits, which GitHub renders, nor in a pair such as
+// <T>…</T>, which looks like formatting.
+const AngleBrackets = "In any Markdown you write, put anything in angle brackets in backticks: a\n" +
+	"placeholder (`<repo>`, `rounds_<a>_<b>`), a generic type (`List<String>`) or a\n" +
+	"tag. Markdown takes it for HTML, which GitHub hides."
+
 // Passes are the review's bounded passes, the same for the reviewer and for
 // the lead before it declares done. diffCmd is how to read the whole change.
 func Passes(diffCmd string) string {
@@ -148,6 +157,9 @@ the merge.
 ## Your reply
 
 Write your notes on the passes as plain text: they are attached to the review.
+
+`+AngleBrackets+`
+
 Then end your reply with the status block, the last thing in the reply:
 
 `+"```json"+`
