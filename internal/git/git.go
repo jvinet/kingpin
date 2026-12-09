@@ -160,25 +160,27 @@ func (r Repo) RemoteSHA(ctx context.Context, branch string) (string, error) {
 	return sha, nil
 }
 
-// Unpushed counts the commits on HEAD that origin's branch does not have.
-func (r Repo) Unpushed(ctx context.Context, branch string) (int, error) {
+// Unpushed counts the commits on HEAD that origin does not have: those past
+// origin's branch, or, while origin has no such branch, those past origin's
+// base branch, which are the branch's own. All of HEAD would count the base's
+// whole history too, which origin has.
+func (r Repo) Unpushed(ctx context.Context, branch, base string) (int, error) {
 	remote, err := r.RemoteSHA(ctx, branch)
 	if err != nil {
 		return 0, err
 	}
+	from := remote
 	if remote == "" {
-		out, err := r.Run(ctx, "rev-list", "--count", "HEAD")
-		if err != nil {
-			return 0, err
+		if base == "" {
+			return 0, fmt.Errorf("origin has no branch %s, and no base branch is named to count its own commits from", branch)
 		}
-		return strconv.Atoi(out)
-	}
-	if _, err := r.Resolve(ctx, remote); err != nil {
+		from = "refs/remotes/origin/" + base
+	} else if _, err := r.Resolve(ctx, remote); err != nil {
 		if err := r.Fetch(ctx, branch); err != nil {
 			return 0, err
 		}
 	}
-	out, err := r.Run(ctx, "rev-list", "--count", remote+"..HEAD")
+	out, err := r.Run(ctx, "rev-list", "--count", from+"..HEAD")
 	if err != nil {
 		return 0, err
 	}

@@ -86,7 +86,7 @@ type Git interface {
 	OnBranch(ctx context.Context, base, ref string) (string, bool)
 	Log(ctx context.Context, from, to string) ([]git.Commit, error)
 	Push(ctx context.Context, branch string) error
-	Unpushed(ctx context.Context, branch string) (int, error)
+	Unpushed(ctx context.Context, branch, base string) (int, error)
 }
 
 // Deps is what a loop runs against. Tests replace every field.
@@ -356,7 +356,7 @@ func RemoveWorktreeIfDone(ctx context.Context, st *run.State, gitFor func(string
 	if porcelain != "" {
 		return fmt.Sprintf("kept the worktree %s: it has uncommitted changes:\n%s", st.Worktree, porcelain)
 	}
-	n, err := g.Unpushed(ctx, st.Branch)
+	n, err := g.Unpushed(ctx, st.Branch, st.Base)
 	if err != nil {
 		return fmt.Sprintf("kept the worktree %s: could not tell whether it is pushed: %v", st.Worktree, err)
 	}

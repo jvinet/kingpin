@@ -105,7 +105,9 @@ func (r *fakeRepo) Push(_ context.Context, branch string) error {
 	return nil
 }
 
-func (r *fakeRepo) Unpushed(_ context.Context, branch string) (int, error) {
+// Unpushed counts back from HEAD to origin's branch, or to the base: commits
+// holds only the branch's own commits, on top of base.
+func (r *fakeRepo) Unpushed(_ context.Context, branch, _ string) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n := 0

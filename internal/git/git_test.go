@@ -88,6 +88,17 @@ func TestWorktreeBranchAndPush(t *testing.T) {
 	if d, _ := p.CheckedOut(ctx, "kingpin/1-x"); d != wt {
 		t.Errorf("CheckedOut = %q", d)
 	}
+	// Origin has never had the branch, and it has no commits of its own: its
+	// base is on origin, so nothing on it is unpushed.
+	if n, err := w.Unpushed(ctx, "kingpin/1-x", "main"); err != nil || n != 0 {
+		t.Errorf("Unpushed of a new branch = %d, %v; want 0: all it holds is its base, which origin has", n, err)
+	}
+	// With no base to count from, or one origin does not have, it cannot tell.
+	for _, b := range []string{"", "no-such-base"} {
+		if n, err := w.Unpushed(ctx, "kingpin/1-x", b); err == nil {
+			t.Errorf("Unpushed with base %q = %d, and no error", b, n)
+		}
+	}
 	base := run(t, wt, "rev-parse", "HEAD")
 	c1 := commit(t, wt, "b.txt", "feat: b")
 	if sha, ok := w.OnBranch(ctx, "origin/main", c1[:7]); !ok || sha != c1 {
@@ -102,8 +113,8 @@ func TestWorktreeBranchAndPush(t *testing.T) {
 	if cs, err := w.Log(ctx, "origin/main", "HEAD"); err != nil || len(cs) != 1 || cs[0].SHA != c1 || cs[0].Subject != "feat: b" {
 		t.Errorf("Log = %+v, %v", cs, err)
 	}
-	if n, err := w.Unpushed(ctx, "kingpin/1-x"); err != nil || n != 2 {
-		t.Errorf("Unpushed before the first push = %d, %v (want both commits: origin has no such branch)", n, err)
+	if n, err := w.Unpushed(ctx, "kingpin/1-x", "main"); err != nil || n != 1 {
+		t.Errorf("Unpushed before the first push = %d, %v; want 1, the branch's own commit, and not its base", n, err)
 	}
 	if err := w.Push(ctx, "kingpin/1-x"); err != nil {
 		t.Fatal(err)
@@ -115,7 +126,7 @@ func TestWorktreeBranchAndPush(t *testing.T) {
 		t.Errorf("pushing the same commit again: %v", err)
 	}
 	c2 := commit(t, wt, "c.txt", "fix: c")
-	if n, _ := w.Unpushed(ctx, "kingpin/1-x"); n != 1 {
+	if n, _ := w.Unpushed(ctx, "kingpin/1-x", "main"); n != 1 {
 		t.Errorf("Unpushed = %d", n)
 	}
 	if ok, _ := w.IsAncestor(ctx, c1, c2); !ok {

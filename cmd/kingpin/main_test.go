@@ -406,3 +406,56 @@ func TestSteerAndCancelWithNoLoop(t *testing.T) {
 		t.Errorf("resume an ended run: exit %d: %s", code, out)
 	}
 }
+
+// stoppedShipRun writes a ship run that stopped in Clarify, with a worktree of
+// its own on a branch that starts at origin's main and that origin has never
+// had, as setup makes one.
+func stoppedShipRun(t *testing.T, e *env, id, branch string) (*run.Dir, string) {
+	t.Helper()
+	wt := filepath.Join(filepath.Dir(e.primary), "repo-"+id)
+	sh(t, e.primary, "git", "fetch", "--quiet", "origin")
+	sh(t, e.primary, "git", "worktree", "add", "--quiet", "--no-track", "-b", branch, wt, "origin/main")
+	dir, err := run.Create(run.Root(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &run.State{ID: id, Kind: run.KindShip, Repo: e.primary, Base: "main", Worktree: wt, Branch: branch,
+		Status: run.Stopped, Step: flow.StepClarify}
+	if err := dir.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	return dir, wt
+}
+
+// A run canceled before its first push has a branch that origin has never
+// had. Its worktree goes when the branch holds only its base, which origin
+// has, and stays when the branch has a commit of its own; neither count
+// includes the base's history.
+func TestCancelBeforeTheFirstPush(t *testing.T) {
+	e := newEnv(t)
+	sh(t, e.primary, "git", "commit", "--quiet", "--allow-empty", "-m", "second")
+	sh(t, e.primary, "git", "push", "--quiet", "origin", "main")
+
+	_, bare := stoppedShipRun(t, e, "r-bare", "kingpin/bare")
+	code, out := kingpin(t, "cancel", "--run", "r-bare")
+	if code != 0 || !strings.Contains(out, "removed the worktree "+bare) {
+		t.Errorf("cancel a run with no commits of its own: exit %d: %s", code, out)
+	}
+	if _, err := os.Stat(bare); !os.IsNotExist(err) {
+		t.Errorf("the worktree %s is still there: %v", bare, err)
+	}
+
+	_, worked := stoppedShipRun(t, e, "r-worked", "kingpin/worked")
+	if err := os.WriteFile(filepath.Join(worked, "x.txt"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, worked, "git", "add", "x.txt")
+	sh(t, worked, "git", "commit", "--quiet", "-m", "feat: x")
+	code, out = kingpin(t, "cancel", "--run", "r-worked")
+	if code != 0 || !strings.Contains(out, "kept the worktree "+worked+": 1 commit(s) on it are not pushed") {
+		t.Errorf("cancel a run with a commit of its own: exit %d: %s", code, out)
+	}
+	if _, err := os.Stat(worked); err != nil {
+		t.Errorf("the worktree with unpushed work is gone: %v", err)
+	}
+}
