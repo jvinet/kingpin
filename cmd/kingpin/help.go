@@ -50,6 +50,7 @@ var sections = []struct {
 }{
 	{"Start a run", []string{"ship", "review"}},
 	{"Work with a run", []string{"status", "watch", "steer", "answer", "resume", "cancel"}},
+	{"Clean up", []string{"prune"}},
 	{"More", []string{"help", "version"}},
 }
 
@@ -73,6 +74,7 @@ var placeholders = map[string]string{
 	"message":         "text",
 	"role":            "role",
 	"to":              "role",
+	"older-than":      "age",
 }
 
 var (
@@ -216,6 +218,23 @@ var pages = map[string]page{
 			"kingpin resume.",
 		groups:   []group{{title: "Flags", flags: []string{"run"}}},
 		examples: []string{"kingpin cancel --run K7QX"},
+	},
+	"prune": {
+		summary: "Delete old runs",
+		usage:   []string{"--older-than <age> [flags]"},
+		about: "Deletes the runs that have ended and whose last event, which kingpin " +
+			"status lists, is older than <age>: weeks, days or hours, as in 2w, 7d, " +
+			"36h or 1w3d. An ended run's worktree stays as the run's end left it.\n\n" +
+			"With --incomplete, prune deletes the runs that have not ended too, but " +
+			"never one that a loop is running. First it does what kingpin cancel " +
+			"does: it stops the worker that a loop which died left running, and " +
+			"removes the worktree, and a ship run's local branch, unless something " +
+			"in them is uncommitted or unpushed. A run whose worktree stays is kept, " +
+			"for kingpin resume. A worktree or a PR that a newer run names is that " +
+			"run's, and stays as it is.\n\n" +
+			"No later run is given a deleted run's code.",
+		groups:   []group{{title: "Flags", flags: []string{"older-than", "incomplete", "dry-run"}}},
+		examples: []string{"kingpin prune --older-than 2w", "kingpin prune --older-than 7d --incomplete --dry-run"},
 	},
 	"help": {
 		summary: "Show the help for kingpin, or for a command",

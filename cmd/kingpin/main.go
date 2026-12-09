@@ -38,6 +38,7 @@ var commands = map[string]func(context.Context, []string) int{
 	"steer":  cmdSteer,
 	"answer": cmdAnswer,
 	"cancel": cmdCancel,
+	"prune":  cmdPrune,
 }
 
 // Main runs a kingpin command and returns its exit status.

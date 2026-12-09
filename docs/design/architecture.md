@@ -299,7 +299,7 @@ internal/github     the issue, the PR, its changed files, comments and checks, t
 |---|---|---|
 | the loop: `kingpin ship` or `kingpin review`, or `kingpin resume` after one of them exits early | a person or a script | until the run stops or the process exits |
 | a worker: one harness process, e.g. `claude -p --resume <id> …` or `pi -p --mode json --session <id> …` | the loop | one turn |
-| `kingpin status`, `watch`, `steer`, `answer` or `cancel` | a person or a script | one command |
+| `kingpin status`, `watch`, `steer`, `answer`, `cancel` or `prune` | a person or a script | one command |
 | the config's notify command, e.g. `pigeon hook kingpin running` | the loop | one notice, at most 5 s |
 
 A run has at most one worker at a time. Each harness also runs its tool commands,
@@ -424,9 +424,13 @@ at random from the 32 letters and digits that do not look alike (no I, O, 0 or 1
 as Hangman's request codes are, and it has a letter in it, so that it never reads
 as an issue's or a PR's number. Unlike Hangman's, a code is never reused: a run's
 directory is kept after the run ends, and a person goes back to it, so a code that
-a later run took over would point `status`, or `cancel`, at the wrong run. A code
-is unique only among the runs under one state directory, so it never goes in the
-PR. A run made before codes has none, and kingpin names it by its ID.
+a later run took over would point `status`, or `cancel`, at the wrong run. That
+holds after `kingpin prune` deletes a run too: it adds the run's code to
+`retired-codes`, beside the run directories, which kingpin never draws a code from
+again, so a code in a person's scrollback or `$KINGPIN_RUN` never names a later
+run, and `--run` with it says that prune deleted the run. A code is unique only
+among the runs under one state directory, so it never goes in the PR. A run made
+before codes has none, and kingpin names it by its ID.
 
 Only the loop writes `run.json`, `sessions.json` and `events.jsonl`, so they need
 no lock of their own. Every other kingpin process reads them, and writes only to
@@ -440,10 +444,38 @@ flag, so its adapter records the ID from the `session` record that opens hax's
 `--json` stream (hax-sessions(5)), which comes before any of the turn's work.
 
 A run's directory is kept after the run ends, because evaluation reads ended runs
-(see [Evaluating a pairing](#evaluating-a-pairing)); a person deletes old ones. It
-holds every harness stream, so it grows with the run. On the dev VM the home
-directory is on a 20 GB disk, which was full on 2026-12-04, and with it full pi
-could not start: point `$XDG_STATE_HOME` at a larger disk there.
+(see [Evaluating a pairing](#evaluating-a-pairing)); a person deletes old ones with
+`kingpin prune`. It holds every harness stream, so it grows with the run. On the
+dev VM the home directory is on a 20 GB disk, which was full on 2026-12-04, and
+with it full pi could not start: point `$XDG_STATE_HOME` at a larger disk there. A
+worktree takes far more: on the dev VM on 2026-12-09, the 10 run directories took
+0.3 to 22 MB each, and the 3 worktrees still on disk 216 to 279 MB each.
+
+`kingpin prune --older-than <age>` deletes the runs that have ended and whose last
+event is older than the age, such as `2w`, `7d` or `36h`. The last event is the
+one that `kingpin status` lists, so the list shows which runs a prune takes; a run
+with no event counts from when its `run.json` was last written. Of an ended run,
+prune deletes only the directory. The run's end has already removed its worktree,
+or kept it because it held work that origin lacks, and its path may be a later
+run's by now: setup never makes a worktree where one is, but it makes one where an
+earlier run's was. On the dev VM on 2026-12-09, an ended run and a running one
+named the same worktree and branch, after the issue was shipped a second time.
+
+`--incomplete` takes the runs that have not ended too. Prune takes each run's lock
+first, as `kingpin cancel` does, so it never touches a run that a loop is running,
+and no loop starts on a run while it goes. Then it does what `cancel` does with no
+loop running: it stops the worker that a loop which died left running, and removes
+the worktree, and a ship run's local branch, unless something in them is
+uncommitted or unpushed. A run whose worktree stays is kept, and not ended, for
+`kingpin resume`: it is the record of that work. A worktree that several runs name
+is the newest one's, and so is a PR, so prune leaves the worktree and the PR of a
+run that a newer run names as they are, and gives no `gh pr close` command.
+
+Prune deletes a run in three steps: it retires the code, renames the directory to
+`.deleting-<id>`, which takes the run out of every listing at once, and removes
+it. A prune killed part way leaves the dot directory, which the next prune removes.
+`--dry-run` makes the same checks, `git status` and the unpushed count included,
+says what prune would do, and changes nothing.
 
 ### Turns and statuses
 

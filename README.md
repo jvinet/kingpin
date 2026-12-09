@@ -270,6 +270,13 @@ uncommitted or not on origin, and says what it kept and why. Origin's branch and
 the PR stay, and kingpin prints the `gh pr close` command that closes a ship run's
 PR.
 
+Runs pile up in `~/.local/state/kingpin/runs/` and in `kingpin status`.
+`kingpin prune --older-than 2w` deletes the runs that have ended and whose last
+event, which `kingpin status` lists, is older than two weeks. `--incomplete`
+deletes the runs that have not ended too, but never one that a loop is running:
+it removes each one's worktree as `kingpin cancel` does, and keeps a run whose
+worktree holds work that origin lacks. `--dry-run` says what it would delete.
+
 `kingpin help` lists the commands, and `kingpin help <command>` gives a command's
 flags and examples. A ready verdict exits 0; a run that stops or ends otherwise
 exits 1.

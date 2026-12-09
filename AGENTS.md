@@ -49,10 +49,10 @@ A run's files live under `$XDG_STATE_HOME/kingpin/runs/` (`$KINGPIN_STATE_DIR` o
 
 ## Project Structure
 
-- `cmd/kingpin/` — the CLI. `main.go`: dispatch, flag parsing and the refusal inside a worker. `help.go`: the help pages. `loop.go`: `ship`, `review` and `resume`, and `drive`, which runs a loop under the full-screen view (`driveView`) or the console (`driveConsole`). `commands.go`: `status`, `watch`, `steer`, `answer` and `cancel`. `answers.go`: the answers file. `fakes_test.go`: the test binary as a fake `claude` and `gh`.
+- `cmd/kingpin/` — the CLI. `main.go`: dispatch, flag parsing and the refusal inside a worker. `help.go`: the help pages. `loop.go`: `ship`, `review` and `resume`, and `drive`, which runs a loop under the full-screen view (`driveView`) or the console (`driveConsole`). `commands.go`: `status`, `watch`, `steer`, `answer` and `cancel`. `prune.go`: `prune`. `answers.go`: the answers file. `fakes_test.go`: the test binary as a fake `claude` and `gh`.
 - `internal/harness/` — the only code that knows a harness's flags and stream format. `Open(Spec)` returns a `Session`. There is one adapter per harness (`claude.go`, `pi.go`, `hax.go`), the stop procedure (`session.go`, `proc_linux.go`, `proc_other.go`) and version checks (`version.go`). `testdata/` holds the recorded streams, and `conformance_test.go` the conformance suite.
 - `internal/flow/` — the loop: each step, each status and what follows it, delegation, the wait for checks, every push and PR comment, and recovery after a crash. `fake_test.go` holds the fake sessions, git and GitHub that the loop tests use.
-- `internal/run/` — the run directory: `run.json`, `sessions.json`, `events.jsonl`, `turns/`, `rounds/`, `questions/`, `inbox/` and `loop.lock`.
+- `internal/run/` — the run directory: `run.json`, `sessions.json`, `events.jsonl`, `turns/`, `rounds/`, `questions/`, `inbox/` and `loop.lock`; and deleting a run (`delete.go`), whose code goes in `retired-codes`, beside the run directories.
 - `internal/status/` — reads and validates the fenced JSON status that ends every reply.
 - `internal/review/` — the review contract, ported from ship_issue.py: the reviewer's prompt, the coverage check, findings, the verdict and the review comment.
 - `internal/profile/` — the config: profiles, role bindings, limits and prompt sets. The built-in prompt sets are under `prompts/` (`default`, `strong-lead`, `weak-lead`), embedded in the binary.
