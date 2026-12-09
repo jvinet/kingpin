@@ -217,7 +217,7 @@ func (c *Console) Sink(e harness.Event) {
 		if st, err := c.dir.Load(); err == nil && st.Waiting != nil && len(st.Waiting.Open()) > 0 {
 			c.pending, c.open, c.answers = st.Waiting, st.Waiting.Open(), nil
 			c.mode = modeAnswering
-			notes = append(notes, fmt.Sprintf("Answer %s one line at a time; an empty line takes the lead's recommendation. /takeover lead talks it through instead.", numbers(c.open)))
+			notes = append(notes, fmt.Sprintf("Answer %s one line at a time: a letter picks that option, and an empty line takes the lead's recommendation. /takeover lead talks it through instead.", numbers(c.open)))
 		}
 	case flow.KindAnswers:
 		if c.mode == modeAnswering {
@@ -231,7 +231,7 @@ func (c *Console) Sink(e harness.Event) {
 	}
 	c.setPrompt()
 	c.mu.Unlock()
-	if line := Render(e, c.width(), c.color); line != "" {
+	if line := Render(WithReply(c.dir, e), c.width(), c.color); line != "" {
 		c.println(line)
 	}
 	for _, n := range notes {
@@ -393,6 +393,9 @@ func (c *Console) line(text string) []string {
 	}
 	switch c.mode {
 	case modeAnswering:
+		if bad := c.pending.Questions[c.open[len(c.answers)]].CheckAnswer(text); bad != "" {
+			return []string{"kingpin: " + bad + "."}
+		}
 		c.answers = append(c.answers, run.Answer{Answer: text, Default: text == ""})
 		if len(c.answers) < len(c.open) {
 			return nil

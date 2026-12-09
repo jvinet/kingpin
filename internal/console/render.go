@@ -13,7 +13,8 @@ import (
 
 // Render formats an event as one line, tagged with its role; width bounds
 // the line (0: at most maxText runes of its text). A question set is the one
-// event that takes several lines. An event with nothing to show renders as
+// event that takes several lines, each wrapped to width under its own indent
+// (0: left whole). An event with nothing to show renders as
 // "", and is not printed. With color, the line carries ANSI styles (see
 // color.go); they change no character of it, so it is as wide either way.
 func Render(e harness.Event, width int, color bool) string {
@@ -32,7 +33,13 @@ func RenderWith(e harness.Event, width int, p Painter) string {
 	}
 	head := paintHead(e.Kind, clock, who, label, p)
 	if e.Kind == flow.KindQuestions {
-		return head + text
+		// The set's lines, under "the lead asks:", wrapped to the measure.
+		lines := strings.Split(text, "\n")
+		out := []string{lines[0]}
+		for _, l := range lines[1:] {
+			out = append(out, Wrap(l, min(width, len(setIndent)+Measure))...)
+		}
+		return head + strings.Join(out, "\n")
 	}
 	room := maxText
 	if width > 0 {
@@ -68,7 +75,7 @@ func columns(e harness.Event) (clock, who, label, text string, ok bool) {
 	clock, label, text = e.Time.Local().Format("15:04:05"), Tag(e), e.Text
 	switch e.Kind {
 	case flow.KindQuestions:
-		return clock, who, label, "the lead asks:\n" + indent(text, strings.Repeat(" ", 4)), true
+		return clock, who, label, "the lead asks:\n" + indent(text, setIndent), true
 	case harness.KindUsage:
 		if e.Usage != nil {
 			text = usage(*e.Usage)
@@ -95,6 +102,10 @@ func columns(e harness.Event) (clock, who, label, text string, ok bool) {
 func paintHead(kind, clock, who, label string, p Painter) string {
 	return p(clock, StyleDim) + " " + pad(p(who, roleStyle[who]), who, 8) + " " + pad(p(label, kindStyle[kind]), label, 7) + " "
 }
+
+// setIndent is how far a question set's lines are indented, under "the
+// lead asks:".
+const setIndent = "    "
 
 // maxText bounds an event's text when the output is not a terminal: one
 // line per event, whatever a worker printed.
@@ -149,10 +160,13 @@ func tokens(n int64) string {
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
+// indent puts prefix before each line of s that is not empty.
 func indent(s, prefix string) string {
 	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
 	for i, l := range lines {
-		lines[i] = prefix + l
+		if l != "" {
+			lines[i] = prefix + l
+		}
 	}
 	return strings.Join(lines, "\n")
 }

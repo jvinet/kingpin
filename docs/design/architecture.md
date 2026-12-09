@@ -1198,13 +1198,25 @@ read the set as Markdown, which joins the lines of a list item into one paragrap
 the question, its options, the recommendation and the cost ran together as one
 block of text.
 
+The questions refer to the reply that asked them: in five recorded runs, the text
+before the status ran from 12 to 35 lines, and options said "the stopgap described
+above". So the console and `kingpin watch` show that reply first, each line behind
+a bar (`│`), and then the questions. `kingpin status` shows the open questions
+after its columns, without the reply, and its `last` row gives a question set's
+event as one line. Each of them wraps a line under its own indent, its number or
+letter, and a quote's bar, to the terminal's width but at most 100 columns
+(`console.Measure`): an option of three hundred characters on one line of a wide
+terminal is hard to read.
+
 While the run waits, no worker runs: the
 lead's turn has ended, and kingpin resumes its session by ID once the answers
 arrive. `kingpin status` and `kingpin watch` show the run as waiting. A person
 answers in one of three ways:
 
 - in the foreground, where the view or the console shows the questions and reads
-  the answers one at a time; an empty answer takes the lead's recommendation;
+  the answers one at a time; a letter picks that option, and an empty answer takes
+  the lead's recommendation. A letter that names none of the options is refused,
+  as a slip rather than an answer;
 - with `kingpin answer`, from any terminal, which opens the questions in `$EDITOR`
   the way `git commit` opens a message; an answer left blank takes the lead's
   recommendation. The answers go to the run directory, so this works when no loop

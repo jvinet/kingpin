@@ -190,7 +190,14 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter, wi
 		row("turn", fmt.Sprintf("%d, the %s's: %s", t.N, t.Role, t.Purpose))
 	}
 	if e, ok := lastEvent(dir); ok {
-		row("last", console.Render(e, 0, false)+" ("+console.Since(e.Time)+")")
+		last := console.Render(e, 0, false)
+		if e.Kind == flow.KindQuestions {
+			// "the lead asks", and not the questions: the waiting row says
+			// how to answer them.
+			last, _, _ = strings.Cut(last, "\n")
+			last = strings.TrimSuffix(last, ":")
+		}
+		row("last", last+" ("+console.Since(e.Time)+")")
 	}
 	if st.Waiting != nil {
 		g.row(g.cell("waiting", console.StyleDim), g.cell(fmt.Sprintf("on question set %d: kingpin answer --run %s, or at the console", st.Waiting.N, st.ID), console.StyleYellow))
@@ -219,7 +226,10 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter, wi
 	}
 	g.write(w)
 	if st.Waiting != nil {
-		fmt.Fprintf(w, "\n%s\n%s\n", paint("The lead asks:", console.StyleYellow), flow.RenderQuestions(st.Waiting))
+		fmt.Fprintf(w, "\n%s\n", paint("The lead asks:", console.StyleYellow))
+		for _, l := range strings.Split(flow.RenderQuestions(st.Waiting), "\n") {
+			fmt.Fprintln(w, strings.Join(console.Wrap(l, min(width, console.Measure)), "\n"))
+		}
 	}
 	switch {
 	case st.Status == run.Ended:
@@ -336,7 +346,7 @@ func follow(ctx context.Context, dir *run.Dir, w io.Writer, role string, width i
 					if role != "" && e.Role != role {
 						continue
 					}
-					if line := console.Render(e, width, color); line != "" {
+					if line := console.Render(console.WithReply(dir, e), width, color); line != "" {
 						fmt.Fprintln(w, line)
 					}
 				}

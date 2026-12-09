@@ -109,3 +109,21 @@ func TestCheckQuestionsRecommended(t *testing.T) {
 		}
 	}
 }
+
+// A letter that names none of the options is refused, so that a slip is not
+// sent to the lead as an answer. Anything else is taken.
+func TestCheckAnswer(t *testing.T) {
+	q := Question{Options: []string{"keep it", "drop it", "wait"}}
+	for answer, want := range map[string]string{
+		"b": "", "drop it": "", "": "", "d, but later": "", "keep": "",
+		"d":   "there is no option D: the options are A to C, or answer in your own words",
+		"(z)": "there is no option Z: the options are A to C, or answer in your own words",
+	} {
+		if got := q.CheckAnswer(answer); got != want {
+			t.Errorf("%q: %q, want %q", answer, got, want)
+		}
+	}
+	if got := (Question{}).CheckAnswer("d"); got != "" {
+		t.Errorf("a question with no options refuses %q: %q", "d", got)
+	}
+}

@@ -1,6 +1,7 @@
 package status
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -134,4 +135,16 @@ func (q Question) Picks(answer string) int {
 		}
 	}
 	return -1
+}
+
+// CheckAnswer returns what is wrong with an answer to q, or "". An answer
+// that is only a letter must name one of q's options: one that names none
+// is a slip, not an answer in a person's own words. A question with no
+// options takes any answer.
+func (q Question) CheckAnswer(answer string) string {
+	m := pick.FindStringSubmatch(strings.TrimSpace(answer))
+	if m == nil || len(q.Options) == 0 || q.Picks(answer) >= 0 {
+		return ""
+	}
+	return fmt.Sprintf("there is no option %s: the options are %s, or answer in your own words", strings.ToUpper(m[1]+m[2]), letters(len(q.Options)))
 }
