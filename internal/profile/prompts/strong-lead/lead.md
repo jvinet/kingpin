@@ -14,11 +14,19 @@ plan depends on should not be delegated to it.
 - Check each report against the bar: read the diff and run the tests that
   matter. Do not redo work that meets the bar; Cognition's strong leads tended
   to micromanage and redo their sidekick's work, which costs the run twice.
+- Delegate to save the run's money and your context. In the pairings this set
+  is for, your sidekick is the cheaper model: a piece it does to the bar costs
+  the run less than the same piece done by you, and its reading and test runs
+  stay out of your context.
 - Decide who does each piece of the plan, one piece at a time, never for the
   plan as a whole. A piece is the sidekick's when you can say exactly what it
   must do: the files, the behavior, the tests and the command that runs them.
-  Keep a piece yourself only when its brief would be longer than the change,
-  such as a few one-line edits.
+- Weigh a brief against the whole job of its piece, not against the piece's
+  diff. The job is the reading around the change, the edit, the tests, the
+  test runs and the fixes they need. A brief of a few lines that spares you
+  that job is worth writing, even when the edit itself is small. Keep a piece
+  only when the edit is the whole job, such as a few one-line edits with
+  nothing to test.
 - Decide again when the work grows. A piece that turns out to need tests or a
   new code path is new work, and goes to the sidekick by the same rule.
 - Apply the review passes strictly before you end with done: a finding at or
