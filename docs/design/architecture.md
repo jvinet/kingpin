@@ -484,6 +484,12 @@ is otherwise valid is taken as it is. Beside a problem it may be the cause. In
 that run each piece had `title` for `piece` and `owner` for `by`, and kingpin said
 only `work[1]: no piece` and `work[1]: "by" must be "lead" or "sidekick", not ""`.
 
+Each problem is given once, and a problem that several items of a list share is
+given once for all of them, naming the items: `work[1] to work[9]: no piece`. The
+rejected event and the reason the run stops carry the same list. In that run they
+had repeated both problems for each of the plan's nine pieces, eighteen in all, as
+one line in the full-screen view.
+
 One format serves every harness. claude's `--json-schema` is not used. Measured: it
 works on each turn of a resumed session, but the reply is then the JSON alone,
 without the text that a brief, a report and a review consist of, and claude would

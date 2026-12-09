@@ -294,6 +294,54 @@ func TestAPlanWithoutTheSplitIsSentBack(t *testing.T) {
 	})
 }
 
+// The ready that stopped a magellan run on 2026-12-09: decisions given as
+// strings, and pieces whose fields have names of the lead's own. The
+// correction names every problem at once, each once for the items that share
+// it, and so does the reason the run stops after a second such reply. A resume
+// grants one more correction.
+func TestACorrectionNamesEveryProblemOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		bad := map[string]any{"status": "ready",
+			"work": []map[string]string{
+				{"title": "the parser", "owner": "sidekick"},
+				{"title": "its tests", "owner": "sidekick"},
+				{"title": "the docs", "owner": "lead", "why": "one line"}},
+			"decisions": []string{"keep the API", "one migration"}}
+		sent := 0
+		w.agent.override = func(role, _ string) (string, bool, bool) {
+			if role == profile.Lead && sent < 2 {
+				sent++
+				return reply("The plan: make X work.", bad), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(withSidekick)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "failed validation twice") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		problems := []string{
+			`decisions[1] and decisions[2]: a string, where kingpin reads an object: {"decision": "...", "why": "..."}`,
+			`work[1] to work[3]: no piece`,
+			`work[1] to work[3]: "by" must be "lead" or "sidekick", not ""`,
+			`decisions[1] and decisions[2]: empty`,
+			`work[1] to work[3]: kingpin does not read "owner" or "title"; it reads "piece", "by" and "why"`,
+		}
+		if p := w.prompts["lead"][1]; !strings.Contains(p, "\n- "+strings.Join(problems, "\n- ")+"\n") {
+			t.Errorf("the correction does not name every problem once:\n%s", p)
+		}
+		if want := strings.Join(problems, "; "); !strings.HasSuffix(st.Reason, want) {
+			t.Errorf("the reason the run stopped is\n%s\nwant it to end\n%s", st.Reason, want)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended {
+			t.Fatalf("after resume: %s: %s", st.Status, st.Reason)
+		}
+	})
+}
+
 func placeOf(e harness.Event) place { return place{e.Step, e.Round, e.Task} }
 
 // Every event is filed where it happened, in events.jsonl as in the sink: the

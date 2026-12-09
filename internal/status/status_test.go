@@ -1,6 +1,7 @@
 package status
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -313,5 +314,37 @@ func TestUnreadFieldsAreNamedBesideAProblem(t *testing.T) {
 	s, p := CheckReady(ready(`"plan":"x","work":[{"piece":"the parser","by":"sidekick","owner":"me"}]`), true)
 	if len(p) != 0 || len(s.Work) != 1 {
 		t.Errorf("a valid status with fields kingpin does not read: %+v %v", s, p)
+	}
+}
+
+// A problem that items of a list share is given once, naming the items, and
+// each problem keeps the place where it first appears.
+func TestFold(t *testing.T) {
+	nine := make([]string, 9)
+	for i := range nine {
+		nine[i] = fmt.Sprintf("work[%d]: no piece", i+1)
+	}
+	for _, c := range []struct {
+		name     string
+		in, want []string
+	}{
+		{"a run", nine, []string{"work[1] to work[9]: no piece"}},
+		{"two", []string{"work[1]: x", "work[2]: x"}, []string{"work[1] and work[2]: x"}},
+		{"runs and gaps", []string{"work[8]: x", "work[1]: x", "work[2]: x", "work[3]: x", "work[5]: x", "work[7]: x"},
+			[]string{"work[1] to work[3], work[5], work[7] and work[8]: x"}},
+		{"a field of each item", []string{"work[1].by: a list", "work[2].by: a list", "work[3].by: a list"},
+			[]string{"work[1].by to work[3].by: a list"}},
+		{"first places kept", []string{"work[1]: a", "decisions[1]: b", "work[2]: a", "done: c", "decisions[2]: b"},
+			[]string{"work[1] and work[2]: a", "decisions[1] and decisions[2]: b", "done: c"}},
+		{"different problems", []string{"work[1]: a", "work[2]: b", "work[3].by: a"},
+			[]string{"work[1]: a", "work[2]: b", "work[3].by: a"}},
+		{"the same problem twice", []string{"pieces: no piece 0", "pieces: no piece 0", "work[1]: a", "work[1]: a"},
+			[]string{"pieces: no piece 0", "work[1]: a"}},
+		{"no list item", []string{"findings[1] (high): name the trigger", "findings[2] (high): name the trigger"},
+			[]string{"findings[1] (high): name the trigger", "findings[2] (high): name the trigger"}},
+	} {
+		if got := Fold(c.in); !slices.Equal(got, c.want) {
+			t.Errorf("%s: Fold\n%q, want\n%q", c.name, got, c.want)
+		}
 	}
 }

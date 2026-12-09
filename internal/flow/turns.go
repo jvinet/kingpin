@@ -74,6 +74,7 @@ func (l *Loop) exchange(ctx context.Context, ts turnSpec) (status.Reply, error) 
 			l.event(harness.Event{Kind: KindStatus, Role: ts.role, Turn: l.st.Turn.N, Text: r.Name})
 			return r, nil
 		}
+		problems = status.Fold(problems)
 		t := l.st.Turn
 		l.event(harness.Event{Kind: KindRejected, Role: ts.role, Turn: t.N, Text: strings.Join(problems, "; ")})
 		if t.Correction && t.Rejected == "" {
