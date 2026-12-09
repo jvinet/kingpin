@@ -42,7 +42,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	st := &run.State{
-		ID: d.ID, Kind: run.KindShip, Created: t0,
+		ID: d.ID, Code: "K7QX", Kind: run.KindShip, Created: t0,
 		Issue:  &run.Issue{Number: 123, Title: "Fix the login", URL: "https://github.com/o/r/issues/123"},
 		Branch: "kingpin/123-fix-login", Worktree: "/work/r-123-fix-login",
 		Bindings: profile.Bindings{

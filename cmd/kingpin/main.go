@@ -218,8 +218,8 @@ func (l *limitFlags) limits() (profile.Limits, error) {
 	return o, o.Validate()
 }
 
-// runUsage describes --run, on every command that takes it.
-const runUsage = "Any part of the run's ID (default $KINGPIN_RUN)"
+// runUsage describes --run, on every command but status, which says more.
+const runUsage = "Its code or part of its ID (default $KINGPIN_RUN)"
 
 // findRun resolves --run, which defaults to $KINGPIN_RUN.
 func findRun(query string) (*run.Dir, error) {
@@ -231,7 +231,7 @@ func findRun(query string) (*run.Dir, error) {
 		if len(ids) == 0 {
 			return nil, fmt.Errorf("no runs under %s", run.Root())
 		}
-		return nil, errors.New("no run named: pass --run <id>, or set $KINGPIN_RUN; kingpin status lists the runs")
+		return nil, errors.New("no run named: pass --run <code>, or set $KINGPIN_RUN; kingpin status lists the runs and their codes")
 	}
 	return run.Find(run.Root(), query)
 }

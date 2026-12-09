@@ -28,7 +28,7 @@ var roles = []string{profile.Lead, profile.Sidekick, profile.Reviewer}
 
 func cmdStatus(_ context.Context, args []string) int {
 	fs := newFlags("status")
-	runID := fs.String("run", "", "Any part of the run's ID (default $KINGPIN_RUN, else every run)")
+	runID := fs.String("run", "", "Its code or part of its ID (default $KINGPIN_RUN, else every run)")
 	all := fs.Bool("all", false, "List every run, even when $KINGPIN_RUN names one")
 	if pos, err := parse(fs, args); err != nil {
 		return parsed(err)
@@ -60,8 +60,9 @@ func cmdStatus(_ context.Context, args []string) int {
 	return 0
 }
 
-// listRuns lists every run, the newest first. A run still going stands out
-// by its status's color, and a run that has ended is dim.
+// listRuns lists every run, the newest first, each with the code that --run
+// takes. A run still going stands out by its status's color, and a run that
+// has ended is dim.
 func listRuns(w io.Writer, paint console.Painter) int {
 	ids, err := run.List(run.Root())
 	if err != nil {
@@ -73,7 +74,7 @@ func listRuns(w io.Writer, paint console.Painter) int {
 	}
 	g := &grid{paint: paint}
 	var head []piece
-	for _, h := range []string{"RUN", "STATUS", "STEP", "ROUND", "LOOP", "LAST EVENT"} {
+	for _, h := range []string{"CODE", "RUN", "STATUS", "STEP", "ROUND", "LOOP", "LAST EVENT"} {
 		head = append(head, g.cell(h, console.StyleBold))
 	}
 	g.row(head...)
@@ -84,7 +85,7 @@ func listRuns(w io.Writer, paint console.Painter) int {
 		}
 		st, err := dir.Load()
 		if err != nil {
-			g.row(g.cell(id, console.StyleNone), g.cell("?", console.StyleRed), piece{}, piece{}, piece{}, g.cell(err.Error(), console.StyleRed))
+			g.row(piece{}, g.cell(id, console.StyleNone), g.cell("?", console.StyleRed), piece{}, piece{}, piece{}, g.cell(err.Error(), console.StyleRed))
 			continue
 		}
 		pid := dir.LoopPID()
@@ -96,7 +97,11 @@ func listRuns(w io.Writer, paint console.Painter) int {
 		if st.Status == run.Ended {
 			text = console.StyleDim
 		}
-		g.row(g.cell(id, text), g.cell(st.Status, statusStyle(st, pid)), g.cell(st.Step, text), g.cell(fmt.Sprint(st.Round), text),
+		code := st.Code
+		if code == "" {
+			code = "-" // a run made before codes
+		}
+		g.row(g.cell(code, text), g.cell(id, text), g.cell(st.Status, statusStyle(st, pid)), g.cell(st.Step, text), g.cell(fmt.Sprint(st.Round), text),
 			g.cell(loopText(pid), loopStyle(st, pid)), g.cell(last, console.StyleDim))
 	}
 	g.write(w)
@@ -151,7 +156,10 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter, wi
 	g := &grid{paint: paint, width: width}
 	row := func(k, v string) { g.row(g.cell(k, console.StyleDim), g.cell(v, console.StyleNone)) }
 	pid := dir.LoopPID()
-	row("run", st.ID+" ("+st.Kind+")")
+	row("run", st.Handle()+" ("+st.Kind+")")
+	if st.Code != "" {
+		row("id", st.ID)
+	}
 	status := g.cell(st.Status, statusStyle(st, pid))
 	if st.Reason != "" {
 		status = join(status, g.cell(": "+st.Reason, console.StyleNone))
@@ -200,7 +208,7 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter, wi
 		row("last", last+" ("+console.Since(e.Time)+")")
 	}
 	if st.Waiting != nil {
-		g.row(g.cell("waiting", console.StyleDim), g.cell(fmt.Sprintf("on question set %d: kingpin answer --run %s, or at the console", st.Waiting.N, st.ID), console.StyleYellow))
+		g.row(g.cell("waiting", console.StyleDim), g.cell(fmt.Sprintf("on question set %d: kingpin answer --run %s, or at the console", st.Waiting.N, st.Handle()), console.StyleYellow))
 	}
 	if sessions, err := dir.Sessions(); err == nil {
 		for _, role := range roles {
@@ -234,7 +242,7 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter, wi
 	switch {
 	case st.Status == run.Ended:
 	case pid == 0:
-		fmt.Fprintf(w, "\n%s\n", paint(fmt.Sprintf("No loop is running: kingpin resume --run %s goes on.", st.ID), console.StyleYellow))
+		fmt.Fprintf(w, "\n%s\n", paint(fmt.Sprintf("No loop is running: kingpin resume --run %s goes on.", st.Handle()), console.StyleYellow))
 	}
 	fmt.Fprintf(w, "\n%s\n", paint("Open a session only while that role has no turn running: two processes would write to one session.", console.StyleDim))
 }
@@ -386,11 +394,11 @@ func cmdSteer(_ context.Context, args []string) int {
 	}
 	switch {
 	case st.Status == run.Ended:
-		return errf("steer", "run %s has ended: %s", st.ID, st.Reason)
+		return errf("steer", "run %s has ended: %s", st.Handle(), st.Reason)
 	case *to == profile.Reviewer:
 		return errf("steer", "the reviewer takes no messages: a review a person steered is no longer an independent sample")
 	case *to == profile.Sidekick && st.Bindings.Sidekick == nil:
-		return errf("steer", "run %s has no sidekick", st.ID)
+		return errf("steer", "run %s has no sidekick", st.Handle())
 	case *to != profile.Lead && *to != profile.Sidekick:
 		return usageError("steer", "--to takes lead or sidekick")
 	}
@@ -399,7 +407,7 @@ func cmdSteer(_ context.Context, args []string) int {
 	}
 	switch t := st.Turn; {
 	case dir.LoopPID() == 0:
-		fmt.Printf("No loop is running run %s: the message waits for kingpin resume, at the top of the %s's next turn.\n", st.ID, *to)
+		fmt.Printf("No loop is running run %s: the message waits for kingpin resume, at the top of the %s's next turn.\n", st.Handle(), *to)
 	case t != nil && !t.Finished && t.Role == *to:
 		fmt.Printf("The %s's running turn stops, and goes on with your message.\n", *to)
 	default:
@@ -431,7 +439,7 @@ func cmdAnswer(_ context.Context, args []string) int {
 	}
 	p := st.Waiting
 	if st.Status == run.Ended || p == nil {
-		return errf("answer", "run %s waits on no questions", st.ID)
+		return errf("answer", "run %s waits on no questions", st.Handle())
 	}
 	var answers []run.Answer
 	switch {
@@ -460,7 +468,7 @@ func cmdAnswer(_ context.Context, args []string) int {
 		if err != nil {
 			draft := dir.File(fmt.Sprintf("answers-%d.draft.md", p.N))
 			if werr := dir.WriteFile(fmt.Sprintf("answers-%d.draft.md", p.N), []byte(text)); werr == nil {
-				return errf("answer", "%v\nWhat you wrote is in %s: fix it and run kingpin answer --run %s --file %s", err, draft, st.ID, draft)
+				return errf("answer", "%v\nWhat you wrote is in %s: fix it and run kingpin answer --run %s --file %s", err, draft, st.Handle(), draft)
 			}
 			return errf("answer", "%v", err)
 		}
@@ -473,7 +481,7 @@ func cmdAnswer(_ context.Context, args []string) int {
 		return errf("answer", "%v", err)
 	}
 	if dir.LoopPID() == 0 {
-		fmt.Printf("Sent %d answer(s). No loop is running: kingpin resume --run %s delivers them.\n", len(answers), st.ID)
+		fmt.Printf("Sent %d answer(s). No loop is running: kingpin resume --run %s delivers them.\n", len(answers), st.Handle())
 	} else {
 		fmt.Printf("Sent %d answer(s) to the lead.\n", len(answers))
 	}
@@ -513,7 +521,7 @@ func cancelRun(ctx context.Context, dir *run.Dir, warn io.Writer) (said string, 
 		return "", false, err
 	}
 	if st.Status == run.Ended {
-		return fmt.Sprintf("Run %s has already ended: %s", st.ID, st.Reason), false, nil
+		return fmt.Sprintf("Run %s has already ended: %s", st.Handle(), st.Reason), false, nil
 	}
 	lock, err := dir.Lock()
 	var locked *run.LockedError
@@ -522,7 +530,7 @@ func cancelRun(ctx context.Context, dir *run.Dir, warn io.Writer) (said string, 
 		if err := dir.Post(run.Message{Kind: run.MsgCancel}); err != nil {
 			return "", false, err
 		}
-		return fmt.Sprintf("Asked the loop (pid %d) to end run %s.", locked.PID, st.ID), true, nil
+		return fmt.Sprintf("Asked the loop (pid %d) to end run %s.", locked.PID, st.Handle()), true, nil
 	}
 	if err != nil {
 		return "", false, err
@@ -553,7 +561,7 @@ func cancelRun(ctx context.Context, dir *run.Dir, warn io.Writer) (said string, 
 	_ = dir.Event(place(harness.Event{Kind: flow.KindEnded, Text: reason}))
 	why := flow.RemoveWorktreeIfDone(ctx, st, flow.Defaults(nil))
 	_ = dir.Event(place(harness.Event{Kind: flow.KindInfo, Text: why}))
-	said = fmt.Sprintf("Run %s ended: %s.\n%s", st.ID, reason, why)
+	said = fmt.Sprintf("Run %s ended: %s.\n%s", st.Handle(), reason, why)
 	if note := flow.ClosePRNote(st); note != "" {
 		_ = dir.Event(place(harness.Event{Kind: flow.KindInfo, Text: note}))
 		said += "\n" + note
@@ -567,7 +575,7 @@ func waitEnded(ctx context.Context, dir *run.Dir) int {
 	deadline := time.Now().Add(time.Minute)
 	for time.Now().Before(deadline) {
 		if st, err := dir.Load(); err == nil && st.Status == run.Ended {
-			fmt.Printf("Run %s ended: %s.\n", st.ID, st.Reason)
+			fmt.Printf("Run %s ended: %s.\n", st.Handle(), st.Reason)
 			return 0
 		}
 		select {

@@ -69,7 +69,7 @@ var placeholders = map[string]string{
 	"max-tasks":       "n",
 	"checks-settle":   "duration",
 	"checks-wait":     "duration",
-	"run":             "id",
+	"run":             "run",
 	"message":         "text",
 	"role":            "role",
 	"to":              "role",
@@ -156,7 +156,7 @@ var pages = map[string]page{
 		view:    true,
 		console: true,
 		examples: []string{
-			"kingpin resume --run 123-fix-login",
+			"kingpin resume --run K7QX",
 			`kingpin resume --run 123-fix-login --max-rounds 5 --message "Go on"`,
 		},
 		exits: true,
@@ -164,12 +164,13 @@ var pages = map[string]page{
 	"status": {
 		summary: "List the runs, or show one in detail",
 		usage:   []string{"[flags]"},
-		about: "With no run named, status lists every run, newest first. With --run, or " +
+		about: "With no run named, status lists every run, newest first, with its code: " +
+			"four characters, such as K7QX, that --run takes. With --run, or " +
 			"$KINGPIN_RUN, it shows that run in detail: its roles and their usage, the " +
 			"step and round, the turn in flight, the questions it waits on, and the " +
 			"command that opens each role's session.",
 		groups:   []group{{title: "Flags", flags: []string{"run", "all"}}},
-		examples: []string{"kingpin status", "kingpin status --run 123-fix-login"},
+		examples: []string{"kingpin status", "kingpin status --run K7QX"},
 	},
 	"watch": {
 		summary: "Show a run's events as they happen",
@@ -181,7 +182,7 @@ var pages = map[string]page{
 			"watching, not the run.",
 		groups:   []group{{title: "Flags", flags: []string{"run", "plain", "role", "no-follow"}}},
 		view:     true,
-		examples: []string{"kingpin watch --run 123-fix-login", "kingpin watch --run 123-fix-login --role reviewer --no-follow"},
+		examples: []string{"kingpin watch --run K7QX", "kingpin watch --run 123-fix-login --role reviewer --no-follow"},
 	},
 	"steer": {
 		summary: "Send a message to the lead or the sidekick",
@@ -191,7 +192,7 @@ var pages = map[string]page{
 			"role's next turn. The reviewer takes no messages.",
 		groups: []group{{title: "Flags", flags: []string{"run", "to"}}},
 		examples: []string{
-			`kingpin steer --run 123-fix-login "Keep the old API too"`,
+			`kingpin steer --run K7QX "Keep the old API too"`,
 			`kingpin steer --run 123-fix-login --to sidekick "Run the tests with -race"`,
 		},
 	},
@@ -203,7 +204,7 @@ var pages = map[string]page{
 			"recommendation. A letter picks that option, and an answer left blank " +
 			"takes the recommendation.",
 		groups:   []group{{title: "Flags", flags: []string{"run", "file", "defaults"}}},
-		examples: []string{"kingpin answer --run 123-fix-login", "kingpin answer --run 123-fix-login --defaults"},
+		examples: []string{"kingpin answer --run K7QX", "kingpin answer --run 123-fix-login --defaults"},
 	},
 	"cancel": {
 		summary: "End a run",
@@ -214,7 +215,7 @@ var pages = map[string]page{
 			"command that closes the PR. Leaving a run instead keeps all of it for " +
 			"kingpin resume.",
 		groups:   []group{{title: "Flags", flags: []string{"run"}}},
-		examples: []string{"kingpin cancel --run 123-fix-login"},
+		examples: []string{"kingpin cancel --run K7QX"},
 	},
 	"help": {
 		summary: "Show the help for kingpin, or for a command",

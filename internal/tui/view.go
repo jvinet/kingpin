@@ -304,8 +304,13 @@ func (a *App) infoLines(w int) []string {
 		}
 	}
 	limits := fmt.Sprintf("rounds %d · block-on %s · tasks %d · %s prompts", st.Limits.MaxRounds, st.Limits.BlockOn, st.Limits.MaxTasks, st.Prompts)
+	name := fmt.Sprintf("%s (%s)", st.Handle(), st.Kind)
+	if st.Code != "" {
+		// The code first, so a narrow terminal cuts the ID and keeps it.
+		name += " · " + st.ID
+	}
 	return []string{
-		kv("Run", val(fmt.Sprintf("%s (%s)", st.ID, st.Kind))),
+		kv("Run", val(name)),
 		kv(label, what),
 		kv("Roles", strings.Join(bound, val(" "))),
 		kv("Limits", val(limits)),

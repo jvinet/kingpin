@@ -979,7 +979,7 @@ func (a *App) syncInput() {
 // loop: with no loop to ask, ending it removes the worktree, which takes git
 // a moment.
 func (a *App) confirmCancel() {
-	a.ask(fmt.Sprintf("End run %s? It cannot be resumed after.", a.dir.ID), "End the run", func() (string, tea.Cmd) {
+	a.ask(fmt.Sprintf("End run %s? It cannot be resumed after.", a.state.Handle()), "End the run", func() (string, tea.Cmd) {
 		cancel := a.opts.Cancel
 		if cancel == nil {
 			return "kingpin cannot cancel this run from here", nil

@@ -415,6 +415,19 @@ inbox/          messages, answers and a cancel request from other kingpin proces
 loop.lock       held by the process running the loop, for as long as it runs; holds its PID
 ```
 
+A run has two names. Its ID, `<repo>-<what it works on>-<YYYYMMDD-HHMMSS>`, names
+its directory, and describes the run wherever it goes: `$KINGPIN_RUN`, the PR body,
+and the markers by which kingpin finds its own PR comments again. Its code, four
+characters such as `K7QX` kept in `run.json`, is what a person types: kingpin names
+the run by it in what it shows, and `--run` takes it in any case. A code is drawn
+at random from the 32 letters and digits that do not look alike (no I, O, 0 or 1),
+as Hangman's request codes are, and it has a letter in it, so that it never reads
+as an issue's or a PR's number. Unlike Hangman's, a code is never reused: a run's
+directory is kept after the run ends, and a person goes back to it, so a code that
+a later run took over would point `status`, or `cancel`, at the wrong run. A code
+is unique only among the runs under one state directory, so it never goes in the
+PR. A run made before codes has none, and kingpin names it by its ID.
+
 Only the loop writes `run.json`, `sessions.json` and `events.jsonl`, so they need
 no lock of their own. Every other kingpin process reads them, and writes only to
 `inbox/`, by renaming a finished file into place, so the loop never reads half a
@@ -705,8 +718,11 @@ terminal, is such a stop: to abandon a run, cancel it.
 
 Workers run headless, so no harness interface shows a running turn. A person
 watches and steers a run through kingpin. `status`, `watch`, `steer`, `answer`,
-`resume` and `cancel` act on the run that `--run` names, which defaults to
-`$KINGPIN_RUN`: a person can export it once in their own terminal. These commands
+`resume` and `cancel` act on the run that `--run` names, by its code or by any
+part of its ID, which defaults to `$KINGPIN_RUN`: a person can export it once in
+their own terminal. A value that names more than one run, such as one run's code
+that is part of another's ID, is refused, with each run it names, and never
+guessed at. These commands
 are for people and scripts. In a worker, where kingpin sets `$KINGPIN_ROLE`, each of
 them refuses to run and tells the agent to end its turn with a status instead. That
 keeps a lead from answering its own questions by mistake. It is not a security
@@ -727,8 +743,8 @@ Watching:
   or `$TERM` is `dumb`. `--role` limits them to one role's events.
 - `kingpin status` prints a snapshot of each run: the role bindings, the step and
   round, the last event, whether a loop is running, and for a stopped run the
-  reason. The list puts the newest run first, by when each was created. On a
-  terminal, where `watch` colors its lines, a key is dim, a value is
+  reason. The list puts the newest run first, by when each was created, with its
+  code. On a terminal, where `watch` colors its lines, a key is dim, a value is
   plain, and only a run's state is colored, by what it asks of a person: green
   while all is well (a loop runs it, or it ended ready to merge), yellow when it
   needs a person (it waits on answers, it stopped, or its loop died), and red when
@@ -798,11 +814,12 @@ timeline to choose what that pane shows.
 
 From top to bottom:
 
-- **The header**: the run and its kind, the PR or the issue, each role's profile in
-  the role's color, the limits and the prompt set, where the run stands (the
-  running turn and its purpose, the questions it waits on, or how it stopped or
-  ended), and the last verdict with the run's cost so far. The keys for what is
-  open are listed on its right, as in k9s.
+- **The header**: the run's code and kind, then its ID, which a narrow terminal
+  cuts first; the PR or the issue, each role's profile in the role's color, the
+  limits and the prompt set, where the run stands (the running turn and its
+  purpose, the questions it waits on, or how it stopped or ended), and the last
+  verdict with the run's cost so far. The keys for what is open are listed on its
+  right, as in k9s.
 - **The timeline**, on the left: All, a group for each step before the pull
   request (Setup, Clarify, Implement, Publish), and a group for each round. A group
   lists its turns, each with its role, how it ended or the brief it worked on, and
@@ -985,7 +1002,8 @@ the run's state changes, with one word appended:
 The data is in environment variables. Each is set on every call, empty where it
 does not apply, so a value in kingpin's own environment never reaches the
 command: `KINGPIN_PID` (the process that runs the loop), `KINGPIN_RUN` (the run's
-ID), `KINGPIN_QUESTIONS` (how many questions wait), `KINGPIN_PAUSED_ROLE` (the
+ID), `KINGPIN_RUN_CODE` (its code, empty for a run made before codes),
+`KINGPIN_QUESTIONS` (how many questions wait), `KINGPIN_PAUSED_ROLE` (the
 role whose turn was stopped), `KINGPIN_REASON` (the first line of why the run
 stopped or ended) and `KINGPIN_READY` (`true` or `false`, on `ended`). The paused
 role is not `KINGPIN_ROLE`, which would make a kingpin that the command ran refuse

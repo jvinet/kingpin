@@ -113,7 +113,7 @@ func TestTheHeader(t *testing.T) {
 	a := f.app(true, 160, 40)
 	head := strings.Join(screen(a)[:6], "\n")
 	for _, want := range []string{
-		"Run:      123-fix-login (ship)",
+		"Run:      K7QX (ship) · 123-fix-login",
 		"PR:       #9, for issue #123",
 		"Roles:    lead=opus sidekick=deepseek reviewer=opus",
 		"Limits:   rounds 3 · block-on med · tasks 20 · default prompts",
@@ -123,6 +123,12 @@ func TestTheHeader(t *testing.T) {
 		if !strings.Contains(head, want) {
 			t.Errorf("the header lacks %q:\n%s", want, head)
 		}
+	}
+	// A run made before codes is named by its ID.
+	f.st.Code = ""
+	f.save()
+	if head := strings.Join(screen(f.app(true, 160, 40))[:6], "\n"); !strings.Contains(head, "Run:      123-fix-login (ship)") || strings.Contains(head, "(ship) ·") {
+		t.Errorf("a run with no code:\n%s", head)
 	}
 	// A run that asks says so, and a running turn says what it is for.
 	g := newFixture(t).asking()

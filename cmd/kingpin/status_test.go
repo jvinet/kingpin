@@ -197,7 +197,7 @@ func statusRun(t *testing.T) (*run.Dir, *run.State) {
 		t.Fatal(err)
 	}
 	st := &run.State{
-		ID: d.ID, Kind: run.KindShip, Created: time.Now(),
+		ID: d.ID, Code: "K7QX", Kind: run.KindShip, Created: time.Now(),
 		Issue:  &run.Issue{Number: 123, Title: "Fix the login", URL: "https://github.com/o/r/issues/123"},
 		PR:     &run.PR{Number: 7, URL: "https://github.com/o/r/pull/7"},
 		Branch: "kingpin/123-fix-login", Worktree: "/work/r-123-fix-login",
@@ -230,8 +230,8 @@ func TestStatusColorsByOneRule(t *testing.T) {
 	for _, m := range regexp.MustCompile("\x1b\\[([0-9;]*)m(.*?)\x1b\\[0m").FindAllStringSubmatch(painted.String(), -1) {
 		got = append(got, m[1]+" "+m[2])
 	}
-	want := []string{"2 run", "2 status", "33 stopped", "2 loop", "33 -", "2 issue", "2 pr", "2 worktree", "2 step", "2 lead", "2 reviewer", "2 prompts", "2 limits", "2 last",
-		"33 No loop is running: kingpin resume --run " + st.ID + " goes on.",
+	want := []string{"2 run", "2 id", "2 status", "33 stopped", "2 loop", "33 -", "2 issue", "2 pr", "2 worktree", "2 step", "2 lead", "2 reviewer", "2 prompts", "2 limits", "2 last",
+		"33 No loop is running: kingpin resume --run K7QX goes on.",
 		"2 Open a session only while that role has no turn running: two processes would write to one session."}
 	if !slices.Equal(got, want) {
 		t.Errorf("painted:\n%q\nwant:\n%q", got, want)
@@ -250,24 +250,48 @@ func TestStatusColorsByOneRule(t *testing.T) {
 	}
 	painted.Reset()
 	listRuns(&painted, console.ANSI)
-	for _, want := range []string{console.ANSI(st.ID, console.StyleDim), console.ANSI("ended", console.StyleGreen)} {
+	for _, want := range []string{console.ANSI("K7QX", console.StyleDim), console.ANSI(st.ID, console.StyleDim), console.ANSI("ended", console.StyleGreen)} {
 		if !strings.Contains(painted.String(), want) {
 			t.Errorf("an ended run's row lacks %q:\n%q", want, painted.String())
 		}
 	}
 }
 
+// status names a run by its code, and gives its ID on a row of its own; a run
+// made before codes is named by its ID, which --run takes as it is.
+func TestStatusNamesTheRunByItsCode(t *testing.T) {
+	d, st := statusRun(t)
+	var out strings.Builder
+	showRun(&out, d, st, console.Plain, 0)
+	for _, want := range []string{"run       K7QX (ship)\n", "id        123-fix-login\n", "kingpin resume --run K7QX goes on."} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("status lacks %q:\n%s", want, out.String())
+		}
+	}
+	st.Code = ""
+	out.Reset()
+	showRun(&out, d, st, console.Plain, 0)
+	if !strings.Contains(out.String(), "run       123-fix-login (ship)\n") || strings.Contains(out.String(), "\nid ") ||
+		!strings.Contains(out.String(), "kingpin resume --run 123-fix-login goes on.") {
+		t.Errorf("a run with no code:\n%s", out.String())
+	}
+}
+
 // The list puts the newest run first, by when each run was created and not
-// by its ID.
+// by its ID, and gives each one's code: "-" for a run made before codes.
 func TestStatusListsTheNewestRunFirst(t *testing.T) {
 	t.Setenv("KINGPIN_STATE_DIR", t.TempDir())
 	t0 := time.Now().Add(-time.Hour)
-	for i, id := range []string{"magellan-nadex-cricket-20261208-105003", "magellan-1424-mapping-20261208-155037", "magellan-999-mma-20261208-182926"} {
-		d, err := run.Create(run.Root(), id)
+	for i, r := range []struct{ id, code string }{
+		{"magellan-nadex-cricket-20261208-105003", "AAAA"},
+		{"magellan-1424-mapping-20261208-155037", ""},
+		{"magellan-999-mma-20261208-182926", "CCCC"},
+	} {
+		d, err := run.Create(run.Root(), r.id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := d.Save(&run.State{ID: id, Kind: run.KindShip, Created: t0.Add(time.Duration(i) * time.Minute),
+		if err := d.Save(&run.State{ID: r.id, Code: r.code, Kind: run.KindShip, Created: t0.Add(time.Duration(i) * time.Minute),
 			Status: run.Ended, Step: flow.StepReview}); err != nil {
 			t.Fatal(err)
 		}
@@ -276,10 +300,11 @@ func TestStatusListsTheNewestRunFirst(t *testing.T) {
 	listRuns(&out, console.Plain)
 	var got []string
 	for _, l := range strings.Split(strings.TrimSpace(out.String()), "\n") {
-		got = append(got, strings.Fields(l)[0])
+		f := strings.Fields(l)
+		got = append(got, f[0]+" "+f[1])
 	}
-	want := []string{"RUN", "magellan-999-mma-20261208-182926", "magellan-1424-mapping-20261208-155037", "magellan-nadex-cricket-20261208-105003"}
+	want := []string{"CODE RUN", "CCCC magellan-999-mma-20261208-182926", "- magellan-1424-mapping-20261208-155037", "AAAA magellan-nadex-cricket-20261208-105003"}
 	if !slices.Equal(got, want) {
-		t.Errorf("the list:\n%s\nwant the runs in the order:\n%s", out.String(), strings.Join(want, "\n"))
+		t.Errorf("the list:\n%s\nwant (code, run):\n%s", out.String(), strings.Join(want, "\n"))
 	}
 }

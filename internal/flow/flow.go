@@ -227,7 +227,7 @@ var errCancel = &End{Reason: "canceled by a person"}
 // stopped the running turn.
 func (l *Loop) Run(ctx context.Context) error {
 	if l.st.Status == run.Ended {
-		return fmt.Errorf("run %s has ended: %s", l.st.ID, l.st.Reason)
+		return fmt.Errorf("run %s has ended: %s", l.st.Handle(), l.st.Reason)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

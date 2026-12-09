@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -149,6 +150,15 @@ func TestShipALocalIssueToReady(t *testing.T) {
 	if !strings.Contains(out, "ready to merge: https://github.com/o/r/pull/1, round 1") {
 		t.Errorf("the outcome was not printed:\n%s", out)
 	}
+	// The run has a code, which the banner names it by.
+	if !regexp.MustCompile(`^[A-HJ-NP-Z2-9]{4}$`).MatchString(st.Code) {
+		t.Errorf("the run's code is %q", st.Code)
+	}
+	for _, want := range []string{"run " + st.Code + ": Add the feature (a local issue)\n", "\n  id " + st.ID + "\n", "--run " + st.Code + "\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the banner lacks %q:\n%s", want, out)
+		}
+	}
 	// claude reports a session's running total, and run.json adds up each
 	// turn's own cost: $0.01 for each of the lead's two turns, and for the
 	// review.
@@ -213,6 +223,11 @@ func TestShipALocalIssueToReady(t *testing.T) {
 	code, out = kingpin(t, "status", "--run", "add-the-feature")
 	if code != 0 || !strings.Contains(out, "ended: ready to merge") || !strings.Contains(out, "lead session") || !strings.Contains(out, "claude --resume "+leadID) {
 		t.Errorf("status (exit %d):\n%s", code, out)
+	}
+	// --run takes the code in any case.
+	code, out = kingpin(t, "status", "--run", strings.ToLower(st.Code))
+	if code != 0 || !strings.Contains(out, st.Code+" (ship)\n") || !strings.Contains(out, st.ID+"\n") {
+		t.Errorf("status --run %s (exit %d):\n%s", strings.ToLower(st.Code), code, out)
 	}
 	code, out = kingpin(t, "watch", "--run", st.ID, "--role", "reviewer")
 	if code != 0 || !strings.Contains(out, "reviewer turn") || strings.Contains(out, "lead ") {

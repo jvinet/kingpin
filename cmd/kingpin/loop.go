@@ -209,7 +209,7 @@ func cmdResume(ctx context.Context, args []string) int {
 		if st.PR != nil && !st.Ready {
 			hint = fmt.Sprintf("; kingpin review %d starts a new run on its PR", st.PR.Number)
 		}
-		return errf("resume", "run %s has ended (%s)%s", st.ID, st.Reason, hint)
+		return errf("resume", "run %s has ended (%s)%s", st.Handle(), st.Reason, hint)
 	}
 	o, err := lf.limits()
 	if err != nil {
@@ -305,7 +305,11 @@ const plainUsage = "Print lines at a prompt, not the full-screen view"
 // lock. notifyArgv, the config's notify command, is told of each change in
 // what the run asks of a person, and that this process exits.
 func drive(dir *run.Dir, lock *run.Lock, gh flow.GitHub, plain bool, notifyArgv []string) int {
-	n := notify.New(notifyArgv, dir.ID)
+	code := ""
+	if st, err := dir.Load(); err == nil {
+		code = st.Code
+	}
+	n := notify.New(notifyArgv, dir.ID, code)
 	if !plain && canView(isTerminal(os.Stdin), isTerminal(os.Stdout), os.Getenv) {
 		return driveView(dir, lock, gh, n)
 	}
@@ -467,9 +471,9 @@ func report(st *run.State, err error) int {
 	case st.Status == run.Ended:
 		fmt.Printf("kingpin: the run ended: %s\n", st.Reason)
 	case err != nil && !errors.Is(err, context.Canceled):
-		fmt.Printf("kingpin: the loop failed: %v\nkingpin resume --run %s goes on with the run.\n", err, st.ID)
+		fmt.Printf("kingpin: the loop failed: %v\nkingpin resume --run %s goes on with the run.\n", err, st.Handle())
 	default:
-		fmt.Printf("kingpin: the run stopped: %s\nkingpin resume --run %s goes on with it.\n", st.Reason, st.ID)
+		fmt.Printf("kingpin: the run stopped: %s\nkingpin resume --run %s goes on with it.\n", st.Reason, st.Handle())
 	}
 	return 1
 }
@@ -485,14 +489,17 @@ func banner(st *run.State) string {
 	case st.PR != nil:
 		what = st.PR.URL
 	}
-	fmt.Fprintf(&b, "run %s: %s\n", st.ID, what)
+	fmt.Fprintf(&b, "run %s: %s\n", st.Handle(), what)
+	if st.Code != "" {
+		fmt.Fprintf(&b, "  id %s\n", st.ID)
+	}
 	fmt.Fprintf(&b, "  worktree %s, branch %s\n", st.Worktree, st.Branch)
 	fmt.Fprintf(&b, "  lead %s; ", st.Bindings.Lead)
 	if s := st.Bindings.Sidekick; s != nil {
 		fmt.Fprintf(&b, "sidekick %s; ", s)
 	}
 	fmt.Fprintf(&b, "reviewer %s; prompts %s\n", st.Bindings.Reviewer, st.Prompts)
-	fmt.Fprintf(&b, "  from another terminal: kingpin watch|status|steer|answer|cancel --run %s", st.ID)
+	fmt.Fprintf(&b, "  from another terminal: kingpin watch|status|steer|answer|cancel --run %s", st.Handle())
 	return b.String()
 }
 

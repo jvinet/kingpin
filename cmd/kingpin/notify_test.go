@@ -40,9 +40,9 @@ func notified(t *testing.T, e *env) []string {
 }
 
 // call is the line fakeNotify writes for a call.
-func call(event, run, questions, role, reason, ready string) string {
-	return fmt.Sprintf("hook kingpin %s KINGPIN_PID=%q KINGPIN_RUN=%q KINGPIN_QUESTIONS=%q KINGPIN_PAUSED_ROLE=%q KINGPIN_REASON=%q KINGPIN_READY=%q",
-		event, strconv.Itoa(os.Getpid()), run, questions, role, reason, ready)
+func call(event, run, code, questions, role, reason, ready string) string {
+	return fmt.Sprintf("hook kingpin %s KINGPIN_PID=%q KINGPIN_RUN=%q KINGPIN_RUN_CODE=%q KINGPIN_QUESTIONS=%q KINGPIN_PAUSED_ROLE=%q KINGPIN_REASON=%q KINGPIN_READY=%q",
+		event, strconv.Itoa(os.Getpid()), run, code, questions, role, reason, ready)
 }
 
 func wantCalls(t *testing.T, got []string, want ...string) {
@@ -66,23 +66,27 @@ func TestShipRunsTheNotifyCommand(t *testing.T) {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	_, st := onlyRun(t)
+	if st.Code == "" {
+		t.Fatal("the run has no code")
+	}
 	wantCalls(t, notified(t, e),
-		call("running", st.ID, "", "", "", ""),
-		call("ended", st.ID, "", "", st.Reason, "true"),
-		call("exit", st.ID, "", "", "", ""),
+		call("running", st.ID, st.Code, "", "", "", ""),
+		call("ended", st.ID, st.Code, "", "", st.Reason, "true"),
+		call("exit", st.ID, st.Code, "", "", "", ""),
 	)
 }
 
 // stoppedRun writes a run that stopped at the wait for checks, with a cancel
-// waiting in its inbox, so that a resumed loop ends it at once.
-func stoppedRun(t *testing.T, id string) {
+// waiting in its inbox, so that a resumed loop ends it at once. code is empty
+// for a run made before codes.
+func stoppedRun(t *testing.T, id, code string) {
 	t.Helper()
 	dir, err := run.Create(run.Root(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	lead := profile.Binding{Name: "claude:opus", Profile: harness.Profile{Harness: "claude", Model: "opus"}}
-	st := &run.State{ID: id, Kind: run.KindShip, Status: run.Stopped, Reason: "checks still pending",
+	st := &run.State{ID: id, Code: code, Kind: run.KindShip, Status: run.Stopped, Reason: "checks still pending",
 		Worktree: filepath.Join(t.TempDir(), "gone"), Step: flow.StepChecks, Round: 1, Prompts: "default",
 		Bindings: profile.Bindings{Lead: lead, Reviewer: lead}, Limits: profile.DefaultLimits}
 	if err := dir.Save(st); err != nil {
@@ -98,19 +102,19 @@ func stoppedRun(t *testing.T, id string) {
 func TestResumeReadsTheNotifyCommand(t *testing.T) {
 	e := newEnv(t)
 	writeConfig(t, fmt.Sprintf("notify: [%q, hook, kingpin]\n", filepath.Join(e.bin, "notify")))
-	stoppedRun(t, "r-1")
-	code, out := kingpin(t, "resume", "--run", "r-1")
+	stoppedRun(t, "r-1", "K7QX")
+	code, out := kingpin(t, "resume", "--run", "k7qx")
 	if code != 1 || !strings.Contains(out, "the run ended: canceled by a person") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	wantCalls(t, notified(t, e),
-		call("running", "r-1", "", "", "", ""),
-		call("ended", "r-1", "", "", "canceled by a person", "false"),
-		call("exit", "r-1", "", "", "", ""),
+		call("running", "r-1", "K7QX", "", "", "", ""),
+		call("ended", "r-1", "K7QX", "", "", "canceled by a person", "false"),
+		call("exit", "r-1", "K7QX", "", "", "", ""),
 	)
 
 	writeConfig(t, "notify: [\"\", hook, kingpin]\n")
-	stoppedRun(t, "r-2")
+	stoppedRun(t, "r-2", "")
 	code, out = kingpin(t, "resume", "--run", "r-2")
 	if code != 1 || !strings.Contains(out, "the run ended: canceled by a person") {
 		t.Fatalf("exit %d:\n%s", code, out)

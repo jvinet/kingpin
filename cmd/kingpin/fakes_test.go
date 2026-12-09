@@ -163,7 +163,7 @@ func runGit(args ...string) (string, error) {
 // its arguments, and the variables kingpin sets for it.
 func fakeNotify(args []string) int {
 	line := strings.Join(args, " ")
-	for _, v := range []string{"KINGPIN_PID", "KINGPIN_RUN", "KINGPIN_QUESTIONS", "KINGPIN_PAUSED_ROLE", "KINGPIN_REASON", "KINGPIN_READY"} {
+	for _, v := range []string{"KINGPIN_PID", "KINGPIN_RUN", "KINGPIN_RUN_CODE", "KINGPIN_QUESTIONS", "KINGPIN_PAUSED_ROLE", "KINGPIN_REASON", "KINGPIN_READY"} {
 		line += fmt.Sprintf(" %s=%q", v, os.Getenv(v))
 	}
 	logTo("notify.log", line+"\n")

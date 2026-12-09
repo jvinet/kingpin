@@ -136,8 +136,8 @@ A value that contains a `/` is the path of a set's directory. Write it in full:
 kingpin does not expand `~`, and it takes a relative path from the directory it
 runs in.
 
-`--prompts` chooses a set for one run, and `kingpin status --run <id>` shows the
-set a run used.
+`--prompts` chooses a set for one run, and `kingpin status --run <code>` shows
+the set a run used.
 
 ### Limits
 
@@ -179,6 +179,7 @@ when the word has no value for it:
 |---|---|
 | `KINGPIN_PID` | The kingpin process that runs the loop. |
 | `KINGPIN_RUN` | The run's ID. |
+| `KINGPIN_RUN_CODE` | The run's code, such as `K7QX`; empty for a run made before codes. |
 | `KINGPIN_QUESTIONS` | With `questions`: how many wait on you. |
 | `KINGPIN_PAUSED_ROLE` | With `paused`: the role whose turn you stopped. |
 | `KINGPIN_REASON` | With `stopped` and `ended`: the first line of why. |
@@ -241,10 +242,14 @@ kingpin does off a terminal: there `/takeover` and `/cancel` do what `:takeover`
 and `:cancel` do. The view uses Hangman's colors; with `NO_COLOR=1` it marks the
 cursor without them.
 
-From another terminal:
+From another terminal, name the run by its code: four characters, such as
+`K7QX`, that kingpin shows when the run starts and `kingpin status` lists. Each
+command takes it as `--run`, which defaults to `$KINGPIN_RUN`, and takes any part
+of the run's ID too, such as `1424` for a run on issue 1424.
 
 ```sh
-kingpin status                     # every run
+kingpin status                     # every run, the newest first
+export KINGPIN_RUN=K7QX            # the run the commands below act on
 kingpin watch                      # the full-screen view, on any run
 kingpin watch --plain              # a run's events as lines
 kingpin steer "<message>"          # a message for the lead

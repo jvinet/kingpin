@@ -349,6 +349,9 @@ func TestCancelAsksFirst(t *testing.T) {
 	if !a.modal.Active() {
 		t.Fatal("no confirmation")
 	}
+	if text := strings.Join(screen(a), "\n"); !strings.Contains(text, "End run K7QX?") {
+		t.Errorf("the confirmation does not name the run by its code:\n%s", text)
+	}
 	press(a, "n")
 	if calls != 0 || a.modal.Active() {
 		t.Fatalf("no: %d calls, modal %v", calls, a.modal.Active())

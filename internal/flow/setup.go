@@ -177,6 +177,11 @@ func create(root string, st *run.State, issueMD string) (*run.Dir, error) {
 	if _, err := profile.LoadPromptSet(st.Prompts); err != nil {
 		return nil, err
 	}
+	code, err := run.NewCode(root)
+	if err != nil {
+		return nil, fmt.Errorf("choosing the run's code: %w", err)
+	}
+	st.Code = code
 	dir, err := run.Create(root, st.ID)
 	if err != nil {
 		return nil, err

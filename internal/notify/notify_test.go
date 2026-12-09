@@ -12,7 +12,7 @@ import (
 )
 
 // vars are the variables every notice sets.
-var vars = []string{"KINGPIN_PID", "KINGPIN_RUN", "KINGPIN_QUESTIONS", "KINGPIN_PAUSED_ROLE", "KINGPIN_REASON", "KINGPIN_READY"}
+var vars = []string{"KINGPIN_PID", "KINGPIN_RUN", "KINGPIN_RUN_CODE", "KINGPIN_QUESTIONS", "KINGPIN_PAUSED_ROLE", "KINGPIN_REASON", "KINGPIN_READY"}
 
 // script writes an executable shell script and returns its path.
 func script(t *testing.T, body string) string {
@@ -67,7 +67,7 @@ func recorder(t *testing.T) (string, func() map[string]string) {
 // the event has no value for it.
 func TestSendRunsTheCommandWithTheNotice(t *testing.T) {
 	path, last := recorder(t)
-	c := New([]string{path, "hook", "kingpin"}, "r-1")
+	c := New([]string{path, "hook", "kingpin"}, "r-1", "K7QX")
 	pid := strconv.Itoa(os.Getpid())
 	cases := []struct {
 		n    Notice
@@ -95,7 +95,7 @@ func TestSendRunsTheCommandWithTheNotice(t *testing.T) {
 			t.Fatalf("%s: %v", tc.n.Event, err)
 		}
 		got := last()
-		want := map[string]string{"KINGPIN_PID": pid, "KINGPIN_RUN": "r-1"}
+		want := map[string]string{"KINGPIN_PID": pid, "KINGPIN_RUN": "r-1", "KINGPIN_RUN_CODE": "K7QX"}
 		for k, v := range tc.want {
 			want[k] = v
 		}
@@ -112,13 +112,15 @@ func TestSendRunsTheCommandWithTheNotice(t *testing.T) {
 func TestSendOverridesInheritedVariables(t *testing.T) {
 	path, last := recorder(t)
 	t.Setenv("KINGPIN_RUN", "another-run")
+	t.Setenv("KINGPIN_RUN_CODE", "ZZZZ")
 	t.Setenv("KINGPIN_REASON", "an old reason")
-	if err := New([]string{path}, "r-1").Send(Notice{Event: Running}); err != nil {
+	// A run made before codes has none: the command gets an empty code.
+	if err := New([]string{path}, "r-1", "").Send(Notice{Event: Running}); err != nil {
 		t.Fatal(err)
 	}
 	got := last()
-	if got["KINGPIN_RUN"] != "r-1" || got["KINGPIN_REASON"] != "" {
-		t.Errorf("KINGPIN_RUN=%q KINGPIN_REASON=%q", got["KINGPIN_RUN"], got["KINGPIN_REASON"])
+	if got["KINGPIN_RUN"] != "r-1" || got["KINGPIN_RUN_CODE"] != "" || got["KINGPIN_REASON"] != "" {
+		t.Errorf("KINGPIN_RUN=%q KINGPIN_RUN_CODE=%q KINGPIN_REASON=%q", got["KINGPIN_RUN"], got["KINGPIN_RUN_CODE"], got["KINGPIN_REASON"])
 	}
 }
 
@@ -137,7 +139,7 @@ func TestTheCommandHasItsOwnGroupAndNoTerminal(t *testing.T) {
 	stdin := os.Stdin
 	os.Stdin = r
 	defer func() { os.Stdin = stdin }()
-	if err := New([]string{path}, "r-1").Send(Notice{Event: Running}); err != nil {
+	if err := New([]string{path}, "r-1", "K7QX").Send(Notice{Event: Running}); err != nil {
 		t.Fatal(err)
 	}
 	got := last()
@@ -158,7 +160,7 @@ func TestTheCommandHasItsOwnGroupAndNoTerminal(t *testing.T) {
 // been told once.
 func TestSendReturnsOnlyTheFirstFailure(t *testing.T) {
 	path := script(t, `[ "$1" = questions ] && exit 3; exit 0`+"\n")
-	c := New([]string{path}, "r-1")
+	c := New([]string{path}, "r-1", "K7QX")
 	if err := c.Send(Notice{Event: Running}); err != nil {
 		t.Fatalf("a call that succeeds returned %v", err)
 	}
@@ -171,7 +173,7 @@ func TestSendReturnsOnlyTheFirstFailure(t *testing.T) {
 	}
 
 	missing := filepath.Join(t.TempDir(), "no-such-notify")
-	err = New([]string{missing}, "r-1").Send(Notice{Event: Running})
+	err = New([]string{missing}, "r-1", "K7QX").Send(Notice{Event: Running})
 	if err == nil || !strings.Contains(err.Error(), missing+" running: ") {
 		t.Errorf("a missing program returned %v", err)
 	}
@@ -184,7 +186,7 @@ func TestSendKillsACommandThatHangs(t *testing.T) {
 	t.Cleanup(func() { timeout = was })
 	path := script(t, "exec sleep 600\n")
 	done := make(chan error, 1)
-	go func() { done <- New([]string{path}, "r-1").Send(Notice{Event: Running}) }()
+	go func() { done <- New([]string{path}, "r-1", "K7QX").Send(Notice{Event: Running}) }()
 	select {
 	case err := <-done:
 		if err == nil || !strings.Contains(err.Error(), "still running after 100ms, so it was killed") {
@@ -198,7 +200,7 @@ func TestSendKillsACommandThatHangs(t *testing.T) {
 }
 
 func TestNoCommandSendsNothing(t *testing.T) {
-	if c := New(nil, "r-1"); c != nil {
+	if c := New(nil, "r-1", "K7QX"); c != nil {
 		t.Fatalf("New with no argv returned %+v", c)
 	}
 	var c *Command

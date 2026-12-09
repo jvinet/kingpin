@@ -135,7 +135,10 @@ type Answer struct {
 
 // State is run.json.
 type State struct {
-	ID         string            `json:"id"`
+	ID string `json:"id"`
+	// Code is the run's short name for people: four characters, unique among
+	// the runs under the root (see NewCode). A run made before codes has none.
+	Code       string            `json:"code,omitempty"`
 	Kind       string            `json:"kind"`
 	Created    time.Time         `json:"created"`
 	Repo       string            `json:"repo"` // the primary checkout
@@ -259,7 +262,10 @@ func Open(root, id string) (*Dir, error) {
 	return &Dir{Path: p, ID: id}, nil
 }
 
-// Find resolves a run ID, or a unique part of one, under root.
+// Find resolves a run's code, in any case, its ID, or a unique part of its
+// ID, under root. A query that names more than one run, such as one run's
+// code that is part of another run's ID, is an error that lists them, the
+// newest first.
 func Find(root, query string) (*Dir, error) {
 	if query == "" {
 		return nil, errors.New("no run named: pass --run or set $KINGPIN_RUN")
@@ -267,23 +273,32 @@ func Find(root, query string) (*Dir, error) {
 	if d, err := Open(root, query); err == nil {
 		return d, nil
 	}
-	ids, err := List(root)
+	runs, err := scan(root)
 	if err != nil {
 		return nil, err
 	}
-	var hits []string
-	for _, id := range ids {
-		if strings.Contains(id, query) {
-			hits = append(hits, id)
+	var hits []entry
+	for _, r := range slices.Backward(runs) {
+		if (r.code != "" && strings.EqualFold(r.code, query)) || strings.Contains(r.id, query) {
+			hits = append(hits, r)
 		}
 	}
 	switch len(hits) {
 	case 0:
 		return nil, fmt.Errorf("no run matches %q under %s", query, root)
 	case 1:
-		return Open(root, hits[0])
+		return Open(root, hits[0].id)
 	}
-	return nil, fmt.Errorf("%d runs match %q: %s", len(hits), query, strings.Join(hits, ", "))
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d runs match %q:", len(hits), query)
+	for _, r := range hits {
+		code := r.code
+		if code == "" {
+			code = "-"
+		}
+		fmt.Fprintf(&b, "\n  %-4s  %s", code, r.id)
+	}
+	return nil, errors.New(b.String())
 }
 
 // List returns the IDs of every run under root, oldest first.
@@ -299,16 +314,17 @@ func List(root string) ([]string, error) {
 	return ids, nil
 }
 
-// entry is what List reads of a run.
+// entry is what List, Find and NewCode read of a run.
 type entry struct {
 	id      string
+	code    string
 	created time.Time
 }
 
 // scan reads every run under root, oldest first: by when it was created, and
 // by ID among runs created at the same instant. A directory is a run when it
-// holds run.json. A run.json that does not parse gives no time, so its run
-// sorts first, and kingpin status shows the error.
+// holds run.json. A run.json that does not parse gives no code and no time,
+// so its run sorts first, and kingpin status shows the error.
 func scan(root string) ([]entry, error) {
 	ents, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -328,10 +344,11 @@ func scan(root string) ([]entry, error) {
 		}
 		r := entry{id: e.Name()}
 		var s struct {
+			Code    string    `json:"code"`
 			Created time.Time `json:"created"`
 		}
 		if readJSON(path, &s) == nil {
-			r.created = s.Created
+			r.code, r.created = s.Code, s.Created
 		}
 		runs = append(runs, r)
 	}

@@ -45,18 +45,20 @@ var timeout = 5 * time.Second
 type Command struct {
 	argv  []string
 	runID string
+	code  string
 
 	mu     sync.Mutex
 	failed bool
 }
 
-// New returns the command argv for the run with ID run, or nil when argv is
-// empty. A nil *Command sends nothing.
-func New(argv []string, run string) *Command {
+// New returns the command argv for the run with ID run and the given code,
+// which is empty for a run made before codes, or nil when argv is empty. A
+// nil *Command sends nothing.
+func New(argv []string, run, code string) *Command {
 	if len(argv) == 0 {
 		return nil
 	}
-	return &Command{argv: argv, runID: run}
+	return &Command{argv: argv, runID: run, code: code}
 }
 
 // Send runs the command with the notice's event appended, and the notice in
@@ -128,6 +130,7 @@ func (c *Command) env(n Notice) []string {
 	return []string{
 		"KINGPIN_PID=" + strconv.Itoa(os.Getpid()),
 		"KINGPIN_RUN=" + c.runID,
+		"KINGPIN_RUN_CODE=" + c.code,
 		"KINGPIN_QUESTIONS=" + questions,
 		"KINGPIN_PAUSED_ROLE=" + role,
 		"KINGPIN_REASON=" + reason,
