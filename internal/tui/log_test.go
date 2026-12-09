@@ -299,13 +299,14 @@ func TestQuestionsScrollSideways(t *testing.T) {
 	}
 }
 
-// Questions always show whole, one line each, wrapped or not.
+// Questions always show whole, one line each, wrapped or not: each option
+// under its letter, and the recommendation by the option's letter.
 func TestQuestionsShowWhole(t *testing.T) {
 	a := newFixture(t).asking().app(true, 120, 40)
 	text := strings.Join(screen(a), "\n")
 	for _, want := range []string{
-		"1. Keep the old API?", "Options: keep it | drop it", "Recommendation: keep it",
-		"(a wrong guess is cheap to undo)", "2. Which error code?", "Recommendation: 401",
+		"1. Keep the old API?", "   A. keep it", "   B. drop it", "   Recommended: A",
+		"   A wrong guess is cheap to undo.", "2. Which error code?", "   Recommended: 401",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the screen lacks %q:\n%s", want, text)

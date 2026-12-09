@@ -82,9 +82,13 @@ type Event struct {
 	Step  string `json:"step,omitempty"`
 	Round int    `json:"round,omitempty"`
 	Task  int    `json:"task,omitempty"`
-	Kind  string `json:"kind"`
-	Text  string `json:"text,omitempty"`
-	Tool  string `json:"tool,omitempty"`
+	// Questions is the question set that a set's questions or answers event
+	// is about: its number, which is the number of the lead's turn that
+	// asked, so that a reader finds questions/<n>/ and turns/<n>/reply.md.
+	Questions int    `json:"questions,omitempty"`
+	Kind      string `json:"kind"`
+	Text      string `json:"text,omitempty"`
+	Tool      string `json:"tool,omitempty"`
 	// Input is a tool call's argument whole, as the worker wrote it, when
 	// Text cuts it short: Text puts it on one line and clips it. Lang is the
 	// language the argument is written in, for coloring it: "bash" for a

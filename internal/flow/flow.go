@@ -433,7 +433,7 @@ func (l *Loop) forgetNotified() {
 // showQuestions shows the questions the run waits on: in its events, and to
 // the notify command.
 func (l *Loop) showQuestions(p *run.Pending) {
-	l.event(harness.Event{Kind: KindQuestions, Role: profile.Lead, Text: RenderQuestions(p)})
+	l.event(harness.Event{Kind: KindQuestions, Role: profile.Lead, Text: RenderQuestions(p), Questions: p.N})
 	l.notify(notify.Notice{Event: notify.Questions, Questions: len(p.Open())})
 }
 

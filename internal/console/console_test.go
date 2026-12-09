@@ -295,8 +295,8 @@ func TestRender(t *testing.T) {
 	if got := Render(e, 60, false); len([]rune(got)) != 60 || !strings.HasSuffix(got, "…") {
 		t.Errorf("width 60: %q (%d runes)", got, len([]rune(got)))
 	}
-	q := Render(harness.Event{Kind: flow.KindQuestions, Role: "lead", Text: "1. Which?\n   Options: a | b"}, 60, false)
-	if !strings.Contains(q, "\n    1. Which?\n       Options: a | b") {
+	q := Render(harness.Event{Kind: flow.KindQuestions, Role: "lead", Text: "1. Which?\n   A. a\n   B. b"}, 60, false)
+	if !strings.Contains(q, "\n    1. Which?\n       A. a\n       B. b") {
 		t.Errorf("questions are not printed whole:\n%s", q)
 	}
 	u := Render(harness.Event{Kind: flow.KindTurnEnd, Role: "lead", Turn: 3, Text: "finished", Usage: &harness.Usage{InputTokens: 1500, CacheReadTokens: 1_000_000, OutputTokens: 20, CostUSD: 0.5}}, 0, false)

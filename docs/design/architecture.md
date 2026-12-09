@@ -351,24 +351,27 @@ type Result struct {
 // makes. Every adapter emits the same kinds, so the event log, `kingpin status` and
 // cost accounting do not depend on the harness.
 type Event struct {
-	Time  time.Time
-	Run   string
-	Role  string // lead | sidekick | reviewer
-	Turn  int
-	Step  string // the step the loop last entered
-	Round int    // the round that step began in
-	Task  int    // the brief the sidekick works on, from the delegation to its report
-	Kind  string // text | tool_call | tool_result | usage | error | done
-	Text  string
-	Tool  string
-	Input string // a tool call's argument whole, when Text cuts it short
-	Lang  string // the language that argument is in: bash for a shell command
-	Usage *Usage
+	Time      time.Time
+	Run       string
+	Role      string // lead | sidekick | reviewer
+	Turn      int
+	Step      string // the step the loop last entered
+	Round     int    // the round that step began in
+	Task      int    // the brief the sidekick works on, from the delegation to its report
+	Questions int    // the question set a questions or answers event is about
+	Kind      string // text | tool_call | tool_result | usage | error | done
+	Text      string
+	Tool      string
+	Input     string // a tool call's argument whole, when Text cuts it short
+	Lang      string // the language that argument is in: bash for a shell command
+	Usage     *Usage
 }
 ```
 
 The loop fills in Run, Role, Turn, Step, Round and Task; an adapter leaves them
-empty. Step and Round say where in the run an event happened, as the loop moved
+empty. Questions is set only on a question set's two events, the questions and
+the answers: its number is that of the lead's turn that asked, so a reader finds
+the set in `questions/<n>/` and the reply that asked in `turns/<n>/reply.md`. Step and Round say where in the run an event happened, as the loop moved
 through it, not as `run.json` says now: the loop records its next step before it
 logs what ends the current one, so the pull request is filed under the publish step
 that opened it, and a fix's push and comment under the round they fix, though the
@@ -407,7 +410,7 @@ sessions.json   role → harness session ID, and what the session had cost when 
 events.jsonl    every normalized event, and every decision kingpin makes
 turns/<n>/      one turn: its role, prompt.md, reply.md, and the harness's stream as it came
 rounds/<n>/     the checks and any check fixes, findings.json, the review comment, the fix comment
-questions/<n>/  the lead's questions and a person's answers
+questions/<n>/  the lead's questions (questions.json), the answers kingpin took itself in an unattended run (auto.json), and a person's answers (answers.json)
 inbox/          messages, answers and a cancel request from other kingpin processes
 loop.lock       held by the process running the loop, for as long as it runs; holds its PID
 ```
@@ -1175,6 +1178,25 @@ or in the option's own words, followed by punctuation: "Approve as proposed: it 
 option's own words, and two named no option: "The first option", and a paraphrase
 of an option's first words. Leads labeled the options of three of the six
 questions.
+
+Among the view's events, at the console and in `kingpin watch`, a set is laid out
+the same way: each question's number and text, a paragraph to a line; each option
+on a line of its own, under its letter; the recommendation, by the option's letter
+and the lead's reasons; and what a wrong guess would cost to undo. A blank line
+comes between two questions, and a reader wraps each line under its own indent:
+
+```
+1. Which store should the cache use?
+   A. postgres
+   B. sqlite
+   Recommended: B — it is there and needs no server
+   A wrong guess is cheap to undo: a rewrite.
+```
+
+Before, a question's options were one line, joined by ` | `, and the view's detail
+read the set as Markdown, which joins the lines of a list item into one paragraph:
+the question, its options, the recommendation and the cost ran together as one
+block of text.
 
 While the run waits, no worker runs: the
 lead's turn has ended, and kingpin resumes its session by ID once the answers

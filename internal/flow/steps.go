@@ -106,6 +106,11 @@ func (l *Loop) ask(ctx context.Context, r status.Reply, s leadStep) error {
 				p.Auto[i] = &run.Answer{Answer: q.Recommendation, Default: true}
 			}
 		}
+		// For a reader of the set, such as the view's detail, which marks
+		// the questions kingpin answered itself.
+		if err := l.Dir.WriteJSON(filepath.Join(l.Dir.QuestionsDir(n), "auto.json"), p.Auto); err != nil {
+			return err
+		}
 	}
 	l.st.Turn, l.st.LeadInput = nil, ""
 	if len(p.Open()) == 0 {
@@ -117,27 +122,6 @@ func (l *Loop) ask(ctx context.Context, r status.Reply, s leadStep) error {
 	}
 	l.showQuestions(p)
 	return nil
-}
-
-// RenderQuestions prints a question set for a person.
-func RenderQuestions(p *run.Pending) string {
-	var b strings.Builder
-	for i, q := range p.Questions {
-		fmt.Fprintf(&b, "%d. %s\n", i+1, strings.TrimSpace(q.Question))
-		if len(q.Options) > 0 {
-			fmt.Fprintf(&b, "   Options: %s\n", strings.Join(q.Options, " | "))
-		}
-		fmt.Fprintf(&b, "   Recommendation: %s\n", oneLine(q.Recommendation))
-		cost := "a wrong guess is " + q.Cost + " to undo"
-		if q.Why != "" {
-			cost += ": " + oneLine(q.Why)
-		}
-		fmt.Fprintf(&b, "   (%s)\n", cost)
-		if i < len(p.Auto) && p.Auto[i] != nil {
-			b.WriteString("   Unattended: kingpin took the recommendation.\n")
-		}
-	}
-	return strings.TrimRight(b.String(), "\n")
 }
 
 // waitAnswers waits for a person's answers to the questions the run waits on:
@@ -221,7 +205,7 @@ func (l *Loop) answered(ctx context.Context, p *run.Pending, answers []run.Answe
 	if err := l.save(); err != nil {
 		return err
 	}
-	l.event(harness.Event{Kind: KindAnswers, Role: profile.Lead, Text: fmt.Sprintf("question set %d answered", p.N)})
+	l.event(harness.Event{Kind: KindAnswers, Role: profile.Lead, Text: fmt.Sprintf("question set %d answered", p.N), Questions: p.N})
 	l.syncDecisions(ctx)
 	return nil
 }

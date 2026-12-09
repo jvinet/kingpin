@@ -44,7 +44,7 @@ func samples() []harness.Event {
 		{Kind: harness.KindError, Role: profile.Lead, Text: "429 rate limited"},
 		{Kind: flow.KindEnded, Text: "ready"},
 		{Kind: flow.KindSteer, Role: profile.Lead, Tool: "waits for its next turn", Text: "use the fixture"},
-		{Kind: flow.KindQuestions, Role: profile.Lead, Text: "1. Which?\n   Options: a | b"},
+		{Kind: flow.KindQuestions, Role: profile.Lead, Text: "1. Which?\n   A. a\n   B. b"},
 		{Kind: flow.KindTakeover, Role: profile.Lead, Text: "back from the takeover"},
 	}
 	for i := range es {
@@ -248,8 +248,8 @@ func TestText(t *testing.T) {
 	if colored, _ := Text(e, ANSI); sgr.ReplaceAllString(colored, "") != plain || !strings.Contains(colored, "\x1b[") {
 		t.Errorf("painted: %q", colored)
 	}
-	q, _ := Text(harness.Event{Time: at, Kind: flow.KindQuestions, Role: profile.Lead, Text: "1. Which?\n   Options: a | b"}, Plain)
-	if want := "the lead asks:\n    1. Which?\n       Options: a | b"; q != want {
+	q, _ := Text(harness.Event{Time: at, Kind: flow.KindQuestions, Role: profile.Lead, Text: "1. Which?\n   A. a\n   B. b"}, Plain)
+	if want := "the lead asks:\n    1. Which?\n       A. a\n       B. b"; q != want {
 		t.Errorf("questions: %q, want %q", q, want)
 	}
 	if s, ok := Text(harness.Event{Time: at, Kind: harness.KindDone}, Plain); ok || s != "" {
