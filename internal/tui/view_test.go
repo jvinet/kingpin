@@ -22,28 +22,36 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 	f := newFixture(t).shipRun()
 	f.log(harness.Event{Kind: harness.KindText, Turn: 7, Role: profile.Reviewer, Text: strings.Repeat("a long line, ", 40)})
 	states := map[string]func(a *App){
-		"panes":    func(*App) {},
-		"log":      func(a *App) { press(a, "tab", "w") },
-		"scrolled": func(a *App) { press(a, "tab", "$") },
-		"help":     func(a *App) { press(a, "?") },
-		"text":     func(a *App) { press(a, "tab", "enter") },
-		"search":   func(a *App) { press(a, "tab", "enter", "/", "a") },
-		"command":  func(a *App) { press(a, ":", "r") },
-		"filter":   func(a *App) { press(a, "/", "x") },
-		"typing":   func(a *App) { press(a, "i"); typeIn(a, strings.Repeat("y", 300)) },
-		"flash":    func(a *App) { a.say(chrome.LevelWarn, false, "%s", strings.Repeat("a long flash ", 30)) },
-		"modal":    func(a *App) { press(a, ":"); typeIn(a, "cancel"); press(a, "enter") },
-		"noheader": func(a *App) { press(a, "ctrl+e", "ctrl+g") },
+		"panes":     func(*App) {},
+		"log":       func(a *App) { press(a, "tab", "w") },
+		"scrolled":  func(a *App) { press(a, "tab", "$") },
+		"help":      func(a *App) { press(a, "?") },
+		"text":      func(a *App) { press(a, "tab", "enter") },
+		"search":    func(a *App) { press(a, "tab", "enter", "/", "a") },
+		"command":   func(a *App) { press(a, ":", "r") },
+		"filter":    func(a *App) { press(a, "/", "x") },
+		"typing":    func(a *App) { press(a, "i"); typeIn(a, strings.Repeat("y", 300)) },
+		"flash":     func(a *App) { a.say(chrome.LevelWarn, false, "%s", strings.Repeat("a long flash ", 30)) },
+		"modal":     func(a *App) { press(a, ":"); typeIn(a, "cancel"); press(a, "enter") },
+		"noheader":  func(a *App) { press(a, "ctrl+e", "ctrl+g") },
+		"questions": func(a *App) { press(a, "tab", "enter") },
 	}
+	// The states that open on another run than f's: a question set's text
+	// needs a run whose lead asked, after a long reply.
+	on := map[string]*fixture{"questions": newFixture(t).askingAfter(strings.Repeat("a long reply, ", 60))}
 	sizes := [][2]int{{64, 30}, {80, 24}, {100, 30}, {120, 40}, {200, 60}, {300, 25}, {40, 10}, {64, 12}, {1, 1}}
 	for name, open := range states {
+		fx := f
+		if o, ok := on[name]; ok {
+			fx = o
+		}
 		for _, size := range sizes {
 			w, h := size[0], size[1]
 			t.Run(fmt.Sprintf("%s/%dx%d", name, w, h), func(t *testing.T) {
 				t.Parallel() // each reads the run, and none writes to it
 				// Opened on one terminal, then resized: what is open has
 				// to fit the new size, not only the one it was drawn for.
-				a := f.app(true, 120, 40)
+				a := fx.app(true, 120, 40)
 				open(a)
 				a.Update(tea.WindowSizeMsg{Width: w, Height: h})
 				lines := strings.Split(a.View().Content, "\n")

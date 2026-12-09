@@ -105,10 +105,10 @@ const (
 var md = goldmark.New(goldmark.WithExtensions(extension.GFM))
 
 // SeparatorLine is the rule drawn before a level-1 or level-2 heading that
-// follows other text, laid out for width: for a heading laid out apart from
-// the text before it.
+// follows other text, laid out for width, which is at least MinWidth as in
+// Render: for a heading laid out apart from the text before it.
 func SeparatorLine(width int) Line {
-	return Line{{strings.Repeat("─", min(width, separatorWidth)), Style{Role: Separator}}}
+	return Line{{strings.Repeat("─", min(max(width, MinWidth), separatorWidth)), Style{Role: Separator}}}
 }
 
 // Render lays src out in lines that fit width, which is at least MinWidth.
