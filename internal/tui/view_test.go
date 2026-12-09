@@ -22,23 +22,36 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 	f := newFixture(t).shipRun()
 	f.log(harness.Event{Kind: harness.KindText, Turn: 7, Role: profile.Reviewer, Text: strings.Repeat("a long line, ", 40)})
 	states := map[string]func(a *App){
-		"panes":     func(*App) {},
-		"log":       func(a *App) { press(a, "tab", "w") },
-		"scrolled":  func(a *App) { press(a, "tab", "$") },
-		"help":      func(a *App) { press(a, "?") },
-		"text":      func(a *App) { press(a, "tab", "enter") },
-		"search":    func(a *App) { press(a, "tab", "enter", "/", "a") },
-		"command":   func(a *App) { press(a, ":", "r") },
-		"filter":    func(a *App) { press(a, "/", "x") },
-		"typing":    func(a *App) { press(a, "i"); typeIn(a, strings.Repeat("y", 300)) },
-		"flash":     func(a *App) { a.say(chrome.LevelWarn, false, "%s", strings.Repeat("a long flash ", 30)) },
-		"modal":     func(a *App) { press(a, ":"); typeIn(a, "cancel"); press(a, "enter") },
-		"noheader":  func(a *App) { press(a, "ctrl+e", "ctrl+g") },
-		"questions": func(a *App) { press(a, "tab", "enter") },
+		"panes":       func(*App) {},
+		"log":         func(a *App) { press(a, "tab", "w") },
+		"scrolled":    func(a *App) { press(a, "tab", "$") },
+		"help":        func(a *App) { press(a, "?") },
+		"text":        func(a *App) { press(a, "tab", "enter") },
+		"search":      func(a *App) { press(a, "tab", "enter", "/", "a") },
+		"command":     func(a *App) { press(a, ":", "r") },
+		"filter":      func(a *App) { press(a, "/", "x") },
+		"typing":      func(a *App) { press(a, "i"); typeIn(a, strings.Repeat("y", 300)) },
+		"flash":       func(a *App) { a.say(chrome.LevelWarn, false, "%s", strings.Repeat("a long flash ", 30)) },
+		"modal":       func(a *App) { press(a, ":"); typeIn(a, "cancel"); press(a, "enter") },
+		"noheader":    func(a *App) { press(a, "ctrl+e", "ctrl+g") },
+		"questions":   func(a *App) { press(a, "tab", "k", "enter") },
+		"page":        func(a *App) { press(a, "i") },
+		"page/chosen": func(a *App) { press(a, "i", "down") },
+		"page/typed":  func(a *App) { press(a, "i"); typeIn(a, strings.Repeat("y", 300)) },
+		"page/read":   func(a *App) { press(a, "i", "esc") },
+		"page/review": func(a *App) { press(a, "i", "enter", "enter") },
 	}
 	// The states that open on another run than f's: a question set's text
-	// needs a run whose lead asked, after a long reply.
-	on := map[string]*fixture{"questions": newFixture(t).askingAfter(strings.Repeat("a long reply, ", 60))}
+	// needs a run whose lead asked, after a long reply, and the question
+	// page one that waits on the answers.
+	reply := strings.Repeat("a long reply, ", 60)
+	on := map[string]*fixture{"questions": newFixture(t).askingAfter(reply).answered()}
+	asking := newFixture(t).askingAfter(reply)
+	for name := range states {
+		if strings.HasPrefix(name, "page") {
+			on[name] = asking
+		}
+	}
 	sizes := [][2]int{{64, 30}, {80, 24}, {100, 30}, {120, 40}, {200, 60}, {300, 25}, {40, 10}, {64, 12}, {1, 1}}
 	for name, open := range states {
 		fx := f

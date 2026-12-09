@@ -9,12 +9,14 @@ import (
 	"strings"
 
 	"github.com/blairham/tuikit/tail"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/pinpredict/kingpin/internal/console"
 	"github.com/pinpredict/kingpin/internal/flow"
 	"github.com/pinpredict/kingpin/internal/harness"
 	"github.com/pinpredict/kingpin/internal/highlight"
 	"github.com/pinpredict/kingpin/internal/markdown"
+	"github.com/pinpredict/kingpin/internal/profile"
 	"github.com/pinpredict/kingpin/internal/run"
 	"github.com/pinpredict/kingpin/internal/status"
 )
@@ -30,6 +32,7 @@ type detail struct {
 	view  *tail.Model
 	lines func(width int) []string // the text, laid out for a width
 	width int                      // the width it is laid out for
+	rows  int                      // the frame's rows
 	// start is the line the text opens at, laid out for a width; nil opens
 	// it at its top.
 	start func(width int) int
@@ -78,14 +81,23 @@ func (d *detail) resize(w, h int) {
 		d.view.ReplaceLines(d.lines(w))
 	}
 	d.view.Resize(w, h)
+	d.rows = h
 	if first {
-		d.view.HandleScrollKey("g")
+		top := 0
 		if d.start != nil {
-			// The view scrolls a line at a time, and stops at the end.
-			for range d.start(w) {
-				d.view.HandleScrollKey("j")
-			}
+			top = d.start(w)
 		}
+		d.scrollTo(top)
+	}
+}
+
+// scrollTo shows line at the top of the frame, or as near it as the end of
+// the text allows. The view scrolls a row at a time, and the text is laid
+// out for the frame's width, so each line is a row.
+func (d *detail) scrollTo(line int) {
+	d.view.HandleScrollKey("g")
+	for range line {
+		d.view.HandleScrollKey("j")
 	}
 }
 
@@ -155,33 +167,11 @@ func eventDetail(st *styles, d *run.Dir, e harness.Event) *detail {
 // what a wrong guess would cost. It is laid out at most console.Measure
 // wide, and opens where the questions start, after the reply.
 func questionsDetail(st *styles, title string, head []string, set *flow.QuestionSet) *detail {
-	md := func(s string) string { return strings.ToValidUTF8(safeTabs(strings.TrimSpace(s)), "\uFFFD") }
-	reply := md(set.Reply)
-	qs := set.Pending.Questions
+	v := setView{reply: set.Reply, p: &set.Pending, current: -1, choice: -1}
 	start := 0
 	lines := func(width int) []string {
-		w := min(width, console.Measure)
-		out := slices.Clone(head) // it ends with a blank line
-		if reply != "" {
-			out = append(append(out, st.markdown(reply, w)...), "")
-		}
-		// The heading is laid out apart from the reply, so the rule that
-		// Markdown draws over a heading after text is drawn here.
-		start = len(out)
-		out = append(out, st.markdownLine(markdown.SeparatorLine(w)), "")
-		out = append(out, st.markdown("## The lead asks "+plural(len(qs), "question", "questions"), w)...)
-		for i, q := range qs {
-			out = append(append(out, ""), st.markdown(fmt.Sprintf("### Question %d of %d", i+1, len(qs)), w)...)
-			out = append(append(out, ""), st.markdown(md(q.Question), w)...)
-			if len(q.Options) > 0 {
-				out = append(append(out, ""), st.options(q, w)...)
-			}
-			out = append(append(out, ""), st.markdown("**Recommended:** "+md(flow.Recommended(q)), w)...)
-			out = append(append(out, ""), st.markdown(md(flow.CostLine(q)), w)...)
-			if i < len(set.Pending.Auto) && set.Pending.Auto[i] != nil {
-				out = append(append(out, ""), st.markdown("_Unattended: kingpin took the recommendation._", w)...)
-			}
-		}
+		out, at := st.setLines(head, v, width)
+		start = at.top
 		return out
 	}
 	d := newDetail(st, title, "event", lines)
@@ -192,17 +182,110 @@ func questionsDetail(st *styles, title string, head []string, set *flow.Question
 	return d
 }
 
+// setView is how a question set is laid out: in an event's detail, or on
+// the question page, which marks the question being answered, puts the
+// option an empty answer takes on a bar, and shows the answers given.
+type setView struct {
+	reply   string
+	p       *run.Pending
+	current int                // the question being answered, by its index, or -1
+	choice  int                // the option an empty answer takes, by its index, or -1
+	answers map[int]run.Answer // the answers given, by question
+	review  bool               // every open question has an answer, to send
+}
+
+// mdSafe is text a worker wrote, made safe to lay out as Markdown.
+func mdSafe(s string) string { return strings.ToValidUTF8(safeTabs(strings.TrimSpace(s)), "\uFFFD") }
+
+// setAt is where the parts of a question set are, in its lines.
+type setAt struct {
+	top       int   // the rule over the questions
+	questions []int // where each question starts
+	bar       int   // the first line on the bar, or -1
+}
+
+// setLines lays a question set out for width, under head, which ends with a
+// blank line: the reply, then under a rule each question. It returns the
+// lines, and where their parts are.
+func (s *styles) setLines(head []string, v setView, width int) (out []string, at setAt) {
+	w := min(width, console.Measure)
+	qs := v.p.Questions
+	out = slices.Clone(head)
+	if reply := mdSafe(v.reply); reply != "" {
+		out = append(append(out, s.markdown(reply, w)...), "")
+	}
+	// The heading is laid out apart from the reply, so the rule that
+	// Markdown draws over a heading after text is drawn here.
+	at.top, at.bar = len(out), -1
+	out = append(out, s.markdownLine(markdown.SeparatorLine(w)), "")
+	out = append(out, s.markdown("## The lead asks "+plural(len(qs), "question", "questions"), w)...)
+	if v.review {
+		// The review opens here, at the top of the questions, and says
+		// what to do before the answers it shows.
+		out = append(append(out, ""), s.asked("Every question has an answer: enter sends them to the lead, shift-tab goes back.", w)...)
+	}
+	for i, q := range qs {
+		out = append(out, "")
+		at.questions = append(at.questions, len(out))
+		heading := fmt.Sprintf("Question %d of %d", i+1, len(qs))
+		if i == v.current {
+			out = append(out, s.asked("▸ "+heading+" · yours to answer", w)...)
+		} else {
+			out = append(out, s.markdown("### "+heading, w)...)
+		}
+		out = append(append(out, ""), s.markdown(mdSafe(q.Question), w)...)
+		if len(q.Options) > 0 {
+			choice := -1
+			if i == v.current {
+				choice = v.choice
+			}
+			options, bar := s.options(q, w, choice)
+			if bar >= 0 {
+				at.bar = len(out) + 1 + bar
+			}
+			out = append(append(out, ""), options...)
+		}
+		out = append(append(out, ""), s.markdown("**Recommended:** "+mdSafe(flow.Recommended(q)), w)...)
+		out = append(append(out, ""), s.markdown(mdSafe(flow.CostLine(q)), w)...)
+		if i < len(v.p.Auto) && v.p.Auto[i] != nil {
+			out = append(append(out, ""), s.markdown("_Unattended: kingpin took the recommendation._", w)...)
+		}
+		if a, ok := v.answers[i]; ok {
+			text, rec := flow.Says(q, a)
+			switch {
+			case rec && text == "":
+				text = "the lead's recommendation"
+			case rec:
+				text += " (the lead's recommendation)"
+			}
+			out = append(append(out, ""), s.markdown("**Your answer:** "+mdSafe(text), w)...)
+		}
+	}
+	return out, at
+}
+
+// asked is kingpin's own words to the person it waits on, wrapped to width.
+func (s *styles) asked(text string, width int) []string {
+	lines := strings.Split(ansi.Wrap(text, max(width, 1), ""), "\n")
+	for i, l := range lines {
+		lines[i] = s.ask.Render(strings.TrimRight(l, " "))
+	}
+	return lines
+}
+
 // optionHang is how far an option's text is indented: past its letter.
 const optionHang = "     "
 
 // options lays out a question's options, each under its letter in bold, its
-// text as Markdown hanging past the letter. When an option takes more than
-// one line, a blank line comes between two options.
-func (s *styles) options(q status.Question, width int) []string {
+// text as Markdown hanging past the letter, and the option an empty answer
+// takes, choice, on a bar. When an option takes more than one line, a blank
+// line comes between two options. It returns the lines, and the first on
+// the bar, or -1.
+func (s *styles) options(q status.Question, width, choice int) (out []string, bar int) {
 	var blocks [][]string
 	wraps := false
 	for k := range q.Options {
-		text := s.markdown(strings.ToValidUTF8(safeTabs(q.Option(k)), "\uFFFD"), max(width-len(optionHang), 10))
+		text := s.markdown(mdSafe(q.Option(k)), max(width-len(optionHang), 10))
 		if len(text) == 0 {
 			text = []string{""}
 		}
@@ -214,17 +297,34 @@ func (s *styles) options(q status.Question, width int) []string {
 			} else {
 				text[j] = optionHang + l
 			}
+			if k == choice {
+				text[j] = s.bar(text[j], width)
+			}
 		}
 		blocks = append(blocks, text)
 	}
-	var out []string
+	bar = -1
 	for k, b := range blocks {
 		if k > 0 && wraps {
 			out = append(out, "")
 		}
+		if k == choice {
+			bar = len(out)
+		}
 		out = append(out, b...)
 	}
-	return out
+	return out, bar
+}
+
+// bar draws a line as the cursor's row is drawn in the panes, width cells
+// wide: on a bar of the lead's color, or, without colors, in reverse video.
+func (s *styles) bar(line string, width int) string {
+	plain := ansi.Strip(line)
+	plain += strings.Repeat(" ", max(width-ansi.StringWidth(plain), 0))
+	if s.mono {
+		return s.markCursor(plain, true)
+	}
+	return pen{bg: roleColor(profile.Lead), bar: true}.on(nil).Render(plain)
 }
 
 // turnFile is a turn's prompt.md or reply.md.

@@ -787,8 +787,8 @@ go to the previous and the next turn, `enter` opens an event's whole text, `p` a
 `r` a turn's prompt and reply (from `turns/<n>/`), `f` a round's review (from
 `rounds/<n>/`), `/` filters the events or searches an open text, `w` wraps the
 rows, `t` hides the tool calls and their results so that what the workers say
-reads on its own (and shows them again), `i` or `@` starts a message, and `?`
-lists every key. After `:`, typed anywhere but in a line of text, come the
+reads on its own (and shows them again), `i` or `@` starts a message (`i` opens the
+question page instead, while the run waits on answers), and `?` lists every key. After `:`, typed anywhere but in a line of text, come the
 commands: `round 2`, `turn 3`, `brief 1`, a step's name, `all`, `wrap`, `tools`,
 `takeover [role]`, `continue`, `cancel`, which asks first, and `q`. `kingpin help`
 lists the keys on the page of each command that opens the view.
@@ -860,15 +860,44 @@ that session's, and the view drops it.
 
 **Questions.** The lead's questions show among the events, every line of them, wrapped
 or not; wrapped, a line hangs under its own number or letter, and cut at the pane's
-edge, it scrolls sideways like any other. Enter on the set opens its detail: the
-lead's reply that asked, as Markdown, then under a rule each question, its options
-under their letters in bold, the recommendation and what a wrong guess would cost,
-at most 100 columns wide. It opens where the questions start, with the reply above
-them, and a set from before events named their set shows its event's text. The
-input line takes the answers one at a time: a letter picks that option, and an empty
-answer takes the recommendation, which the placeholder names. A letter that names
-none of the options is refused and stays in the line. Completion offers the options'
-texts, or for a question with none, the lead's recommendation.
+edge, it scrolls sideways like any other. Enter on an answered set opens its detail:
+the lead's reply that asked, as Markdown, then under a rule each question, its
+options under their letters in bold, the recommendation and what a wrong guess would
+cost, at most 100 columns wide. It opens where the questions start, with the reply
+above them, and a set from before events named their set shows its event's text.
+
+The set the run waits on has a page of its own, the question page, laid out as that
+detail is. It opens by itself when the lead asks, in place of the panes, with the
+keys on the input line, but never over a text being read, the command or filter bar,
+a dialog or the help: then the status line says that the lead asks, and `i` opens
+the page. A view started on a run that already waits opens on it. On the page:
+
+- the question being answered is marked, and its title is the input line's;
+- ↑ and ↓ move a bar over its options, which starts on the option the lead
+  recommends, or off the options when the recommendation names none of them. Enter
+  on an empty line takes the option on the bar: the recommended one is sent as the
+  lead's recommendation, any other as its letter. A letter or words typed are the
+  answer instead, and a letter that names none of the options is refused and stays
+  in the line. Completion offers the options' texts, or for a question with none,
+  the lead's recommendation. At a question with no options, ↑ and ↓ scroll the page;
+  an answer has no history to recall;
+- the page shows the question being answered at its top, and scrolls to keep the
+  bar in the frame. PgUp and PgDn scroll it with the keys on the input line;
+- each answer given shows under its question. Shift-Tab goes back a question, with
+  its answer to change: the option it picked on the bar, or its words on the line.
+  What was typed for the question it leaves comes back with that question;
+- after the last answer, the page opens at the top of the questions again, with a
+  line that says Enter sends them, and nothing is sent until Enter on an empty line
+  does. Words typed there are refused, and Shift-Tab goes back.
+
+Esc leaves the input line, and the page then reads like any text, with `j`, `k` and
+`/`; Esc again returns to the panes, and the answers given so far are kept. `i`, or
+Enter on the set's row, opens the page again; a row from before events named their
+set opens it when it is the last set the lead asked. It closes once the answers are sent,
+or the run waits on them no longer: when they were sent from elsewhere, with
+`kingpin answer`, or the run went on. The bar is drawn as the cursor's row is, on
+the lead's color, or in reverse video without colors, and the page is laid out again
+when the terminal's colors change, so that it is drawn the right way.
 
 **A worker's text** reaches the screen with each C0 control shown as its picture
 (an escape as `␛`) and each C1 control as `�`, so nothing a model writes can move
@@ -1224,7 +1253,10 @@ answers in one of three ways:
 - in the foreground, where the view or the console shows the questions and reads
   the answers one at a time; a letter picks that option, and an empty answer takes
   the lead's recommendation. A letter that names none of the options is refused,
-  as a slip rather than an answer;
+  as a slip rather than an answer. The view does it on its question page, where ↑
+  and ↓ choose the option an empty answer takes, Shift-Tab goes back a question,
+  and Enter sends the answers after they are shown together (see
+  [The full-screen view](#the-full-screen-view));
 - with `kingpin answer`, from any terminal, which opens the questions in `$EDITOR`
   the way `git commit` opens a message: the lead's reply that asked them first,
   each line quoted with `>` so that none reads as a question's heading, then each

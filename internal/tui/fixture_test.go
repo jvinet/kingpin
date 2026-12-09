@@ -145,26 +145,51 @@ func (f *fixture) asking() *fixture {
 // askingAfter is asking, with the lead's reply text before its status.
 func (f *fixture) askingAfter(reply string) *fixture {
 	f.t.Helper()
+	return f.clarifying().asks(1, reply)
+}
+
+// clarifying logs a clarify turn of the lead's that ends on questions,
+// which the run does not wait on yet: asks makes it.
+func (f *fixture) clarifying() *fixture {
 	f.step = flow.StepSetup
 	f.log(harness.Event{Kind: flow.KindLoop, Text: "loop started at step setup, round 0"})
-	f.in(flow.StepClarify, 0).turn(1, profile.Lead, "Clarify: read the issue", "Two things are unclear.", "questions", time.Minute)
-	p := &run.Pending{N: 1, Questions: []status.Question{
-		{Question: "Keep the old API?", Options: []string{"keep it", "drop it"}, Recommendation: "keep it", Cost: status.Cheap},
-		{Question: "Which error code?", Recommendation: "401", Cost: status.Expensive},
-	}}
-	// The set's files, as the loop writes them.
-	if err := f.dir.WriteJSON(filepath.Join(f.dir.QuestionsDir(1), "questions.json"), p.Questions); err != nil {
+	return f.in(flow.StepClarify, 0).turn(1, profile.Lead, "Clarify: read the issue", "Two things are unclear.", "questions", time.Minute)
+}
+
+// asks leaves the run waiting on the questions qs, by default two, that the
+// lead's turn n asked after reply: the set's files, its event and run.json,
+// as the loop writes them.
+func (f *fixture) asks(n int, reply string, qs ...status.Question) *fixture {
+	f.t.Helper()
+	if len(qs) == 0 {
+		qs = []status.Question{
+			{Question: "Keep the old API?", Options: []string{"keep it", "drop it"}, Recommendation: "keep it", Cost: status.Cheap},
+			{Question: "Which error code?", Recommendation: "401", Cost: status.Expensive},
+		}
+	}
+	p := &run.Pending{N: n, Questions: qs}
+	if err := f.dir.WriteJSON(filepath.Join(f.dir.QuestionsDir(n), "questions.json"), p.Questions); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := os.MkdirAll(f.dir.TurnDir(1), 0o700); err != nil {
+	if err := os.MkdirAll(f.dir.TurnDir(n), 0o700); err != nil {
 		f.t.Fatal(err)
 	}
 	block := "```json\n{\"status\":\"questions\"}\n```"
-	if err := os.WriteFile(filepath.Join(f.dir.TurnDir(1), "reply.md"), []byte(reply+"\n\n"+block), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(f.dir.TurnDir(n), "reply.md"), []byte(reply+"\n\n"+block), 0o600); err != nil {
 		f.t.Fatal(err)
 	}
-	f.log(harness.Event{Kind: flow.KindQuestions, Role: profile.Lead, Text: flow.RenderQuestions(p), Questions: 1})
+	f.log(harness.Event{Kind: flow.KindQuestions, Role: profile.Lead, Text: flow.RenderQuestions(p), Questions: n})
 	f.st.Status, f.st.Waiting, f.st.Step = run.Waiting, p, flow.StepClarify
+	f.save()
+	return f
+}
+
+// answered is asking, once the person has answered: the run goes on, and
+// waits on no answers.
+func (f *fixture) answered() *fixture {
+	f.t.Helper()
+	f.log(harness.Event{Kind: flow.KindAnswers, Role: profile.Lead, Text: "question set 1 answered", Questions: 1})
+	f.st.Status, f.st.Waiting = run.Running, nil
 	f.save()
 	return f
 }
@@ -240,6 +265,8 @@ func keyMsg(k string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: tea.KeyRight}
 	case "pgdown":
 		return tea.KeyPressMsg{Code: tea.KeyPgDown}
+	case "pgup":
+		return tea.KeyPressMsg{Code: tea.KeyPgUp}
 	}
 	if c, ok := strings.CutPrefix(k, "ctrl+"); ok {
 		return tea.KeyPressMsg{Code: rune(c[0]), Mod: tea.ModCtrl}

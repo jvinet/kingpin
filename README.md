@@ -221,10 +221,14 @@ sidekick's work on it, or round 2 to see that round's review and fix.
 - A line too long for the pane ends in `…`. In the events pane, `h` and `l` (or the
   arrow keys) scroll it sideways, `0` and `$` go to its start and its end, and `w`
   wraps every line instead.
-- `i` starts a message for the lead (`@sidekick …` for the sidekick). When the
-  lead asks questions, the input line takes your answers one at a time: a letter
-  picks that option, and an empty answer takes the lead's recommendation. `enter`
-  on the questions shows them whole, after the lead's reply that asked them.
+- `i` starts a message for the lead (`@sidekick …` for the sidekick).
+- When the lead asks questions, they open on a page of their own, after the lead's
+  reply that asked them, and the input line takes your answers one at a time. `↑`
+  and `↓` move a bar over the options, which starts on the one the lead
+  recommends, and `enter` takes the option on the bar; a letter or your own words
+  answer instead. `shift-tab` goes back a question. After the last, the page shows
+  every answer, and `enter` sends them. `esc` leaves the input line, a second `esc`
+  the page, and `i` opens it again.
 - Ctrl-C stops the running turn; after that, Enter continues it and a message
   continues it with your message. A second Ctrl-C leaves the run for
   `kingpin resume`.

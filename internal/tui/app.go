@@ -115,6 +115,9 @@ type App struct {
 	pending *run.Pending
 	open    []int
 	answers []run.Answer
+	choice  int            // the option an empty answer takes, by its index, or -1
+	drafts  map[int]string // what was typed for a question before Shift-Tab left it
+	page    *questionPage  // the question page, while a.detail is its detail
 
 	flash    string
 	flashLvl chrome.StatusBarLevel
@@ -182,7 +185,7 @@ func (a *App) Init() tea.Cmd {
 		cmds = append(cmds, poll())
 	}
 	if a.mode == modeAnswering {
-		cmds = append(cmds, a.startTyping(""))
+		cmds = append(cmds, a.openPage())
 	}
 	return tea.Batch(cmds...)
 }
@@ -213,6 +216,7 @@ func (a *App) waitChange() tea.Cmd {
 // Update handles a message, then fits the panes to the screen.
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd := a.update(msg)
+	a.syncPage()
 	a.syncInput()
 	a.layout()
 	return a, cmd
@@ -372,13 +376,15 @@ func (a *App) checkQuestions(live bool) {
 	if a.mode == modeAnswering && a.pending != nil && a.pending.N == p.N {
 		return
 	}
-	a.pending, a.open, a.answers = p, p.Open(), nil
+	a.closePage() // an earlier set's
+	a.pending, a.open, a.answers, a.drafts = p, p.Open(), nil, map[int]string{}
 	a.mode = modeAnswering
-	a.say(chrome.LevelWarn, false, "The lead asks: answer %s below, one at a time. A letter picks an option; an empty answer takes the recommendation. :takeover lead talks it through.", numbers(a.open))
-	if live && a.detail == nil && !a.command.Active() && !a.filter.Active() && !a.modal.Active() {
-		a.typing = true
-		a.input.focus()
+	a.toQuestion()
+	if live && a.detail == nil && !a.command.Active() && !a.filter.Active() && !a.modal.Active() && !a.showHelp {
+		a.openPage()
+		return
 	}
+	a.say(chrome.LevelWarn, false, "The lead asks %s: press i to answer them. :takeover lead talks it through.", numbers(a.open))
 }
 
 // loadState reads run.json, and whether a loop runs the run.
@@ -455,6 +461,9 @@ func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		return a.filter.OpenWith(a.log.expr)
 	case "i":
+		if a.mode == modeAnswering {
+			return a.openPage()
+		}
 		return a.startTyping("")
 	case "@":
 		return a.startTyping("@")
@@ -495,7 +504,7 @@ func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
 		if a.focus == focusNav {
 			a.navKey(k)
 		} else {
-			a.logKey(k)
+			return a.logKey(k)
 		}
 	}
 	return nil
@@ -539,7 +548,7 @@ func (a *App) navKey(k string) {
 // selected shows the selection's events in the log.
 func (a *App) selected() { a.log.show(a.nav.selection()) }
 
-func (a *App) logKey(k string) {
+func (a *App) logKey(k string) tea.Cmd {
 	page := a.log.body()
 	switch k {
 	case "j", "down":
@@ -568,9 +577,14 @@ func (a *App) logKey(k string) {
 		a.log.left = a.log.overflow()
 	case "enter":
 		if i := a.log.current(); i >= 0 {
+			// The questions the run waits on open on their page, to answer.
+			if a.waitsOn(i) {
+				return a.openPage()
+			}
 			a.detail = eventDetail(&a.st, a.dir, a.tl.events[i])
 		}
 	}
+	return nil
 }
 
 func (a *App) detailKey(k string) tea.Cmd {
@@ -626,6 +640,9 @@ func (a *App) inputKey(msg tea.KeyPressMsg) tea.Cmd {
 		if a.input.value() == "" {
 			return a.command.Open()
 		}
+	}
+	if a.pageKey(msg.String()) {
+		return nil
 	}
 	text, sent, cmd := a.input.key(msg)
 	if sent {
@@ -691,30 +708,6 @@ func (a *App) submit(text string) {
 	default:
 		a.say(chrome.LevelInfo, true, "→ %s: the message waits at the top of its next turn", to)
 	}
-}
-
-// answer takes an answer to the open question it is on, and sends them all
-// after the last.
-func (a *App) answer(text string) {
-	if bad := a.pending.Questions[a.open[len(a.answers)]].CheckAnswer(text); bad != "" {
-		a.input.setValue(text)
-		a.say(chrome.LevelError, true, "%s.", upperFirst(bad))
-		return
-	}
-	a.answers = append(a.answers, run.Answer{Answer: text, Default: text == ""})
-	if len(a.answers) < len(a.open) {
-		return
-	}
-	if !a.post(run.Message{Kind: run.MsgAnswers, Questions: a.pending.N, Answers: a.answers}) {
-		a.answers = a.answers[:len(a.answers)-1]
-		return
-	}
-	a.mode = modeNormal
-	where := "to the lead"
-	if a.loopPID == 0 && !a.opts.Foreground {
-		where = "; no loop runs the run: kingpin resume delivers them"
-	}
-	a.say(chrome.LevelInfo, true, "Sent %s %s.", plural(len(a.answers), "answer", "answers"), where)
 }
 
 // continueStopped goes on with a stopped turn: with a message, or with only
@@ -920,8 +913,12 @@ func (a *App) suggestCommands(string) []string {
 // suggestInput completes the input line: a role to address, or an answer's
 // options, or, for a question with none, the lead's recommendation.
 func (a *App) suggestInput(string) []string {
-	if a.mode == modeAnswering && len(a.answers) < len(a.open) {
-		q := a.pending.Questions[a.open[len(a.answers)]]
+	if a.mode == modeAnswering {
+		i := a.asking()
+		if i < 0 {
+			return nil
+		}
+		q := a.pending.Questions[i]
 		var s []string
 		for k := range q.Options {
 			s = append(s, q.Option(k))
@@ -948,12 +945,25 @@ func (a *App) syncInput() {
 	switch {
 	case a.state.Status == run.Ended:
 		ph = "the run has ended"
-	case a.mode == modeAnswering && len(a.answers) < len(a.open):
-		q := a.pending.Questions[a.open[len(a.answers)]]
-		p = fmt.Sprintf("answer %d> ", a.open[len(a.answers)]+1)
-		ph = "empty takes the recommendation: " + oneLine(q.Recommendation)
-		if k, _ := q.Recommends(); k >= 0 {
-			ph = fmt.Sprintf("a letter, or your own words; empty takes %s: %s", status.Letter(k), oneLine(q.Option(k)))
+	case a.asking() >= 0:
+		i := a.asking()
+		q := a.pending.Questions[i]
+		p = fmt.Sprintf("answer %d> ", i+1)
+		switch {
+		case !a.typing:
+			ph = "press i to answer"
+		case a.choice >= 0:
+			ph = fmt.Sprintf("enter takes %s; ↑/↓ choose; or type a letter or your own words", status.Letter(a.choice))
+		case len(q.Options) > 0:
+			ph = "enter takes the recommendation; ↑/↓ choose; or type a letter or your own words"
+		default:
+			ph = "your own words; enter takes the recommendation: " + oneLine(q.Recommendation)
+		}
+	case a.reviewing():
+		p = "send> "
+		ph = "enter sends your answers; shift-tab goes back to change one"
+		if !a.typing {
+			ph = "press i, then enter, to send your answers"
 		}
 	case a.mode == modeStopped:
 		p = a.stopped + " (stopped)> "

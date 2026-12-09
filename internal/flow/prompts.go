@@ -496,20 +496,28 @@ type outcome struct {
 // an option's letter picks that option, and the recommendation picks the one
 // the lead recommends.
 func outcomeOf(p *run.Pending, answers []run.Answer, i int) outcome {
-	q := p.Questions[i]
-	a := answerFor(p, answers, i)
-	how := byPerson
-	switch {
-	case i < len(p.Auto) && p.Auto[i] != nil:
-		how = byKingpin
-	case a.Default || strings.TrimSpace(a.Answer) == "":
-		how = byDefault
+	if i < len(p.Auto) && p.Auto[i] != nil {
+		option, words := p.Questions[i].Recommends()
+		return outcome{byKingpin, option, words}
 	}
-	if how != byPerson {
+	return outcomeOfAnswer(p.Questions[i], answerFor(p, answers, i))
+}
+
+// outcomeOfAnswer is what a person's answer a to q comes to.
+func outcomeOfAnswer(q status.Question, a run.Answer) outcome {
+	if a.Default || strings.TrimSpace(a.Answer) == "" {
 		option, words := q.Recommends()
-		return outcome{how, option, words}
+		return outcome{byDefault, option, words}
 	}
 	return outcome{byPerson, q.Picks(a.Answer), strings.TrimSpace(a.Answer)}
+}
+
+// Says is what a person's answer a to q comes to, as the lead is told it:
+// an option, by its letter and its text, or the person's words; and whether
+// it takes the lead's recommendation.
+func Says(q status.Question, a run.Answer) (text string, recommended bool) {
+	o := outcomeOfAnswer(q, a)
+	return o.says(q), o.how == byDefault
 }
 
 // says is what an outcome decides: the option picked, by its letter and its

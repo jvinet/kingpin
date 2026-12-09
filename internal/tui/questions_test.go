@@ -21,10 +21,10 @@ import (
 // question: its options under their letters, the recommendation by the
 // option's letter, and what a wrong guess would cost.
 func TestTheDetailOfAQuestionSet(t *testing.T) {
-	a := newFixture(t).asking().app(true, 120, 40)
-	press(a, "tab", "enter")
-	if a.detail == nil {
-		t.Fatal("enter on the questions opened no detail")
+	a := newFixture(t).asking().answered().app(true, 120, 40)
+	press(a, "tab", "k", "enter")
+	if a.detail == nil || a.onPage() {
+		t.Fatalf("enter on the questions opened no detail, or the page:\n%s", strings.Join(screen(a), "\n"))
 	}
 	text := strings.Join(screen(a), "\n")
 	at := -1
@@ -128,8 +128,8 @@ func TestTheDetailOpensAtTheQuestions(t *testing.T) {
 		fmt.Fprintf(&reply, "- point %d\n", i)
 	}
 	// At 30 rows, the questions take more than the frame: it opens on them.
-	a := newFixture(t).askingAfter(reply.String()).app(true, 120, 30)
-	press(a, "tab", "enter")
+	a := newFixture(t).askingAfter(reply.String()).answered().app(true, 120, 30)
+	press(a, "tab", "k", "enter")
 	// The frame's first line is the rule over the questions' heading.
 	lines := screen(a)
 	frame := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "╭") })
@@ -144,15 +144,15 @@ func TestTheDetailOpensAtTheQuestions(t *testing.T) {
 		t.Errorf("the reply is not above the questions:\n%s", text)
 	}
 	// Questions shorter than the frame end it, under the reply's last lines.
-	a = newFixture(t).askingAfter(reply.String()).app(true, 120, 40)
-	press(a, "tab", "enter")
+	a = newFixture(t).askingAfter(reply.String()).answered().app(true, 120, 40)
+	press(a, "tab", "k", "enter")
 	text := strings.Join(screen(a), "\n")
 	if !strings.Contains(text, "point 59") || !strings.Contains(text, "A wrong guess is expensive to undo.") || strings.Contains(text, "point 30") {
 		t.Errorf("the questions do not end the frame:\n%s", text)
 	}
 	// A short reply and its questions fit: the detail shows them all.
-	a = newFixture(t).asking().app(true, 120, 40)
-	press(a, "tab", "enter")
+	a = newFixture(t).asking().answered().app(true, 120, 40)
+	press(a, "tab", "k", "enter")
 	if text := strings.Join(screen(a), "\n"); !strings.Contains(text, "Two things are unclear.") {
 		t.Errorf("a short reply is scrolled off:\n%s", text)
 	}
@@ -203,7 +203,7 @@ func TestALetterThatNamesNoOptionIsRefused(t *testing.T) {
 	f := newFixture(t).asking()
 	a := f.app(true, 120, 40)
 	press(a, "i")
-	if ph := a.input.in.Placeholder; ph != "a letter, or your own words; empty takes A: keep it" {
+	if ph := a.input.in.Placeholder; ph != "enter takes A; ↑/↓ choose; or type a letter or your own words" {
 		t.Errorf("placeholder %q", ph)
 	}
 	typeIn(a, "c")

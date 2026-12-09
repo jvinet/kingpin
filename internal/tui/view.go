@@ -261,10 +261,13 @@ func (a *App) detailTitle() string {
 
 // inputTitle says who the line goes to, or the question it answers.
 func (a *App) inputTitle() string {
-	if a.mode == modeAnswering && len(a.answers) < len(a.open) {
-		i := a.open[len(a.answers)]
-		q := a.pending.Questions[i]
-		return a.t.On(colorYellow).Bold(true).Render(fmt.Sprintf("%d. %s", i+1, safe(oneLine(q.Question))))
+	ask := a.t.On(colorYellow).Bold(true)
+	switch {
+	case a.asking() >= 0:
+		i := a.asking()
+		return ask.Render(fmt.Sprintf("%d. %s", i+1, safe(oneLine(a.pending.Questions[i].Question))))
+	case a.reviewing():
+		return ask.Render("Send your answers? enter sends them, shift-tab goes back")
 	}
 	return ""
 }
@@ -377,7 +380,19 @@ func (a *App) shortcuts() []string {
 		{Key: "<f>", Desc: "Review"},
 		{Key: "</>", Desc: "Filter"},
 	}
-	if a.detail != nil {
+	switch {
+	case a.onPage() && a.typing:
+		enter := "Answer"
+		if a.reviewing() {
+			enter = "Send"
+		}
+		look = []chrome.Shortcut{
+			{Key: "<up>/<down>", Desc: "Choose"},
+			{Key: "<enter>", Desc: enter},
+			{Key: "<shift-tab>", Desc: "Back"},
+			{Key: "<esc>", Desc: "Leave input"},
+		}
+	case a.detail != nil:
 		look = []chrome.Shortcut{
 			{Key: "<esc>", Desc: "Close"},
 			{Key: "<j>/<k>", Desc: "Scroll"},
@@ -389,9 +404,13 @@ func (a *App) shortcuts() []string {
 	if a.log.hideTools {
 		tools = "Show tools"
 	}
+	message := "Message"
+	if a.mode == modeAnswering {
+		message = "Answer"
+	}
 	do := []chrome.Shortcut{
 		{Key: "<t>", Desc: tools},
-		{Key: "<i>", Desc: "Message"},
+		{Key: "<i>", Desc: message},
 		{Key: "<:>", Desc: "Command"},
 		{Key: "<?>", Desc: "Help"},
 	}
@@ -432,7 +451,7 @@ func (a *App) breadcrumb() []chrome.Crumb {
 // 80-column terminal.
 func helpPanel(foreground bool) chrome.HelpPanel {
 	run := []chrome.HelpEntry{
-		{Key: "<i>", Desc: "Message lead"},
+		{Key: "<i>", Desc: "Message/answer"},
 		{Key: "<@>", Desc: "Message a role"},
 		{Key: "<ctrl-c>", Desc: "Stop turn/leave"},
 		{Key: "<:>cancel", Desc: "End the run"},
@@ -468,6 +487,12 @@ func helpPanel(foreground bool) chrome.HelpPanel {
 			{Key: "<n>/<N>", Desc: "Next/prev match"},
 		}},
 		{Title: "RUN", Entries: run},
+		{Title: "QUESTIONS", Entries: []chrome.HelpEntry{
+			{Key: "<up>/<down>", Desc: "Choose option"},
+			{Key: "<enter>", Desc: "Answer, send"},
+			{Key: "<shift-tab>", Desc: "Prev question"},
+			{Key: "<pgup>/<pgdn>", Desc: "Scroll page"},
+		}},
 		generalHelp(),
 	}}
 }
@@ -544,7 +569,9 @@ type Key struct {
 }
 
 // Keys are the TUI's main keys, for the help pages of the commands that
-// open it: in the foreground, or watching a run. ? lists every key.
+// open it: in the foreground, or watching a run. ? lists every key. The
+// keys that answer the lead's questions work on the question page, which
+// opens by itself when the lead asks, and which i opens again.
 func Keys(foreground bool) []Key {
 	ctrlC := Key{"Ctrl-C", "Leave the view; the run goes on"}
 	commands := Key{":", "A command: round 2, turn 3, brief 1, cancel, q"}
@@ -554,6 +581,8 @@ func Keys(foreground bool) []Key {
 	}
 	return []Key{
 		{"i", "Message the lead; @sidekick <message> messages the sidekick"},
+		{"↑, ↓, enter", "When the lead asks: choose an option, and answer"},
+		{"shift-tab", "Go back a question, to change its answer"},
 		ctrlC,
 		{"j, k, tab", "Move in the timeline; tab moves to its events"},
 		{"[ and ]", "The previous and the next turn"},

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -92,11 +93,12 @@ func TestARunWithNoSidekickRefusesItMessages(t *testing.T) {
 }
 
 // The lead's questions are answered one at a time; an empty answer takes
-// the recommendation, and the answers go together after the last.
+// the recommendation, and the answers go together after the last, once
+// Enter on an empty line sends them.
 func TestAnsweringTheLeadsQuestions(t *testing.T) {
 	f := newFixture(t).asking()
 	a := f.app(true, 120, 40)
-	if a.mode != modeAnswering || !strings.Contains(a.flash, "answer questions 1 and 2") {
+	if a.mode != modeAnswering || !strings.Contains(a.flash, "The lead asks questions 1 and 2: press i to answer them.") {
 		t.Fatalf("mode %d, flash %q", a.mode, a.flash)
 	}
 	press(a, "i")
@@ -118,6 +120,13 @@ func TestAnsweringTheLeadsQuestions(t *testing.T) {
 	}
 	if p := a.input.in.Prompt; p != "answer 2> " {
 		t.Errorf("prompt %q", p)
+	}
+	press(a, "enter")
+	if len(f.inbox()) != 0 {
+		t.Fatalf("sent before Enter sent them: %v", f.inbox())
+	}
+	if p, title := a.input.in.Prompt, ansi.Strip(a.inputTitle()); p != "send> " || !strings.HasPrefix(title, "Send your answers?") {
+		t.Errorf("prompt %q, title %q", p, title)
 	}
 	press(a, "enter")
 	ms := f.inbox()
@@ -526,11 +535,56 @@ func TestHelpKeysWork(t *testing.T) {
 				t.Errorf("on %s, %d rows", on(a), len(a.log.rows))
 			}
 		},
-		"<enter>": func(t *testing.T) {
+		"LOG <enter>": func(t *testing.T) {
 			a, _ := newApp(t)
 			press(a, "tab", "enter")
 			if a.detail == nil {
 				t.Error("enter")
+			}
+		},
+		"<up>/<down>": func(t *testing.T) {
+			a := newFixture(t).asking().app(true, 120, 40)
+			press(a, "i", "down")
+			if a.choice != 1 {
+				t.Errorf("down: the bar is on %d", a.choice)
+			}
+			press(a, "up")
+			if a.choice != 0 {
+				t.Errorf("up: the bar is on %d", a.choice)
+			}
+		},
+		"QUESTIONS <enter>": func(t *testing.T) {
+			f := newFixture(t).asking()
+			a := f.app(true, 120, 40)
+			press(a, "i", "enter", "enter")
+			if !a.reviewing() || len(f.inbox()) != 0 {
+				t.Fatalf("enter answers: reviewing %v, inbox %v", a.reviewing(), f.inbox())
+			}
+			press(a, "enter")
+			if ms := f.inbox(); len(ms) != 1 || ms[0].Kind != run.MsgAnswers {
+				t.Errorf("enter sends: inbox %v", ms)
+			}
+		},
+		"<shift-tab>": func(t *testing.T) {
+			a := newFixture(t).asking().app(true, 120, 40)
+			press(a, "i", "enter", "shift+tab")
+			if a.asking() != 0 || len(a.answers) != 0 {
+				t.Errorf("shift-tab: asking %d, answers %v", a.asking(), a.answers)
+			}
+		},
+		"<pgup>/<pgdn>": func(t *testing.T) {
+			var reply strings.Builder
+			for i := range 60 {
+				fmt.Fprintf(&reply, "line %d\n\n", i)
+			}
+			a := newFixture(t).askingAfter(reply.String()).app(true, 120, 40)
+			press(a, "i")
+			top := detailText(a)[0]
+			press(a, "pgup")
+			up := detailText(a)[0]
+			press(a, "pgdown")
+			if up == top || detailText(a)[0] != top {
+				t.Errorf("pgup shows %q at the top, and pgdn %q, from %q", up, detailText(a)[0], top)
 			}
 		},
 		"<p>": func(t *testing.T) {
@@ -634,6 +688,12 @@ func TestHelpKeysWork(t *testing.T) {
 			press(a, "enter")
 			if got := steers(f.inbox()); !slices.Equal(got, []string{"lead: hi"}) {
 				t.Errorf("inbox %q", got)
+			}
+			// When the lead asks, it opens the questions to answer.
+			a = newFixture(t).asking().app(true, 120, 40)
+			press(a, "i")
+			if !a.onPage() || !a.typing {
+				t.Errorf("i, when the lead asks: on the page %v, typing %v", a.onPage(), a.typing)
 			}
 		},
 		"<@>": func(t *testing.T) {
