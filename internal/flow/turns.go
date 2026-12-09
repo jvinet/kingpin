@@ -222,7 +222,7 @@ func (l *Loop) runTurn(ctx context.Context, role, purpose, input string, correct
 		if err := os.WriteFile(filepath.Join(dir, "reply.md"), []byte(res.Text), 0o600); err != nil {
 			return "", err
 		}
-		l.saveSession(role, sess.ID(), true)
+		l.saveSession(role, sess.ID(), true, res.SessionCostUSD)
 		l.mu.Lock()
 		t.Finished = true
 		if l.st.Usage == nil {
@@ -316,29 +316,32 @@ func (l *Loop) session(role string, turn int) (harness.Session, error) {
 		stored = run.Session{}
 	}
 	return l.deps.Open(harness.Spec{
-		Profile:     b.Profile,
-		Dir:         l.st.Worktree,
-		ID:          stored.ID,
-		Established: stored.Established,
-		Env:         append([]string{"KINGPIN_RUN=" + l.st.ID, "KINGPIN_ROLE=" + role}, l.deps.Env...),
-		Title:       fmt.Sprintf("kingpin %s %s", l.st.ID, role),
+		Profile:        b.Profile,
+		Dir:            l.st.Worktree,
+		ID:             stored.ID,
+		Established:    stored.Established,
+		SessionCostUSD: stored.CostUSD,
+		Env:            append([]string{"KINGPIN_RUN=" + l.st.ID, "KINGPIN_ROLE=" + role}, l.deps.Env...),
+		Title:          fmt.Sprintf("kingpin %s %s", l.st.ID, role),
 		Sink: func(e harness.Event) {
 			e.Role, e.Turn = role, turn
 			l.event(e)
 		},
-		OnID:      func(id string) { l.saveSession(role, id, false) },
+		OnID:      func(id string) { l.saveSession(role, id, false, 0) },
 		StopGrace: l.deps.StopGrace,
 	})
 }
 
-func (l *Loop) saveSession(role, id string, established bool) {
+// saveSession records a role's session. cost is what the session has cost so
+// far, by its last finished turn: 0 for a new session.
+func (l *Loop) saveSession(role, id string, established bool, cost float64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	m, err := l.Dir.Sessions()
 	if err != nil {
 		m = map[string]run.Session{}
 	}
-	s := run.Session{ID: id, Harness: l.st.Bindings.Of(role).Profile.Harness, Established: established}
+	s := run.Session{ID: id, Harness: l.st.Bindings.Of(role).Profile.Harness, Established: established, CostUSD: cost}
 	if role == profile.Reviewer {
 		s.Round = l.st.Round
 	}

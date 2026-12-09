@@ -46,8 +46,9 @@ const (
 	KindDone       = "done"
 )
 
-// Usage is what a turn cost, as the harness reports it. On a plan sign-in a
-// cost is an API-equivalent figure, not money spent.
+// Usage is what one turn cost, as the harness reports it: the turn's own
+// figures, never the session's, so the loop can add them up. On a plan sign-in
+// a cost is an API-equivalent figure, not money spent.
 type Usage struct {
 	InputTokens      int64   `json:"input_tokens,omitempty"`
 	OutputTokens     int64   `json:"output_tokens,omitempty"`
@@ -100,7 +101,11 @@ type EventSink func(Event)
 // Result is a finished turn.
 type Result struct {
 	Text  string // the final assistant message; the status is the JSON block that ends it
-	Usage Usage
+	Usage Usage  // what this turn cost
+	// SessionCostUSD is what the session has cost so far, this turn included.
+	// The caller keeps it and passes it back as the next turn's
+	// Spec.SessionCostUSD.
+	SessionCostUSD float64
 }
 
 // Proc identifies a running process: its PID and an opaque start-time token,
@@ -146,12 +151,17 @@ type Session interface {
 // Spec says which session to open and how to run its turns.
 type Spec struct {
 	Profile     Profile
-	Dir         string   // the directory the harness runs in: the run's worktree
-	ID          string   // "" for a new session
-	Established bool     // a turn of the session with this ID has finished before
-	Env         []string // added to the harness's environment, e.g. KINGPIN_ROLE=lead
-	Title       string   // a display name for a new session, where the harness takes one
-	Sink        EventSink
+	Dir         string // the directory the harness runs in: the run's worktree
+	ID          string // "" for a new session
+	Established bool   // a turn of the session with this ID has finished before
+	// SessionCostUSD is what the session had cost when its last turn
+	// finished: that turn's Result.SessionCostUSD, and 0 for a new session.
+	// claude reports a session's running total, not a turn's cost, so its
+	// adapter subtracts this from the total to get what a turn cost.
+	SessionCostUSD float64
+	Env            []string // added to the harness's environment, e.g. KINGPIN_ROLE=lead
+	Title          string   // a display name for a new session, where the harness takes one
+	Sink           EventSink
 	// OnID is called as soon as a new session's ID is known, before any of the
 	// turn's work, so the caller can record it. May be nil.
 	OnID func(id string)

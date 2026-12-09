@@ -64,8 +64,8 @@ func (piAdapter) resumeArgs(p Profile, id string) []string {
 	return argv
 }
 
-func (piAdapter) newParser(emit func(Event), _ func(string)) parser {
-	return &piParser{emit: emitter(emit)}
+func (piAdapter) newParser(emit func(Event), _ func(string), spent float64) parser {
+	return &piParser{emit: emitter(emit), spent: spent}
 }
 
 // piParser reads pi's JSON event stream (pi 1.8.0's docs/json.md). JSON mode
@@ -81,7 +81,11 @@ type piParser struct {
 	retryErr string
 	settled  bool
 	aborted  bool
-	usage    Usage
+	// usage adds up the turn's messages. A resumed stream carries only the
+	// turn's own messages (measured, 1.8.0), so it is the turn's cost, and
+	// spent is what the session had cost before it.
+	usage Usage
+	spent float64
 }
 
 type piMessage struct {
@@ -207,7 +211,7 @@ func (p *piParser) finish(exit int, stderr string) (Result, error) {
 		}
 		return Result{}, p.fail("the stream has no session header", exit, stderr)
 	}
-	res := Result{Usage: p.usage}
+	res := Result{Usage: p.usage, SessionCostUSD: p.spent + p.usage.CostUSD}
 	if p.last != nil {
 		res.Text = piText(p.last.Content)
 	}

@@ -289,6 +289,10 @@ type world struct {
 	// notifyErr, when set, is what Notify returns once, as a failing notify
 	// command's first failure.
 	notifyErr error
+	// turnCost is what every finished turn costs. spent lists, per role, the
+	// SessionCostUSD that each of its sessions was opened with, one per turn.
+	turnCost float64
+	spent    map[string][]float64
 }
 
 type crashPanic struct{ point string }
@@ -462,6 +466,12 @@ func (w *world) open(spec harness.Spec) (harness.Session, error) {
 			spec.OnID(s.id)
 		}
 	}
+	w.mu.Lock()
+	if w.spent == nil {
+		w.spent = map[string][]float64{}
+	}
+	w.spent[s.role] = append(w.spent[s.role], spec.SessionCostUSD)
+	w.mu.Unlock()
 	return s, nil
 }
 
@@ -489,8 +499,10 @@ func (s *fakeSession) Turn(ctx context.Context, prompt string, tio harness.TurnI
 	s.spec.Sink(harness.Event{Kind: harness.KindText, Text: firstLine(reply)})
 	s.w.mu.Lock()
 	s.w.completed[s.role]++
+	cost := s.w.turnCost
 	s.w.mu.Unlock()
-	return harness.Result{Text: reply, Usage: harness.Usage{OutputTokens: 10}}, nil
+	return harness.Result{Text: reply, Usage: harness.Usage{OutputTokens: 10, CostUSD: cost},
+		SessionCostUSD: s.spec.SessionCostUSD + cost}, nil
 }
 
 // script is the agents' behavior: a lead, a sidekick and a reviewer that do

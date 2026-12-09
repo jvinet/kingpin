@@ -94,12 +94,12 @@ The design requires these. A change that breaks one is wrong, even when every te
   - a session is created, and resumes with its context;
   - a resume with an unknown session fails, and does not start an empty session;
   - a status validates, or is corrected once;
-  - usage events arrive;
+  - usage events arrive, and a resumed turn's cost is the turn's own, not the session's (claude reports the session's running total);
   - the shell sees `$KINGPIN_RUN` and `$KINGPIN_ROLE`;
   - a turn stopped during a shell command leaves no process, and the session resumes;
   - a failed model call is a failure, whatever the exit status.
 
-  "Any model in any role" holds only while every adapter passes. It last passed on 2026-12-08: claude 2.1.339 with `haiku`, pi 1.8.0 with `opencode/deepseek-v4.1-flash`, and hax v0.7.0-8-g059d3ab with `deepseek-v4.1-flash` and `--provider=opencode-zen`, each 8 of 8.
+  "Any model in any role" holds only while every adapter passes. It last passed on 2026-12-08: claude 2.1.340 with `haiku`, pi 1.8.0 with `opencode/deepseek-v4.1-flash`, and hax v0.7.0-8-g059d3ab with `deepseek-v4.1-flash` and `--provider=opencode-zen`, each 8 of 8.
 - **A test is evidence only if it fails when the behavior is wrong** (see the workspace AGENTS.md). Break the line a new test covers and check that the test goes red. A concurrency test must go red every time against the unfixed code.
 
 ## The console and x/term

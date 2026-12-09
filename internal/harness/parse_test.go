@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -54,13 +55,21 @@ func adapterFor(t *testing.T, h string) adapter {
 	return nil
 }
 
-// replay feeds a recorded stream through an adapter's parser.
+// replay feeds a recorded stream through an adapter's parser, as the first
+// turn of its session.
 func replay(t *testing.T, h, name string) (Result, []Event, []string, error) {
+	t.Helper()
+	return replaySpent(t, h, name, 0)
+}
+
+// replaySpent feeds a recorded stream through an adapter's parser, as a turn
+// of a session that had cost spent before it.
+func replaySpent(t *testing.T, h, name string, spent float64) (Result, []Event, []string, error) {
 	t.Helper()
 	lines, meta := loadFixture(t, name)
 	var events []Event
 	var ids []string
-	p := adapterFor(t, h).newParser(func(e Event) { events = append(events, e) }, func(id string) { ids = append(ids, id) })
+	p := adapterFor(t, h).newParser(func(e Event) { events = append(events, e) }, func(id string) { ids = append(ids, id) }, spent)
 	for _, l := range lines {
 		p.line(l)
 	}
@@ -216,13 +225,125 @@ func TestClaudeResultBeforeBackgroundTaskStop(t *testing.T) {
 // of its own: the turn did not finish.
 func TestClaudeAssistantAfterLastResultIsUnfinished(t *testing.T) {
 	lines, _ := loadFixture(t, "claude-2.1.337-turn")
-	p := claudeAdapter{}.newParser(func(Event) {}, nil)
+	p := claudeAdapter{}.newParser(func(Event) {}, nil, 0)
 	for _, l := range lines {
 		p.line(l)
 	}
 	p.line([]byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"more work"}]}}`))
 	if _, err := p.finish(143, ""); err == nil {
 		t.Fatal("an assistant record after the last result was read as finished")
+	}
+}
+
+// claudeResultOf is a claude fixture's last result record: its session and
+// its total_cost_usd.
+func claudeResultOf(t *testing.T, name string) (session string, total float64) {
+	t.Helper()
+	lines, _ := loadFixture(t, name)
+	found := false
+	for _, l := range lines {
+		var r struct {
+			Type      string  `json:"type"`
+			SessionID string  `json:"session_id"`
+			Total     float64 `json:"total_cost_usd"`
+		}
+		if json.Unmarshal(l, &r) == nil && r.Type == "result" {
+			session, total, found = r.SessionID, r.Total, true
+		}
+	}
+	if !found {
+		t.Fatalf("%s has no result record", name)
+	}
+	return session, total
+}
+
+// claude's total_cost_usd is what the session has cost over every resume. A
+// turn's cost is its own, or each lead turn adds its whole session's cost
+// again: a magellan lead's three turns read $69.47 in run.json on 2026-12-08,
+// where claude's own total was $30.73.
+func TestClaudeCostIsTheTurnsNotTheSessions(t *testing.T) {
+	for _, v := range RecordedVersions[Claude] {
+		t.Run(v, func(t *testing.T) {
+			turnName, resumeName := "claude-"+v+"-turn", "claude-"+v+"-resume"
+			s1, first := claudeResultOf(t, turnName)
+			s2, second := claudeResultOf(t, resumeName)
+			if s1 != s2 {
+				t.Fatalf("%s resumes session %s, not %s's: record the resume from the turn's session", resumeName, s2, turnName)
+			}
+			if second <= first {
+				t.Fatalf("claude %s: the resume's total_cost_usd ($%g) is not above its first turn's ($%g), so it may no longer be the session's running total; check claudeTurnCost against this version", v, second, first)
+			}
+			res, _, _, err := replay(t, Claude, turnName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Usage.CostUSD != first || res.SessionCostUSD != first {
+				t.Errorf("first turn: cost $%g, session $%g; want both $%g", res.Usage.CostUSD, res.SessionCostUSD, first)
+			}
+			res, events, _, err := replaySpent(t, Claude, resumeName, res.SessionCostUSD)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := second - first; math.Abs(res.Usage.CostUSD-want) > 1e-12 {
+				t.Errorf("resumed turn: cost $%g; want $%g, the total less the first turn's", res.Usage.CostUSD, want)
+			}
+			if res.SessionCostUSD != second {
+				t.Errorf("resumed turn: session $%g; want claude's total, $%g", res.SessionCostUSD, second)
+			}
+			// The usage event, which the console and watch show, says the same.
+			var shown *Usage
+			for _, e := range events {
+				if e.Kind == KindUsage {
+					shown = e.Usage
+				}
+			}
+			if shown == nil || shown.CostUSD != res.Usage.CostUSD {
+				t.Errorf("the usage event shows %+v; want the turn's cost, $%g", shown, res.Usage.CostUSD)
+			}
+		})
+	}
+}
+
+func TestClaudeTurnCost(t *testing.T) {
+	cases := []struct {
+		name                        string
+		total, spent, turn, session float64
+	}{
+		{"a new session's turn costs the total", 0.5, 0, 0.5, 0.5},
+		{"a resumed turn costs the total less what came before", 2, 0.5, 1.5, 2},
+		{"a turn that adds nothing costs nothing", 0.5, 0.5, 0, 0.5},
+		{"a total below what came before is taken whole", 0.25, 2, 0.25, 0.25},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			turn, session := claudeTurnCost(c.total, c.spent)
+			if turn != c.turn || session != c.session {
+				t.Errorf("claudeTurnCost(%g, %g) = %g, %g; want %g, %g", c.total, c.spent, turn, session, c.turn, c.session)
+			}
+		})
+	}
+}
+
+// pi and hax report a resumed turn's own cost, so the turn's cost does not
+// depend on what came before, and the session's adds it to that.
+func TestPerTurnCostsAddToTheSession(t *testing.T) {
+	for _, c := range []struct{ harness, fixture string }{{Pi, "pi-1.8.0-resume"}, {Hax, "hax-0.7.0-resume"}} {
+		t.Run(c.fixture, func(t *testing.T) {
+			alone, _, _, err := replay(t, c.harness, c.fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, _, _, err := replaySpent(t, c.harness, c.fixture, 1.25)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if alone.Usage.CostUSD <= 0 || res.Usage.CostUSD != alone.Usage.CostUSD {
+				t.Errorf("cost $%g after $1.25, $%g alone; want the same, above 0", res.Usage.CostUSD, alone.Usage.CostUSD)
+			}
+			if res.SessionCostUSD != 1.25+alone.Usage.CostUSD {
+				t.Errorf("session $%g; want $1.25 + $%g", res.SessionCostUSD, alone.Usage.CostUSD)
+			}
+		})
 	}
 }
 

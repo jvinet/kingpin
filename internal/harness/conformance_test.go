@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -128,23 +129,29 @@ func conform(t *testing.T, p Profile) {
 	dir := workdir(t)
 	env := []string{"KINGPIN_RUN=conformance", "KINGPIN_ROLE=lead"}
 	ev := &events{}
-	open := func(id string, established bool) Session {
+	openSpent := func(id string, established bool, spent float64) Session {
 		t.Helper()
-		s, err := Open(Spec{Profile: p, Dir: dir, ID: id, Established: established, Env: env, Title: "kingpin conformance", Sink: ev.sink})
+		s, err := Open(Spec{Profile: p, Dir: dir, ID: id, Established: established, SessionCostUSD: spent,
+			Env: env, Title: "kingpin conformance", Sink: ev.sink})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return s
 	}
+	open := func(id string, established bool) Session {
+		t.Helper()
+		return openSpent(id, established, 0)
+	}
 	word := fmt.Sprintf("PERIWINKLE%d", rand.IntN(9000)+1000)
 
 	s := open("", false)
+	var first, resumed Result
 	t.Run("a session is created", func(t *testing.T) {
-		res := turn(t, s, "Remember the word "+word+". Reply with only the word OK, and run no tools.")
+		first = turn(t, s, "Remember the word "+word+". Reply with only the word OK, and run no tools.")
 		if s.ID() == "" || !s.Established() {
 			t.Fatalf("id %q, established %v", s.ID(), s.Established())
 		}
-		if strings.TrimSpace(res.Text) == "" {
+		if strings.TrimSpace(first.Text) == "" {
 			t.Error("the reply is empty")
 		}
 	})
@@ -153,10 +160,11 @@ func conform(t *testing.T, p Profile) {
 	}
 
 	t.Run("it resumes with its context intact", func(t *testing.T) {
-		// A fresh Session from the ID alone, as a new loop opens it.
-		res := turn(t, open(s.ID(), true), "What word did I ask you to remember? Reply with only that word, and run no tools.")
-		if !strings.Contains(res.Text, word) {
-			t.Fatalf("the resumed session does not know %s: %q", word, res.Text)
+		// A fresh Session from the ID and what the session has cost, as a new
+		// loop opens it from sessions.json.
+		resumed = turn(t, openSpent(s.ID(), true, first.SessionCostUSD), "What word did I ask you to remember? Reply with only that word, and run no tools.")
+		if !strings.Contains(resumed.Text, word) {
+			t.Fatalf("the resumed session does not know %s: %q", word, resumed.Text)
 		}
 	})
 
@@ -166,6 +174,14 @@ func conform(t *testing.T, p Profile) {
 		}
 		if ev.count(KindText) == 0 {
 			t.Error("no text event")
+		}
+		// A turn's cost is its own, and the session's figure adds it to what
+		// came before. claude's total_cost_usd is the session's running total;
+		// a version that put a turn's cost there would fail this, because the
+		// resume costs less than the first turn, which writes the prompt cache.
+		if c := resumed.Usage.CostUSD; c < 0 || math.Abs(resumed.SessionCostUSD-(first.SessionCostUSD+c)) > 1e-9 {
+			t.Errorf("the resumed turn cost $%g, and the session $%g after $%g: want what came before plus the turn's cost",
+				c, resumed.SessionCostUSD, first.SessionCostUSD)
 		}
 	})
 

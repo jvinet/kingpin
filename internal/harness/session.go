@@ -31,7 +31,9 @@ type adapter interface {
 	choosesID() bool // whether kingpin can fix a new session's ID up front
 	args(p Profile, mode turnMode, id, title string) []string
 	resumeArgs(p Profile, id string) []string
-	newParser(emit func(Event), onID func(string)) parser
+	// newParser reads one turn. spent is what the session had cost before the
+	// turn (Spec.SessionCostUSD), for the turn's Result.SessionCostUSD.
+	newParser(emit func(Event), onID func(string), spent float64) parser
 }
 
 // parser reads one turn's stream, a line at a time, and then decides how the
@@ -123,7 +125,11 @@ func (s *session) run(ctx context.Context, mode turnMode, prompt string, tio Tur
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	p := s.a.newParser(s.spec.Sink, s.setID)
+	spent := s.spec.SessionCostUSD
+	if mode != modeResume {
+		spent = 0 // a session this turn creates has cost nothing before it
+	}
+	p := s.a.newParser(s.spec.Sink, s.setID, spent)
 	lw := &lineWriter{fn: p.line, raw: tio.Stream}
 	tail := &tailBuffer{max: 2048}
 	var stderr io.Writer = tail

@@ -200,6 +200,9 @@ type Session struct {
 	// Round: the reviewer's session belongs to one round; each round's review
 	// is a fresh session.
 	Round int `json:"round,omitempty"`
+	// CostUSD is what the session had cost when its last turn finished, by
+	// its harness's account. The next turn's harness.Spec carries it back.
+	CostUSD float64 `json:"cost_usd,omitempty"`
 }
 
 // Root is $KINGPIN_STATE_DIR, or $XDG_STATE_HOME/kingpin/runs, by default

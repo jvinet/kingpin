@@ -64,8 +64,8 @@ func (claudeAdapter) resumeArgs(p Profile, id string) []string {
 	return argv
 }
 
-func (claudeAdapter) newParser(emit func(Event), _ func(string)) parser {
-	return &claudeParser{emit: emitter(emit), tools: map[string]string{}}
+func (claudeAdapter) newParser(emit func(Event), _ func(string), spent float64) parser {
+	return &claudeParser{emit: emitter(emit), tools: map[string]string{}, spent: spent}
 }
 
 // claudeParser reads `claude -p --output-format stream-json --verbose`.
@@ -76,11 +76,19 @@ func (claudeAdapter) newParser(emit func(Event), _ func(string)) parser {
 // when the task's notification arrives (measured, 2.1.337). So the turn
 // finished only if the last result record comes after the last assistant
 // record and says success.
+//
+// A result's total_cost_usd is what the session has cost in all, over every
+// --resume, not what the turn cost: a resume of claude 2.1.337 that wrote 30
+// tokens reported $0.00366, after its session's first turn reported $0.00339,
+// and a magellan lead on 2.1.339 reported $9.48, $29.26 and $30.73 for turns
+// of 48,620, 114,953 and 14,662 output tokens. So the turn's cost is the total
+// less spent, what the session had cost before the turn.
 type claudeParser struct {
 	emit        emitter
 	tools       map[string]string // tool_use id -> tool name
 	result      *claudeResult
 	afterResult bool // an assistant record came after the last result
+	spent       float64
 }
 
 type claudeResult struct {
@@ -175,14 +183,15 @@ func (c *claudeParser) finish(exit int, stderr string) (Result, error) {
 		}
 		return Result{}, c.fail("the stream has no result record", exit, stderr)
 	}
+	cost, total := claudeTurnCost(r.TotalCostUSD, c.spent)
 	usage := Usage{
 		InputTokens:      r.Usage.InputTokens,
 		OutputTokens:     r.Usage.OutputTokens,
 		CacheReadTokens:  r.Usage.CacheReadInputTokens,
 		CacheWriteTokens: r.Usage.CacheCreationInputTokens,
-		CostUSD:          r.TotalCostUSD,
+		CostUSD:          cost,
 	}
-	res := Result{Text: r.Result, Usage: usage}
+	res := Result{Text: r.Result, Usage: usage, SessionCostUSD: total}
 	if r.StartupFailure == "resume_target_not_found" {
 		return res, fmt.Errorf("claude: %w: %s", ErrSessionNotFound, strings.Join(r.Errors, "; "))
 	}
@@ -207,4 +216,17 @@ func (c *claudeParser) finish(exit int, stderr string) (Result, error) {
 func (c *claudeParser) fail(reason string, exit int, stderr string) error {
 	c.emit.emit(KindError, "", reason)
 	return &TurnError{Harness: Claude, Reason: reason, Exit: exit, Stderr: clip(stderr, 600)}
+}
+
+// claudeTurnCost is what a turn cost and what its session has cost in all,
+// from a result's total_cost_usd and what the session had cost before the
+// turn. A turn that was stopped before it finished leaves no result, and the
+// next turn's total still holds its cost, so that turn's cost includes it. A
+// total below spent cannot be this session's running total as kingpin
+// recorded it, so it is taken whole: as the turn's cost and the new total.
+func claudeTurnCost(total, spent float64) (turn, session float64) {
+	if total < spent {
+		return total, total
+	}
+	return total - spent, total
 }

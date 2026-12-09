@@ -66,9 +66,22 @@ func fakeClaude(args []string) int {
 	_ = out.Encode(map[string]any{"type": "assistant", "message": map[string]any{
 		"content": []map[string]any{{"type": "text", "text": text}},
 	}})
+	// As claude does, total_cost_usd is the session's running total over every
+	// resume: each turn adds $0.01 to it.
 	_ = out.Encode(map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": text,
-		"total_cost_usd": 0.01, "usage": map[string]any{"input_tokens": 100, "output_tokens": 20}})
+		"total_cost_usd": 0.01 * float64(countTurn(id)), "usage": map[string]any{"input_tokens": 100, "output_tokens": 20}})
 	return 0
+}
+
+// countTurn counts a finished turn of session id, and returns how many it has
+// had.
+func countTurn(id string) int {
+	path := filepath.Join(os.Getenv("FAKE_STATE"), "turns-"+id)
+	b, _ := os.ReadFile(path)
+	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	n++
+	_ = os.WriteFile(path, []byte(strconv.Itoa(n)), 0o600)
+	return n
 }
 
 func reply(text string, v any) string {

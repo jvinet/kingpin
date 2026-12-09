@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -146,6 +147,12 @@ func TestShipALocalIssueToReady(t *testing.T) {
 	}
 	if !strings.Contains(out, "ready to merge: https://github.com/o/r/pull/1, round 1") {
 		t.Errorf("the outcome was not printed:\n%s", out)
+	}
+	// claude reports a session's running total, and run.json adds up each
+	// turn's own cost: $0.01 for each of the lead's two turns, and for the
+	// review.
+	if lead, rev := st.Usage["lead"].CostUSD, st.Usage["reviewer"].CostUSD; math.Abs(lead-0.02) > 1e-9 || math.Abs(rev-0.01) > 1e-9 {
+		t.Errorf("run.json costs: lead $%g, reviewer $%g; want $0.02 and $0.01", lead, rev)
 	}
 
 	gh := loadGHFrom(t, e)

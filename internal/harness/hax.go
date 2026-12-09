@@ -36,8 +36,8 @@ func (haxAdapter) args(p Profile, mode turnMode, id, _ string) []string {
 	return append(argv, p.Args...)
 }
 
-func (haxAdapter) newParser(emit func(Event), onID func(string)) parser {
-	return &haxParser{emit: emitter(emit), onID: onID, tools: map[string]string{}}
+func (haxAdapter) newParser(emit func(Event), onID func(string), spent float64) parser {
+	return &haxParser{emit: emitter(emit), onID: onID, tools: map[string]string{}, spent: spent}
 }
 
 // haxParser reads hax's --json stream: a `session` record, the conversation
@@ -49,7 +49,11 @@ type haxParser struct {
 	tools   map[string]string // call_id -> tool name
 	session string
 	result  *haxResult
-	usage   Usage
+	// usage is the turn's: a resumed run's turn_usage records and result cost
+	// are its own (measured, 0.7.0). spent is what the session had cost
+	// before the turn.
+	usage Usage
+	spent float64
 }
 
 type haxResult struct {
@@ -128,14 +132,14 @@ func (h *haxParser) finish(exit int, stderr string) (Result, error) {
 		if h.session != "" {
 			h.emit.usage(h.usage)
 		}
-		return Result{Usage: h.usage}, h.fail("the stream has no result record", exit, stderr)
+		return Result{Usage: h.usage, SessionCostUSD: h.spent + h.usage.CostUSD}, h.fail("the stream has no result record", exit, stderr)
 	}
 	usage := h.usage
 	if r.Cost > 0 {
 		usage.CostUSD = r.Cost
 	}
 	h.emit.usage(usage)
-	res := Result{Text: r.Text, Usage: usage}
+	res := Result{Text: r.Text, Usage: usage, SessionCostUSD: h.spent + usage.CostUSD}
 	if r.Outcome != "complete" {
 		reason := "outcome " + r.Outcome
 		if r.Error != "" {

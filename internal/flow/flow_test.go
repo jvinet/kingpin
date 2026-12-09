@@ -85,6 +85,47 @@ func TestShipToReady(t *testing.T) {
 	})
 }
 
+// A turn's cost counts from what its session had cost when its last turn
+// finished: the loop keeps that figure in sessions.json, gives it back in the
+// next turn's Spec, and adds up the turns' own costs in run.json. Each round's
+// review is a new session, which starts from nothing.
+func TestSessionCostCarriesToTheNextTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.turnCost = 0.5
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || st.Round != 2 {
+			t.Fatalf("status %s, round %d: %s", st.Status, st.Round, st.Reason)
+		}
+		leadTurns := w.completed[profile.Lead]
+		var want []float64
+		for i := range leadTurns {
+			want = append(want, 0.5*float64(i))
+		}
+		if !slices.Equal(w.spent[profile.Lead], want) {
+			t.Errorf("the lead's session was opened with %v; want %v, what its finished turns had cost", w.spent[profile.Lead], want)
+		}
+		if got := w.spent[profile.Reviewer]; !slices.Equal(got, []float64{0, 0}) {
+			t.Errorf("the reviewer's sessions were opened with %v; want each round's from nothing", got)
+		}
+		s, _ := d.Sessions()
+		if got := s[profile.Lead].CostUSD; got != 0.5*float64(leadTurns) {
+			t.Errorf("sessions.json: the lead's session cost $%g; want $%g", got, 0.5*float64(leadTurns))
+		}
+		if got := s[profile.Reviewer].CostUSD; got != 0.5 {
+			t.Errorf("sessions.json: round 2's review cost $%g; want $0.5", got)
+		}
+		if got := st.Usage[profile.Lead].CostUSD; got != 0.5*float64(leadTurns) {
+			t.Errorf("run.json: the lead cost $%g over %d turns; want $%g", got, leadTurns, 0.5*float64(leadTurns))
+		}
+		if got := st.Usage[profile.Reviewer].CostUSD; got != 1 {
+			t.Errorf("run.json: the reviews cost $%g; want $1", got)
+		}
+	})
+}
+
 // workEvents are the run's plan lines, and its warnings that name the
 // sidekick, in order, each with where it is filed.
 func workEvents(t *testing.T, w *world) (plan, warnings []string) {

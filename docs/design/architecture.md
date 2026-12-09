@@ -342,8 +342,9 @@ type Session interface {
 }
 
 type Result struct {
-	Text  string // the final assistant message; the status is the JSON block that ends it
-	Usage Usage
+	Text           string  // the final assistant message; the status is the JSON block that ends it
+	Usage          Usage   // what this turn cost: the turn's own figures, never the session's
+	SessionCostUSD float64 // what the session has cost so far, this turn included
 }
 
 // Event is one line of a harness's JSON stream, normalized, or one decision kingpin
@@ -384,6 +385,15 @@ tool's output stays a line and a count of the rest: in the same four runs the
 output came to 200 to 550 KB a run, two to four times the size of the event log,
 and the turn's stream in `turns/<n>/` has all of it.
 
+A usage event and a Result carry the turn's own cost, so `run.json` adds them up
+per role. pi and hax report a turn's cost, but claude's `total_cost_usd` is what the
+session has cost over every `--resume`. On 2026-12-08 a magellan lead on claude
+2.1.339 reported $9.48, $29.26 and $30.73 for its three turns, and `run.json` added
+them up to $69.47 for a session that had cost $30.73. So `sessions.json` keeps each
+session's figure as of its last finished turn, the next turn's Spec carries it back,
+and the claude adapter subtracts it from the total. A turn that was stopped before
+it finished leaves no result, so the next finished turn's cost includes it.
+
 ### The run directory
 
 A run's state lives in files under `$XDG_STATE_HOME/kingpin/runs/<run-id>/`, by
@@ -393,7 +403,7 @@ process can pick a run up from its directory:
 ```
 run.json        issue number (none for a local issue), repo, worktree, branch, PR, role bindings, prompt set, harness versions; the loop's step and round, and the turn in flight (role, PID, start time)
 issue.md        the issue's title and body: fetched from GitHub, or as a person wrote it
-sessions.json   role → harness session ID
+sessions.json   role → harness session ID, and what the session had cost when its last turn finished
 events.jsonl    every normalized event, and every decision kingpin makes
 turns/<n>/      one turn: its role, prompt.md, reply.md, and the harness's stream as it came
 rounds/<n>/     the checks and any check fixes, findings.json, the review comment, the fix comment
@@ -1241,7 +1251,8 @@ kingpin ship 123 --lead opus --sidekick deepseek --reviewer fable --prompts stro
   checks that a session can be created; that it resumes with its context intact;
   that a resume with an unknown session ID fails instead of starting an empty
   session; that a reply's status validates, or is corrected once; that usage events
-  arrive; that a failed model call is reported as a failure, whatever the exit
+  arrive, and a resumed turn's cost is the turn's own; that a failed model call is
+  reported as a failure, whatever the exit
   status; that a turn stopped while a shell command runs leaves no process behind
   and a session that resumes; and that the session's shell and hooks see
   `$KINGPIN_RUN` and `$KINGPIN_ROLE`. "Any model in any role" holds only while every
@@ -1281,7 +1292,11 @@ lead once with no sidekick, which shows what delegating bought. The same runs se
 how strictly each pairing's lead applies the review contract (see
 [What done means](#what-done-means)), and `--max-tasks`.
 
-A cost in the events is what the harness reports. On a plan sign-in it is not
+A cost in the events is what the harness reports for the turn, and claude's running
+total for the session is turned into the turn's (see [Core types](#core-types)).
+Runs recorded before that was fixed, on 2026-12-08, count every earlier turn of a
+claude session again in each later one, in their events and in `run.json`. On a
+plan sign-in a cost is not
 money spent: claude reported a `total_cost_usd` while signed in with a plan
 (measured), and hax-providers(7) calls its figure for a ChatGPT sign-in an
 "API-equivalent estimate". That serves to compare pairings. Token counts are in the

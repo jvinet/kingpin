@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -199,6 +200,40 @@ func TestTurnSendsPromptOnStdinAndSetsEnv(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(c.Args, " "), "--session-id "+s.ID()) {
 		t.Errorf("first turn args %v do not fix the session ID %s", c.Args, s.ID())
+	}
+}
+
+// A resumed turn's cost counts from Spec.SessionCostUSD, the session's figure
+// when its last turn finished, as the loop opens it from sessions.json. A
+// session that the turn creates has cost nothing before it, whatever the Spec
+// says.
+func TestTurnCostCountsFromTheSessionsLastTurn(t *testing.T) {
+	newFake(t, fakeStep{Fixture: "claude-2.1.337-turn"}, fakeStep{Fixture: "claude-2.1.337-resume"})
+	_, first := claudeResultOf(t, "claude-2.1.337-turn")
+	_, second := claudeResultOf(t, "claude-2.1.337-resume")
+	openAt := func(id string, established bool, spent float64) Session {
+		t.Helper()
+		s, err := Open(Spec{Profile: Profile{Harness: Claude}, Dir: ".", ID: id, Established: established,
+			SessionCostUSD: spent, Binary: os.Args[0], StopGrace: 500 * time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := openAt("", false, first/2)
+	res, err := s.Turn(context.Background(), "p", TurnIO{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Usage.CostUSD != first || res.SessionCostUSD != first {
+		t.Errorf("a new session's turn: cost $%g, session $%g; want both $%g", res.Usage.CostUSD, res.SessionCostUSD, first)
+	}
+	res, err = openAt(s.ID(), true, res.SessionCostUSD).Turn(context.Background(), "p", TurnIO{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := second - first; math.Abs(res.Usage.CostUSD-want) > 1e-12 || res.SessionCostUSD != second {
+		t.Errorf("the resumed turn: cost $%g, session $%g; want $%g and $%g", res.Usage.CostUSD, res.SessionCostUSD, want, second)
 	}
 }
 
