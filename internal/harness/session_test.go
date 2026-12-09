@@ -24,6 +24,11 @@ func TestMain(m *testing.M) {
 	if mode := os.Getenv("KINGPIN_FAKE"); mode != "" {
 		os.Exit(fakeHarness(mode))
 	}
+	// The fake harness is this binary. Under -race, a process that exits with
+	// status 0 first sleeps 1s for the race detector (atexit_sleep_ms), and
+	// those sleeps would be most of this package's test time. The fakes
+	// inherit the setting; this process read GORACE as it started.
+	_ = os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
 	os.Exit(m.Run())
 }
 
