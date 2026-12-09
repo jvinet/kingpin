@@ -38,12 +38,16 @@ to the next: put what a later turn needs in your reply or in the worktree.`
 
 const questionsFormat = "- `questions`: you need a person's decision before you can go on. Each\n" +
 	"  question gives the options, your recommendation, and what a wrong guess would\n" +
-	"  cost to undo: `cheap` or `expensive`. The answers are your next turn.\n" +
-	"  There is no other way to reach a person: ask only through this status.\n\n" +
+	"  cost to undo: `cheap` or `expensive`. kingpin shows the options under the\n" +
+	"  letters A, B, C, … in their order, so do not label them yourself. When you\n" +
+	"  recommend one of them, give its letter in `recommended` and say why in\n" +
+	"  `recommendation`; for a question with no options, `recommendation` is the\n" +
+	"  answer you recommend. The answers are your next turn. There is no other way\n" +
+	"  to reach a person: ask only through this status.\n\n" +
 	"  ```json\n" +
 	"  {\"status\": \"questions\", \"questions\": [\n" +
-	"    {\"question\": \"...\", \"options\": [\"...\", \"...\"], \"recommendation\": \"...\",\n" +
-	"     \"cost\": \"cheap\", \"why\": \"what a wrong guess would cost\"}]}\n" +
+	"    {\"question\": \"...\", \"options\": [\"...\", \"...\"], \"recommended\": \"A\",\n" +
+	"     \"recommendation\": \"why A\", \"cost\": \"cheap\", \"why\": \"what a wrong guess would cost\"}]}\n" +
 	"  ```"
 
 const delegateFormat = "- `delegate`: the reply's text is a brief for your sidekick, and the status\n" +

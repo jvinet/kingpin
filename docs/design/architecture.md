@@ -445,7 +445,7 @@ lead's hand-off to the sidekick looks like this:
 
 | Role | Status | It also carries | The loop then |
 |---|---|---|---|
-| lead | `questions` | the questions, each with its options, the lead's recommendation, and what a wrong guess would cost | waits for a person; the answers are the lead's next turn ([Questions for a person](#questions-for-a-person)) |
+| lead | `questions` | the questions, each with its options, which kingpin letters A, B, C, …; the letter of the option the lead recommends (`recommended`) and why; and what a wrong guess would cost | waits for a person; the answers are the lead's next turn ([Questions for a person](#questions-for-a-person)) |
 | lead | `delegate` | in Implement, optionally the pieces of the plan the brief covers (`pieces`); the reply's text is the brief | runs one sidekick turn with the brief; the report is the lead's next turn ([Delegation](#delegation)) |
 | lead | `keep` | why the lead keeps the piece kingpin asked it to brief, and optionally which pieces it keeps (`pieces`) | logs the decision at once, and asks for the next piece's brief ([Delegation](#delegation)) |
 | lead | `ready` | its decisions, and with a sidekick bound, who does each piece of the plan (`work`), in the order of the work: the sidekick, or the lead, which says why it keeps the piece. The reply's text is the plan | logs who does each piece ([Delegation](#delegation)), and starts Implement |
@@ -1162,7 +1162,21 @@ answers arrive as its next turn, in the same session, with its context intact. E
 harness can do that, so none needs a way to ask in the middle of a turn.
 
 Each question gives the options, the lead's recommendation, and whether a wrong
-guess would be cheap or expensive to undo. While the run waits, no worker runs: the
+guess would be cheap or expensive to undo. kingpin shows the options under the
+letters A, B, C, … in their order, and the lead names the option it recommends by
+its letter, in `recommended`, and says why in `recommendation`. For a question with
+no options, `recommendation` is the answer it recommends. A lead that labels its
+options itself ("A: …", "(b) …") has the label dropped where it names its own
+option. Without `recommended`, as in runs asked before the field existed, the
+recommended option is the one the recommendation starts by naming, with a label
+or in the option's own words, followed by punctuation: "Approve as proposed: it is
+…" names that option, and "The first option" names none. In five magellan runs on
+2026-12-07 and 08, three of six recommendations started with a label, one with an
+option's own words, and two named no option: "The first option", and a paraphrase
+of an option's first words. Leads labeled the options of three of the six
+questions.
+
+While the run waits, no worker runs: the
 lead's turn has ended, and kingpin resumes its session by ID once the answers
 arrive. `kingpin status` and `kingpin watch` show the run as waiting. A person
 answers in one of three ways:

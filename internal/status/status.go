@@ -91,10 +91,15 @@ func (r Reply) Decode(v any) error {
 
 // Question is one question for a person. Each gives the options, the lead's
 // recommendation, and whether a wrong guess would be cheap or expensive to
-// undo.
+// undo. kingpin shows the options under the letters A, B, C, … in their
+// order (question.go). Recommended is the letter of the option the lead
+// recommends, when it recommends one of them, and Recommendation then says
+// why; for a question with no options, Recommendation is the answer the lead
+// recommends.
 type Question struct {
 	Question       string   `json:"question"`
 	Options        []string `json:"options,omitempty"`
+	Recommended    string   `json:"recommended,omitempty"`
 	Recommendation string   `json:"recommendation"`
 	Cost           string   `json:"cost"`
 	Why            string   `json:"why,omitempty"`
@@ -212,7 +217,9 @@ type ReportStatus struct {
 // commit is on the run's branch, past its base.
 type Commits func(ref string) (sha string, ok bool)
 
-// CheckQuestions validates a questions status.
+// CheckQuestions validates a questions status. A recommended letter is
+// taken in either case, and with or without the parentheses or the period
+// a person writes around one: "(b)" and "B." name option B.
 func CheckQuestions(r Reply) (QuestionsStatus, []string) {
 	var s QuestionsStatus
 	if err := r.Decode(&s); err != nil {
@@ -222,8 +229,8 @@ func CheckQuestions(r Reply) (QuestionsStatus, []string) {
 	if len(s.Questions) == 0 {
 		p = append(p, "questions: the list is empty")
 	}
-	for i, q := range s.Questions {
-		n := i + 1
+	for i := range s.Questions {
+		q, n := &s.Questions[i], i+1
 		if strings.TrimSpace(q.Question) == "" {
 			p = append(p, fmt.Sprintf("questions[%d]: no question", n))
 		}
@@ -232,6 +239,17 @@ func CheckQuestions(r Reply) (QuestionsStatus, []string) {
 		}
 		if q.Cost != Cheap && q.Cost != Expensive {
 			p = append(p, fmt.Sprintf(`questions[%d]: cost must be "cheap" or "expensive": what a wrong guess would cost to undo`, n))
+		}
+		if len(q.Options) > maxOptions {
+			p = append(p, fmt.Sprintf("questions[%d]: %d options; kingpin letters them A to Z, so give at most %d", n, len(q.Options), maxOptions))
+		}
+		q.Recommended = strings.ToUpper(strings.Trim(q.Recommended, " ().:"))
+		switch {
+		case q.Recommended == "":
+		case len(q.Options) == 0:
+			p = append(p, fmt.Sprintf(`questions[%d]: "recommended" names one of the options, and this question has none: put the answer you recommend in "recommendation"`, n))
+		case q.recommended() < 0:
+			p = append(p, fmt.Sprintf(`questions[%d]: "recommended" must be the letter of one of the options, %s, not %q; leave it out when you recommend none of them`, n, letters(len(q.Options)), q.Recommended))
 		}
 	}
 	return s, p
