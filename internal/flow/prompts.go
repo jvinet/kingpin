@@ -515,10 +515,22 @@ func (l *Loop) checkFixPrompt() string {
 		"Make the narrowest change that fixes each failure. Do not restructure, rename,\n" +
 		"extend or improve anything else.\n\n" +
 		"Then end your turn with `fixed`: one entry for each failing check, by its name.\n\n" +
-		l.fixedShape(StepCheckFix) + "\n\n" +
-		"You can still end with ")
-	b.WriteString(strings.Replace(l.allowed(status.Fixed), "`fixed`, ", "", 1) + ".")
+		l.fixedShape(StepCheckFix) + "\n\n" + l.fixAlso())
 	return b.String()
+}
+
+// fixAlso says how a turn of a fix can end other than with fixed. With a
+// sidekick bound, it says that a fix can go out on a brief, and where a brief
+// goes. The fix prompts named `delegate` only as a status a turn could end
+// with, and in the 12 magellan runs of 2026-12-09 and 12-10 the leads did all
+// 11 fixes themselves, 7 of a review's findings and 4 of failing checks, with
+// the tests the reviews asked for.
+func (l *Loop) fixAlso() string {
+	if l.st.Bindings.Sidekick == nil {
+		return "You can still end with `questions`."
+	}
+	return "You can still end with `questions`, or with `delegate`: the sidekick can do a\n" +
+		"fix, or write the tests one needs, on a brief.\n\n" + briefRule + "\n\n" + delegateBlock
 }
 
 func findingLine(f review.Finding) string {
@@ -563,18 +575,18 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	// too, so that one fix can close every gap the review saw.
 	if rest := rev.NoFinding(); len(rest) > 0 {
 		b.WriteString("\nThe reviewer lists these code paths as untested, and says why each is not a\n" +
-			"finding. They need no entry in your status:\n\n")
+			"finding. They need no entry in your status. The next reviewer starts fresh and\n" +
+			"may not accept a reason: a test for such a path settles it.\n\n")
 		for _, u := range rest {
 			fmt.Fprintf(&b, "- `%s`: %s. Not a finding: %s\n", u.Where(), oneLine(u.What), oneLine(u.Why))
 		}
 	}
-	b.WriteString("\n" + review.FixRules(blockOn) + "\n\n")
+	b.WriteString("\n" + review.FixRules(l.baseRef(), blockOn) + "\n\n")
 	b.WriteString("Then end your turn with `fixed`: one entry for each blocking finding, by its ID")
 	if len(v.Failing) > 0 {
 		b.WriteString(", and\none for each failing check, by its name")
 	}
-	b.WriteString(".\n\n" + l.fixedShape(StepFix) + "\n\nYou can still end with ")
-	b.WriteString(strings.Replace(l.allowed(status.Fixed), "`fixed`, ", "", 1) + ".")
+	b.WriteString(".\n\n" + l.fixedShape(StepFix) + "\n\n" + l.fixAlso())
 	return b.String()
 }
 

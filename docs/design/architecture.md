@@ -1358,7 +1358,12 @@ checked:
   same severity;
 - severity follows consequence (high, med, low, nit), and a merge gate,
   `--block-on`, defaults to `med`;
-- a fix makes the narrowest change and touches nothing else.
+- a fix makes the narrowest change and touches nothing else, except for a missing
+  test. A lead that accepts a finding that a code path has no test does the Paths
+  pass again over the whole diff, and tests every path that has none, not only the
+  paths the finding names: a test for a path the PR adds or changes never widens a
+  fix. A test is also a fix that a finding below the gate can have, as a text-only
+  edit is.
 
 The list of untested paths took the place of a count on 2026-12-10. Nothing tied
 the count to the findings. Of the 19 reviews of 12 magellan runs on 2026-12-09 and
@@ -1375,6 +1380,18 @@ reviewers blocked on was stricter: 11 of the 12 blocking findings of those runs
 were a path with no test that fails when it is broken, and some of those paths had
 a test that ran them. The pass now asks for that test by name, of the lead as of
 the reviewer.
+
+The fix rule for a missing test dates from 2026-12-10 too. Of those 12 runs, 5
+needed a fix. The rule was the narrowest change for every finding, and the fixes
+tested the paths their findings named. In 2 of the 5 runs, the next review then
+blocked on another untested path, in code that the review before it had read and
+no fix had changed, and each run needed a third round. In another, the lead left
+two low findings alone "because they need a new test or a behavior change". The
+rule spells the pass out, because the lead of a `kingpin review` run never saw the
+passes. With a sidekick bound, the prompt of a fix also says that a fix, or the
+tests one needs, can go out on a brief, and where a brief goes: the leads of those
+runs did all 11 fixes themselves, 7 of a review's findings and 4 of failing checks,
+and the prompts had named `delegate` only as a status a turn could end with.
 
 The lead's fix can reject a finding, which ship_issue.py's cannot, but a rejection
 does not close it: if the next reviewer still finds the problem in the code, the

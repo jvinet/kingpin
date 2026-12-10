@@ -190,7 +190,8 @@ func TestAFixIsGivenEveryUntestedPath(t *testing.T) {
 		fix := leadPrompt(t, w, "## Step: fix the review's findings")
 		if want := "\nThese findings rank below the gate:\n\n- R1-F2 [low] `a.go:9`: stale comment\n" +
 			"\nThe reviewer lists these code paths as untested, and says why each is not a\n" +
-			"finding. They need no entry in your status:\n\n" +
+			"finding. They need no entry in your status. The next reviewer starts fresh and\n" +
+			"may not accept a reason: a test for such a path settles it.\n\n" +
 			"- `a.go:20`: the guard against a closed channel. Not a finding: no caller closes it\n\n"; !strings.Contains(fix, want) {
 			t.Errorf("the fix prompt does not list the untested path that is no finding:\n%s", fix)
 		}

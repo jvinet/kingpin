@@ -219,20 +219,38 @@ func RetryPrompt(problems []string) string {
 		"thing in your reply.\n"
 }
 
-// FixRules are the rules a fix follows.
-func FixRules(blockOn string) string {
+// FixRules are the rules a fix follows. base is what the pull request's whole
+// diff is read against.
+//
+// A missing test is the one finding whose fix is not the narrowest change, and
+// a test is a fix that a finding below the gate can have. The rule says what
+// the Paths pass is, because the lead of a `kingpin review` run never saw the
+// passes. Of the 12 magellan runs of 2026-12-09 and 12-10, 5 needed a fix. In
+// 2 of them, the second review blocked on an untested path in code that the
+// first review had read and no fix had changed, and each needed a third
+// round. In another, the lead left two low findings alone "because they need
+// a new test or a behavior change".
+func FixRules(base, blockOn string) string {
 	return fmt.Sprintf(`- Check each finding against the code first. A finding can be wrong: reject it
   with your reason, and the evidence. A rejection does not close a finding: if
   the next reviewer still finds the problem in the code, it blocks again.
 - Make the narrowest change that resolves each finding you accept. Do not
   restructure, rename, extend or improve anything the finding does not name,
   and do not act on other observations you make along the way.
+- A missing test is the exception. When you accept a finding that a code path
+  has no test, do the review's Paths pass again over the whole diff
+  (git diff %s...HEAD): list every new or changed code path with the test that
+  fails when it is broken, and give each path that has none a test, not only
+  the paths the finding names. The next review does that pass from a fresh
+  session, and a path it then finds untested is a new finding, at the rank of
+  this one. A test for a path the pull request adds or changes never widens a
+  fix.
 - Findings ranked below %s: fix them only when the fix is a text-only edit (a
-  comment, docstring, doc or message). Leave the ones that would change
-  behavior or structure alone: they are for a person to decide.
+  comment, docstring, doc or message) or a test. Leave the ones that would
+  change behavior or structure alone: they are for a person to decide.
 - Before you commit, re-read every comment, docstring, doc line, message and
   commit-message sentence you added or changed, and check each claim against
-  the code as it now stands.`, GateNames(blockOn))
+  the code as it now stands.`, base, GateNames(blockOn))
 }
 
 func checksLine(checks []CheckRun) string {

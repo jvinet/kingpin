@@ -241,6 +241,30 @@ func TestPromptCarriesTheContract(t *testing.T) {
 	}
 }
 
+// A missing test is the one finding whose fix is not the narrowest change:
+// the rule sends the author over the whole diff, read against the run's
+// base, and says what the pass is, for an author that never saw the passes.
+// A test is also a fix that a finding below the gate can have.
+func TestTheFixRulesTakeAMissingTestOverTheWholeDiff(t *testing.T) {
+	rules := FixRules("origin/release", "high")
+	want := `  and do not act on other observations you make along the way.
+- A missing test is the exception. When you accept a finding that a code path
+  has no test, do the review's Paths pass again over the whole diff
+  (git diff origin/release...HEAD): list every new or changed code path with the test that
+  fails when it is broken, and give each path that has none a test, not only
+  the paths the finding names. The next review does that pass from a fresh
+  session, and a path it then finds untested is a new finding, at the rank of
+  this one. A test for a path the pull request adds or changes never widens a
+  fix.
+- Findings ranked below high: fix them only when the fix is a text-only edit (a
+  comment, docstring, doc or message) or a test. Leave the ones that would
+  change behavior or structure alone: they are for a person to decide.
+`
+	if !strings.Contains(rules, want) {
+		t.Errorf("the fix rules:\n%s", rules)
+	}
+}
+
 // The lead and the reviewer work to one rule for a path with no test: the
 // lead's bar says what makes an untested path no finding in the words the
 // reviewer's prompt uses.
