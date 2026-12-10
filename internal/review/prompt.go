@@ -191,12 +191,16 @@ Then end your reply with the status block, the last thing in the reply:
 	return b.String()
 }
 
-// RetryPrompt sends a rejected review back to the same session.
+// RetryPrompt sends a rejected review back to the same session. The notes
+// attached to the review are the text of the reply kingpin accepts, so the
+// corrected reply gives them again.
 func RetryPrompt(problems []string) string {
 	return "kingpin rejected your review's status block because:\n" + bullets(problems) +
 		"\nIf coverage omits files, review those files first and add their entries.\n" +
-		"Otherwise do not redo the review: reply again with the corrected status\n" +
-		"block as the last thing in your reply.\n"
+		"Otherwise do not redo the review. Reply again: kingpin attaches the notes in\n" +
+		"this reply to the review, in place of the reply it rejected, so write your\n" +
+		"notes on the passes again. End with the corrected status block as the last\n" +
+		"thing in your reply.\n"
 }
 
 // FixRules are the rules a fix follows.

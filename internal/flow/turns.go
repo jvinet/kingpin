@@ -23,8 +23,9 @@ type turnSpec struct {
 	prompt  string // used when no turn of the role is in flight
 	check   func(status.Reply) []string
 	retry   func([]string) string // the correction prompt; default correctionPrompt
-	// shape is the status block correctionPrompt shows for a reply whose
-	// status has the name given ("" for a reply with no status), if any.
+	// shape is what correctionPrompt shows for a reply whose status has the
+	// name given ("" for a reply with no status), if anything: the status
+	// block the turn ends with, or what the reply's text has to bring again.
 	shape func(name string) string
 }
 

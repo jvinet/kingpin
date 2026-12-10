@@ -388,7 +388,10 @@ func TestLaterPromptsShowTheirStatusBlockAgain(t *testing.T) {
 
 // A correction shows the block of the status the reply is to end with: the
 // one that ends the lead's step, or the sidekick's report. A rejected
-// questions status names what it lacks, and shows no other block.
+// questions status names what it lacks, and shows no other block: it is told
+// that its context has to come again, because a person reads the text of the
+// reply kingpin accepts beside the questions. Every correction ends by saying
+// that its reply takes the place of the one sent back, text and status.
 func TestACorrectionShowsTheStatusBlock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
@@ -411,12 +414,68 @@ func TestACorrectionShowsTheStatusBlock(t *testing.T) {
 		if st := mustLoop(t, w, d); st.Status != run.Ended {
 			t.Fatalf("%s %q", st.Status, st.Reason)
 		}
-		if p := leadPrompt(t, w, "## kingpin could not accept your status"); strings.Contains(p, "```json") {
-			t.Errorf("the correction of a questions status shows a block:\n%s", p)
+		const replaces = "\n\nDo not redo work that is done. Reply again: kingpin reads this reply in place\n" +
+			"of the one it sent back, its text as well as its status. End with the corrected\n" +
+			"status block as the last thing in your reply."
+		lead1 := leadPrompt(t, w, "## kingpin could not accept your status")
+		if strings.Contains(lead1, "```json") {
+			t.Errorf("the correction of a questions status shows a block:\n%s", lead1)
+		}
+		if want := "\n\nA person reads the text of the reply kingpin accepts beside its questions,\n" +
+			"and not the text of the one it sent back. Give the context again in this\n" +
+			"reply, before the corrected status block." + replaces; !strings.HasSuffix(lead1, want) {
+			t.Errorf("the correction of a questions status does not ask for its context again:\n%s", lead1)
 		}
 		side1 := w.prompts[profile.Sidekick][1]
-		if !strings.Contains(side1, "## kingpin could not accept your status") || !strings.Contains(side1, reportShape) {
-			t.Errorf("the sidekick's correction does not show the report's block:\n%s", side1)
+		if !strings.Contains(side1, "## kingpin could not accept your status") || !strings.HasSuffix(side1, reportShape+"\n"+replaces[1:]) {
+			t.Errorf("the sidekick's correction does not show the report's block, then what its reply replaces:\n%s", side1)
+		}
+	})
+}
+
+// A review that is sent back has to bring its notes again: kingpin attaches
+// the text of the reply it accepts to the review, and the rejected reply's
+// notes reach neither notes.md nor the pull request.
+func TestACorrectedReviewIsAskedForItsNotesAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		sent := false
+		w.agent.override = func(role, _ string) (string, bool, bool) {
+			if role == profile.Reviewer && !sent {
+				sent = true
+				n, z := 3, 0
+				return reply("Pass 1: the first notes.", review.Reviewed{Status: "reviewed", Findings: []review.Finding{},
+					ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: &z}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || st.Round != 1 {
+			t.Fatalf("%s %q round %d", st.Status, st.Reason, st.Round)
+		}
+		retry := w.prompts[profile.Reviewer][1]
+		for _, want := range []string{
+			"kingpin rejected your review's status block because:\n- coverage omits ",
+			"Otherwise do not redo the review. Reply again: kingpin attaches the notes in\n" +
+				"this reply to the review, in place of the reply it rejected, so write your\n" +
+				"notes on the passes again. End with the corrected status block as the last\n" +
+				"thing in your reply.\n",
+		} {
+			if !strings.Contains(retry, want) {
+				t.Errorf("the retry lacks %q:\n%s", want, retry)
+			}
+		}
+		notes, err := os.ReadFile(filepath.Join(d.RoundDir(1), "notes.md"))
+		if err != nil || string(notes) != "Reviewed every hunk." {
+			t.Errorf("notes.md holds %q (%v), want the accepted reply's text", notes, err)
+		}
+		for _, c := range w.gh.comments {
+			if strings.Contains(c.Body, "Pass 1: the first notes.") {
+				t.Errorf("a comment holds the rejected reply's notes:\n%s", c.Body)
+			}
 		}
 	})
 }

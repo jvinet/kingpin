@@ -388,12 +388,42 @@ func (l *Loop) restate() string {
 	return ""
 }
 
+// briefAgain and contextAgain are what a correction of a delegate and of a
+// questions status show: kingpin uses the text of the reply it accepts, so
+// the text of the one it sent back reaches neither the sidekick nor the
+// question page. On 2026-12-09 a magellan run's lead ended a brief of 1,955
+// words with a block whose "pieces" held strings. The correction said "Do not
+// redo work that is done", the lead replied "The brief above is unchanged"
+// with the corrected block, and that reply's 29 words of text were the brief
+// the sidekick got.
+const (
+	briefAgain = "kingpin sends the sidekick the text of the reply it accepts, and it did not\n" +
+		"accept your last one: the sidekick has seen none of that brief. Write the whole\n" +
+		"brief again in this reply, before the corrected status block."
+	contextAgain = "A person reads the text of the reply kingpin accepts beside its questions,\n" +
+		"and not the text of the one it sent back. Give the context again in this\n" +
+		"reply, before the corrected status block."
+)
+
+// replyReplaces ends every correction: the corrected reply is read in place
+// of the rejected one, so whatever of that one's text still has to count
+// comes again.
+const replyReplaces = "Do not redo work that is done. Reply again: kingpin reads this reply in place\n" +
+	"of the one it sent back, its text as well as its status. End with the corrected\n" +
+	"status block as the last thing in your reply."
+
 // leadShape is what a correction of the lead's reply shows: the block that
 // ends the step, unless the reply's status is another the step takes, whose
-// problems name what it lacks. A reply with no status names none.
+// problems name what it lacks. A delegate or a questions status is told that
+// its text has to come again, with the corrected block. A reply with no
+// status names none.
 func (l *Loop) leadShape(name string) string {
 	switch name {
-	case status.Questions, status.Delegate, status.Keep:
+	case status.Delegate:
+		return briefAgain
+	case status.Questions:
+		return contextAgain
+	case status.Keep:
 		return ""
 	}
 	return l.endsStep()
@@ -669,8 +699,11 @@ func takeoverPrompt(purpose string) string {
 	return fmt.Sprintf("## After the takeover\n\nA person worked with you in your own interface. Your turn is for: %s.\n\nNow end your turn with your status for this step, as before. Put every\ndecision you and the person reached in the status's \"decisions\", so it goes on\nrecord under the pull request's \"## Decisions\".", purpose)
 }
 
-// correctionPrompt sends a rejected reply's problems back, with shape, the
-// status block the role's turn ends with, if any.
+// correctionPrompt sends a rejected reply's problems back, with shape: the
+// status block the role's turn ends with, or what the reply's text has to
+// bring again, if any. It says that the new reply takes the place of the old
+// one, text and status: "Do not redo work that is done" alone was read as "do
+// not write the brief again" (briefAgain).
 func correctionPrompt(problems []string, shape string) string {
 	var b strings.Builder
 	b.WriteString("## kingpin could not accept your status\n\n")
@@ -680,7 +713,7 @@ func correctionPrompt(problems []string, shape string) string {
 	if shape != "" {
 		b.WriteString("\n" + shape + "\n")
 	}
-	b.WriteString("\nDo not redo work that is done. Reply again, and end with the corrected status\nblock as the last thing in your reply.")
+	b.WriteString("\n" + replyReplaces)
 	return b.String()
 }
 

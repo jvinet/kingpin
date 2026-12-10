@@ -459,6 +459,57 @@ func TestABriefInTheStatusBlockIsSentBack(t *testing.T) {
 	})
 }
 
+// A delegate that is sent back for its block alone has to bring its brief
+// again: kingpin sends the sidekick the text of the reply it accepts. On
+// 2026-12-09 a lead ended a brief of 1,955 words with a block whose "pieces"
+// held strings. The correction did not say where a brief goes, the lead
+// answered "The brief above is unchanged." with the corrected block, and that
+// sentence was the brief the sidekick got. The correction now says that the
+// sidekick has seen none of the brief and asks for all of it again, and it no
+// longer ends with a bare "Do not redo work that is done".
+func TestACorrectedDelegateIsAskedForItsBriefAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.delegate = true
+		w.agent.work = threePieces
+		const brief = "STEP 1. Write the parser in parse.go.\n\nSTEP 2. Test it: `go test ./...` must pass."
+		sent := false
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			switch {
+			case role != profile.Lead:
+			case !sent && strings.Contains(prompt, "## Step: Implement"):
+				sent = true
+				return reply(brief, map[string]any{"status": "delegate", "pieces": []string{"the parser"}}), false, true
+			case strings.Contains(prompt, "## kingpin could not accept your status"):
+				return reply(brief, status.DelegateStatus{Status: "delegate", Pieces: []int{1}}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(withSidekick)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || st.Tasks != 2 {
+			t.Fatalf("%s %q tasks %d", st.Status, st.Reason, st.Tasks)
+		}
+		correction := leadPrompt(t, w, "## kingpin could not accept your status")
+		for _, want := range []string{
+			"- pieces[1]: a string, where kingpin reads a whole number\n",
+			"\n\nkingpin sends the sidekick the text of the reply it accepts, and it did not\n" +
+				"accept your last one: the sidekick has seen none of that brief. Write the whole\n" +
+				"brief again in this reply, before the corrected status block.\n\n" +
+				"Do not redo work that is done. Reply again: kingpin reads this reply in place\n" +
+				"of the one it sent back, its text as well as its status.",
+		} {
+			if !strings.Contains(correction, want) {
+				t.Errorf("the correction lacks %q:\n%s", want, correction)
+			}
+		}
+		if sidekick := w.prompts[profile.Sidekick]; !strings.Contains(sidekick[0], "## Brief 1, from your lead\n\n"+brief) {
+			t.Errorf("the sidekick's first brief is not the corrected reply's text:\n%s", sidekick[0])
+		}
+	})
+}
+
 // The line that sends a brief counts its words, so that a person sees a brief
 // of a line or two for what it is: in Implement beside the pieces it covers,
 // as the tests above show, and in any other step on its own.

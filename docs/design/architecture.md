@@ -558,6 +558,21 @@ report (see [Prompts per pairing](#prompts-per-pairing)). A correction of a
 it lacks. In Implement, while kingpin asks for a brief, `done` cannot end the step,
 and its block is not shown.
 
+The corrected reply takes the place of the one kingpin sent back, its text as well
+as its status, and every correction ends by saying so. kingpin uses the text of the
+reply it accepts: a `delegate`'s brief, the context that a person reads beside the
+questions of a `questions` status, a `ready`'s plan, the sidekick's report and the
+reviewer's notes. So a correction of a `delegate` says that the sidekick has seen
+none of the brief and asks for the whole of it again, a correction of a `questions`
+status asks for its context again, and a review that is sent back is asked for its
+notes again. Before this, a correction ended "Do not redo work that is done. Reply
+again, and end with the corrected status block", and a correction of a `delegate`
+said nothing of its brief. On 2026-12-09 a magellan run's lead ended a brief of
+1,955 words with a block whose `pieces` held strings. Its corrected reply was the
+block, after "The brief above is unchanged" and a sentence on the piece it covered.
+Those 29 words were the brief the sidekick got. It wrote the docs that the sentence
+named, and the lead wrote the tests the brief had asked for itself.
+
 One format serves every harness. claude's `--json-schema` is not used. Measured: it
 works on each turn of a resumed session, but the reply is then the JSON alone,
 without the text that a brief, a report and a review consist of, and claude would
@@ -638,6 +653,8 @@ Rules:
   counts its words, so that a brief of a line or two stands out:
   `brief 2 goes to the sidekick, for piece 3 of the plan (412 words)`. The three
   that went wrong would have shown 27 to 73 words, and the lead's next brief 1801.
+  A brief that kingpin sends back comes again whole in the corrected reply, and
+  the correction says so: the sidekick gets the text of the reply kingpin accepts.
 - **kingpin adds what it can see.** To the report it adds the commits made since
   the brief and whether the worktree is clean, so the lead does not have to take
   the report's word for either.
