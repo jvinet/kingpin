@@ -91,6 +91,17 @@ func RenderReview(in Input) string {
 			fmt.Fprintf(&b, "- %s [%s] `%s`: %s\n", f.ID, f.Severity, f.Where(), s)
 		}
 	}
+	if len(in.Rev.Untested) > 0 {
+		b.WriteString("\n### Untested paths\n\n")
+		for _, u := range in.Rev.Untested {
+			fmt.Fprintf(&b, "- `%s`: %s: ", u.Where(), cell(u.What, false))
+			if f, ok := in.Rev.FindingOf(u); ok {
+				fmt.Fprintf(&b, "%s [%s]\n", f.ID, f.Severity)
+			} else {
+				fmt.Fprintf(&b, "not a finding: %s\n", cell(u.Why, false))
+			}
+		}
+	}
 	b.WriteString("\n### Coverage\n\n| File | Findings |\n|---|---|\n")
 	for _, c := range in.Rev.Coverage {
 		n := "clean"
@@ -99,8 +110,12 @@ func RenderReview(in Input) string {
 		}
 		fmt.Fprintf(&b, "| `%s` | %s |\n", cell(c.Path, true), n)
 	}
+	untested := "?"
+	if in.Rev.Untested != nil {
+		untested = fmt.Sprint(len(in.Rev.Untested))
+	}
 	fmt.Fprintf(&b, "\nPasses: claims checked %s (wrong %s); code paths %s (untested %s).\n",
-		count(in.Rev.ClaimsChecked), count(in.Rev.ClaimsWrong), count(in.Rev.CodePaths), count(in.Rev.Untested))
+		count(in.Rev.ClaimsChecked), count(in.Rev.ClaimsWrong), count(in.Rev.CodePaths), untested)
 	fmt.Fprintf(&b, "Checks on `%s`: %s\n\n", short(in.HeadSHA), checksLine(in.Checks))
 	t := in.Rev.Tally()
 	fmt.Fprintf(&b, "Summary: high %d · med %d · low %d · nit %d\n\n", t["high"], t["med"], t["low"], t["nit"])

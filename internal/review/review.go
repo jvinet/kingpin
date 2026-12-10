@@ -8,9 +8,10 @@
 //   - each round reviews the whole PR, never only the commits since the last
 //     round;
 //   - each round's reviewer is a fresh session;
-//   - a review covers every changed file and reports `claims checked` and
-//     `code paths` counts, and a review missing any of them is sent back once,
-//     in the same session;
+//   - a review covers every changed file, reports `claims checked` and
+//     `code paths` counts, and lists every untested path as a finding or with
+//     the reason it is not one; a review missing any of them is sent back
+//     once, in the same session;
 //   - a ledger: each round re-checks the previous round's blocking findings
 //     against the current code, not the lead's fix comment;
 //   - severity follows consequence, and a merge gate, --block-on, defaults to
@@ -81,6 +82,31 @@ func (f Finding) Where() string {
 	return f.Path
 }
 
+// Untested is a new or changed code path that no test fails on when the path
+// is broken. The Paths pass lists every one: as a finding, by that finding's
+// place in the review's list, or with the reviewer's reason it is not one.
+//
+// Until 2026-12-10 a review gave only their number, and nothing tied the
+// number to the findings. Of the 19 reviews of 12 magellan runs on
+// 2026-12-09 and 12-10, 11 counted untested paths, 34 in all. Four of those
+// 11 raised no blocking finding, and their verdicts were ready: one counted
+// 13 untested paths of 55 and raised one finding on a missing test, a low.
+// Why the others were no finding was in the reviewer's notes, when it was
+// anywhere, and the lead that fixed a round's findings never saw the rest.
+type Untested struct {
+	Path string `json:"path"`
+	Line int    `json:"line,omitempty"`
+	What string `json:"what"`
+	// Finding is the place of its finding in Findings, from 1, and 0 when it
+	// is no finding. The reviewer gives the place in its own list; Check sorts
+	// the findings, and writes the place in the sorted list here.
+	Finding int    `json:"finding,omitempty"`
+	Why     string `json:"why,omitempty"`
+}
+
+// Where is `path:line`.
+func (u Untested) Where() string { return Finding{Path: u.Path, Line: u.Line}.Where() }
+
 // Coverage is one changed file and the findings in it.
 type Coverage struct {
 	Path     string `json:"path"`
@@ -107,9 +133,32 @@ type Reviewed struct {
 	ClaimsChecked *int       `json:"claims_checked"`
 	ClaimsWrong   *int       `json:"claims_wrong"`
 	CodePaths     *int       `json:"code_paths"`
-	Untested      *int       `json:"untested"`
-	Previous      []Ledger   `json:"previous,omitempty"`
-	Notes         string     `json:"-"` // the reply's text: the reviewer's notes on its passes
+	// Untested is nil in a review recorded before 2026-12-10, which gave a
+	// count in its place.
+	Untested []Untested `json:"untested_paths"`
+	Previous []Ledger   `json:"previous,omitempty"`
+	Notes    string     `json:"-"` // the reply's text: the reviewer's notes on its passes
+}
+
+// FindingOf returns the finding an untested path is, and false when it is
+// none.
+func (r *Reviewed) FindingOf(u Untested) (Finding, bool) {
+	if u.Finding < 1 || u.Finding > len(r.Findings) {
+		return Finding{}, false
+	}
+	return r.Findings[u.Finding-1], true
+}
+
+// NoFinding returns the untested paths the reviewer raised no finding on,
+// each with its reason.
+func (r *Reviewed) NoFinding() []Untested {
+	var out []Untested
+	for _, u := range r.Untested {
+		if _, ok := r.FindingOf(u); !ok {
+			out = append(out, u)
+		}
+	}
+	return out
 }
 
 // Tally counts findings by severity.
@@ -152,7 +201,19 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 	p := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
 	w := func(format string, a ...any) { warnings = append(warnings, fmt.Sprintf(format, a...)) }
 
-	slices.SortStableFunc(rev.Findings, func(a, b Finding) int { return rank(a.Severity) - rank(b.Severity) })
+	// The findings are listed by severity. An untested path names its finding
+	// by the place the reviewer gave it, so now[i] is the place, after the
+	// sort, of the finding the reviewer listed at i.
+	order := make([]int, len(rev.Findings))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return rank(rev.Findings[a].Severity) - rank(rev.Findings[b].Severity) })
+	listed, now := rev.Findings, make([]int, len(order))
+	rev.Findings = make([]Finding, len(order))
+	for to, from := range order {
+		rev.Findings[to], now[from] = listed[from], to
+	}
 	for i := range rev.Findings {
 		f := &rev.Findings[i]
 		n := i + 1
@@ -214,8 +275,28 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 	if rev.CodePaths == nil {
 		p("no code_paths count: the Paths pass was not reported")
 	}
-	if rev.ClaimsWrong == nil || rev.Untested == nil {
-		w("claims_wrong or untested is missing")
+	if rev.Untested == nil {
+		p("no untested_paths list: the Paths pass was not reported; list every untested path, and give [] when there is none")
+	}
+	for i := range rev.Untested {
+		u, n := &rev.Untested[i], i+1
+		if strings.TrimSpace(u.Path) == "" {
+			p("untested_paths[%d]: no path", n)
+		}
+		if strings.TrimSpace(u.What) == "" {
+			p("untested_paths[%d]: no description of the code path", n)
+		}
+		switch {
+		case u.Finding >= 1 && u.Finding <= len(now):
+			u.Finding = now[u.Finding-1] + 1
+		case u.Finding != 0:
+			p(`untested_paths[%d]: "finding" is %d, and findings has %d: give the finding's number in findings, counting from 1`, n, u.Finding, len(now))
+		case strings.TrimSpace(u.Why) == "":
+			p(`untested_paths[%d]: neither a finding nor a reason: give the number of its finding in findings, counting from 1, in "finding", or say in "why" why it is not a finding`, n)
+		}
+	}
+	if rev.ClaimsWrong == nil {
+		w("claims_wrong is missing")
 	}
 
 	ledger := map[string]string{}

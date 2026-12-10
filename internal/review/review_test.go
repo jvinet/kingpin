@@ -22,7 +22,10 @@ const goodReview = `{"status":"reviewed",
   {"severity":"low","path":"b.go","line":3,"what":"stale comment"},
   {"severity":"med","path":"a.go","line":10,"what":"nil map write","trigger":"empty input","consequence":"panic","evidence":"read a.go:10"}],
  "coverage":[{"path":"a.go","findings":1},{"path":"b.go","findings":1},{"path":"c.go","findings":0}],
- "claims_checked":4,"claims_wrong":0,"code_paths":3,"untested":0}`
+ "claims_checked":4,"claims_wrong":0,"code_paths":3,
+ "untested_paths":[
+  {"path":"a.go","line":10,"what":"the branch for an empty input","finding":2},
+  {"path":"c.go","line":7,"what":"the guard against a closed channel","why":"no caller closes it"}]}`
 
 func TestCheckGoodReview(t *testing.T) {
 	rev, problems, warnings := Check(reply(t, "notes", goodReview), Context{Round: 2, Files: []string{"a.go", "b.go", "c.go"}})
@@ -44,6 +47,71 @@ func TestCheckGoodReview(t *testing.T) {
 	}
 	if b := rev.Blocking("high"); len(b) != 0 {
 		t.Errorf("blocking at high: %+v", b)
+	}
+	// An untested path names its finding by the place the reviewer gave it.
+	// The findings are sorted since, so the second it listed is now the first.
+	if f, ok := rev.FindingOf(rev.Untested[0]); !ok || f.ID != "R2-F1" || rev.Untested[0].Finding != 1 {
+		t.Errorf("the first untested path is finding %d (%+v, %v), want R2-F1", rev.Untested[0].Finding, f, ok)
+	}
+	if f, ok := rev.FindingOf(rev.Untested[1]); ok {
+		t.Errorf("the second untested path, which gives a reason, is finding %+v", f)
+	}
+	if rest := rev.NoFinding(); len(rest) != 1 || rest[0].Where() != "c.go:7" || rest[0].Why != "no caller closes it" {
+		t.Errorf("the untested paths that are no finding: %+v", rest)
+	}
+}
+
+// An untested path is a finding or gives a reason, and a review whose list
+// says neither, or says nothing of the paths at all, is sent back.
+func TestCheckTheUntestedPaths(t *testing.T) {
+	ctx := Context{Round: 1, Files: []string{"a.go"}}
+	review := func(findings, untested string) string {
+		n := "0"
+		if findings != "" {
+			n = "1"
+		}
+		return `{"status":"reviewed","findings":[` + findings + `],"coverage":[{"path":"a.go","findings":` + n + `}],"claims_checked":1,"claims_wrong":0,"code_paths":2` + untested + `}`
+	}
+	const low = `{"severity":"low","path":"a.go","what":"x"}`
+	for _, c := range []struct {
+		name, findings, untested string
+		want                     []string
+	}{
+		{name: "no path is untested", untested: `,"untested_paths":[]`},
+		{name: "a finding", findings: low, untested: `,"untested_paths":[{"path":"a.go","line":3,"what":"the else branch","finding":1}]`},
+		{name: "a reason", untested: `,"untested_paths":[{"path":"a.go","what":"the else branch","why":"no input reaches it"}]`},
+		{name: "no list",
+			want: []string{"no untested_paths list: the Paths pass was not reported; list every untested path, and give [] when there is none"}},
+		{name: "a null list", untested: `,"untested_paths":null`,
+			want: []string{"no untested_paths list: the Paths pass was not reported; list every untested path, and give [] when there is none"}},
+		{name: "neither a finding nor a reason", untested: `,"untested_paths":[{"path":"a.go","what":"the else branch","why":" "}]`,
+			want: []string{`untested_paths[1]: neither a finding nor a reason: give the number of its finding in findings, counting from 1, in "finding", or say in "why" why it is not a finding`}},
+		{name: "a finding the review does not have", findings: low, untested: `,"untested_paths":[{"path":"a.go","what":"the else branch","finding":2}]`,
+			want: []string{`untested_paths[1]: "finding" is 2, and findings has 1: give the finding's number in findings, counting from 1`}},
+		{name: "a finding counted from below 1", findings: low, untested: `,"untested_paths":[{"path":"a.go","what":"the else branch","finding":-1,"why":"y"}]`,
+			want: []string{`untested_paths[1]: "finding" is -1, and findings has 1: give the finding's number in findings, counting from 1`}},
+		{name: "no path and no description", untested: `,"untested_paths":[{"why":"y"}]`,
+			want: []string{"untested_paths[1]: no path", "untested_paths[1]: no description of the code path"}},
+	} {
+		rev, problems, warnings := Check(reply(t, "", review(c.findings, c.untested)), ctx)
+		if !slices.Equal(problems, c.want) || len(warnings) != 0 {
+			t.Errorf("%s: problems\n%q, want\n%q; warnings %q", c.name, problems, c.want, warnings)
+		}
+		// The review's last finding is one a path can name.
+		if c.name == "a finding" {
+			if f, ok := rev.FindingOf(rev.Untested[0]); !ok || f.ID != "R1-F1" || len(rev.NoFinding()) != 0 {
+				t.Errorf("%s: the path's finding is %+v (%v), and %d paths have none", c.name, f, ok, len(rev.NoFinding()))
+			}
+		}
+	}
+}
+
+// A review with no count of the wrong claims is taken, with a warning.
+func TestCheckWarnsOfAMissingCount(t *testing.T) {
+	_, problems, warnings := Check(reply(t, "", `{"status":"reviewed","findings":[],"coverage":[{"path":"a.go","findings":0}],"claims_checked":1,"code_paths":1,"untested_paths":[]}`),
+		Context{Round: 1, Files: []string{"a.go"}})
+	if len(problems) != 0 || !slices.Equal(warnings, []string{"claims_wrong is missing"}) {
+		t.Errorf("problems %q, warnings %q", problems, warnings)
 	}
 }
 
@@ -70,7 +138,7 @@ func TestCheckRejects(t *testing.T) {
 func TestLedger(t *testing.T) {
 	prev := []Finding{{ID: "R1-F1", Severity: "med", Path: "a.go"}, {ID: "R1-F2", Severity: "high", Path: "b.go"}}
 	ctx := Context{Round: 2, Files: []string{"a.go"}, Previous: prev}
-	base := `"coverage":[{"path":"a.go","findings":0}],"claims_checked":1,"code_paths":1`
+	base := `"coverage":[{"path":"a.go","findings":0}],"claims_checked":1,"code_paths":1,"untested_paths":[]`
 
 	_, problems, _ := Check(reply(t, "", `{"status":"reviewed","findings":[],`+base+`}`), ctx)
 	if !strings.Contains(strings.Join(problems, "\n"), "no entry for R1-F1") {
@@ -126,7 +194,8 @@ func TestRenderAndMarker(t *testing.T) {
 		"<!-- kingpin run=r1 round=1 kind=review -->",
 		"**[med]** `a.go:10` (R1-F1): nil map write Trigger: empty input",
 		"| `c.go` | clean |",
-		"claims checked 4 (wrong 0)",
+		"### Untested paths\n\n- `a.go:10`: the branch for an empty input: R1-F1 [med]\n- `c.go:7`: the guard against a closed channel: not a finding: no caller closes it\n\n### Coverage",
+		"Passes: claims checked 4 (wrong 0); code paths 3 (untested 2).\n",
 		"Summary: high 0 · med 1 · low 1 · nit 0",
 		"Verdict: **needs-work**: 1 finding(s) rank high or med",
 		"my notes",
@@ -139,6 +208,16 @@ func TestRenderAndMarker(t *testing.T) {
 	if !HasMarker(body, "r1", 1, KindReview) || HasMarker(body, "r1", 2, KindReview) || HasMarker(body, "r2", 1, KindReview) || HasMarker(body, "r1", 1, KindFix) {
 		t.Error("HasMarker matches the wrong run, round or kind")
 	}
+	// A review with no untested path has no list of them, and one recorded
+	// before reviews listed them has no count either.
+	rev.Untested = []Untested{}
+	if body := RenderReview(Input{Run: "r1", Round: 1, Rev: rev, Verdict: v}); strings.Contains(body, "Untested paths") || !strings.Contains(body, "code paths 3 (untested 0).") {
+		t.Errorf("a review with no untested path:\n%s", body)
+	}
+	rev.Untested = nil
+	if body := RenderReview(Input{Run: "r1", Round: 1, Rev: rev, Verdict: v}); strings.Contains(body, "Untested paths") || !strings.Contains(body, "code paths 3 (untested ?).") {
+		t.Errorf("a review recorded with no list of untested paths:\n%s", body)
+	}
 }
 
 func TestPromptCarriesTheContract(t *testing.T) {
@@ -146,7 +225,13 @@ func TestPromptCarriesTheContract(t *testing.T) {
 		Issue: "https://github.com/o/r/issues/1", Files: []File{{Path: "a.go", Additions: 3, Deletions: 1}},
 		Previous: []Finding{{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 4, What: "x"}}, BlockOn: "med"})
 	for _, want := range []string{"round 2", "- a.go (+3/-1)", "git diff base...HEAD", "**Claims.**", "**Paths.**",
-		"**Ledger.**", "R1-F1 [med] `a.go:4`", "high or med", `"previous": [{"id": "R1-F1"`, "Do not change anything", AngleBrackets} {
+		"**Ledger.**", "R1-F1 [med] `a.go:4`", "high or med", `"previous": [{"id": "R1-F1"`, "Do not change anything", AngleBrackets,
+		"name the test that fails when it is broken. A test that\n   only runs the path does not count.",
+		`"what": "the branch for an empty list", "finding": 1},`,
+		`"what": "the guard against a nil map", "why": "why it is not a finding"}`,
+		"- untested_paths: one entry for EVERY untested path of the Paths pass; [] when\n  there is none.",
+		"That its trigger is unlikely is not a reason.",
+	} {
 		if !strings.Contains(p, want) {
 			t.Errorf("reviewer prompt lacks %q", want)
 		}
@@ -159,7 +244,7 @@ func TestPromptCarriesTheContract(t *testing.T) {
 // A value of the wrong type does not stop the review's own checks: the
 // reviewer hears of every problem in one correction.
 func TestCheckRunsPastAWrongType(t *testing.T) {
-	_, problems, _ := Check(reply(t, "", `{"status":"reviewed","findings":[],"coverage":[{"path":"a.go","findings":"none"}],"code_paths":1}`),
+	_, problems, _ := Check(reply(t, "", `{"status":"reviewed","findings":[],"coverage":[{"path":"a.go","findings":"none"}],"code_paths":1,"untested_paths":[]}`),
 		Context{Round: 1, Files: []string{"a.go", "b.go"}})
 	want := []string{
 		`coverage[1].findings: a string, where kingpin reads a whole number`,

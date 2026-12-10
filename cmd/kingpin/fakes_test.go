@@ -96,12 +96,12 @@ func fakeReply(role, prompt string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		rev := review.Reviewed{Status: "reviewed", Findings: []review.Finding{}}
+		rev := review.Reviewed{Status: "reviewed", Findings: []review.Finding{}, Untested: []review.Untested{}}
 		for _, f := range strings.Fields(files) {
 			rev.Coverage = append(rev.Coverage, review.Coverage{Path: f})
 		}
 		n, z := 2, 0
-		rev.ClaimsChecked, rev.ClaimsWrong, rev.CodePaths, rev.Untested = &n, &z, &n, &z
+		rev.ClaimsChecked, rev.ClaimsWrong, rev.CodePaths = &n, &z, &n
 		return reply("Read every hunk; nothing blocks.", rev), nil
 	case role == "lead" && leadStep(prompt) == "implement":
 		if err := os.WriteFile("feature.txt", []byte("the feature\n"), 0o600); err != nil {

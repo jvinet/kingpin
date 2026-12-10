@@ -546,6 +546,15 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 			b.WriteString(findingLine(f) + "\n")
 		}
 	}
+	// The untested paths that are findings are above. The lead gets the rest
+	// too, so that one fix can close every gap the review saw.
+	if rest := rev.NoFinding(); len(rest) > 0 {
+		b.WriteString("\nThe reviewer lists these code paths as untested, and says why each is not a\n" +
+			"finding. They need no entry in your status:\n\n")
+		for _, u := range rest {
+			fmt.Fprintf(&b, "- `%s`: %s. Not a finding: %s\n", u.Where(), oneLine(u.What), oneLine(u.Why))
+		}
+	}
 	b.WriteString("\n" + review.FixRules(blockOn) + "\n\n")
 	b.WriteString("Then end your turn with `fixed`: one entry for each blocking finding, by its ID")
 	if len(v.Failing) > 0 {

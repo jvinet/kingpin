@@ -500,7 +500,7 @@ lead's hand-off to the sidekick looks like this:
 | lead | `done` | a PR title, a summary, the requirement map, its decisions | publishes |
 | lead | `fixed` | a map from each failing check or finding to the commit that fixes it, to the PR's description when its fix is there, or to the reason for rejecting it; and when the description changes, its corrected summary and requirement map | pushes, corrects the description, and posts the map ([Correcting the description](#correcting-the-description)) |
 | sidekick | `done`, `blocked` or `failed` | its commits, what it verified and how, its question when blocked | gives the reply to the lead as the report |
-| reviewer | `reviewed` | the findings with their severities, the coverage table, the `claims checked` and `code paths` counts | validates them, posts the review, computes the verdict |
+| reviewer | `reviewed` | the findings with their severities, the coverage table, the `claims checked` and `code paths` counts, and every untested path, as a finding or with the reason it is not one | validates them, posts the review, computes the verdict |
 
 The step decides which statuses a lead's turn may end with: `ready` in Clarify,
 `done` in Implement, `fixed` in a fix, and `questions` or `delegate` in any of them.
@@ -1235,10 +1235,11 @@ pushback allowed), and evaluation decides (see
    With no such finding but checks still pending, kingpin waits for them as in
    step 5 before it decides.
 7. **Fix.** If any finding is at or above `--block-on`: lead turns with those
-   findings. The lead checks each finding against the code, fixes it or delegates
-   the fix, and ends with `fixed`. kingpin pushes, and posts the map as the round's
-   fix comment. A `fixed` status can also correct the PR's description, which
-   kingpin then writes again (see
+   findings, the ones below the gate, and the untested paths that the reviewer
+   raised no finding on. The lead checks each finding against the code, fixes it
+   or delegates the fix, and ends with `fixed`. kingpin pushes, and posts the map
+   as the round's fix comment. A `fixed` status can also correct the PR's
+   description, which kingpin then writes again (see
    [Correcting the description](#correcting-the-description)).
 8. Back to step 5.
 
@@ -1326,12 +1327,35 @@ checked:
 - a review carries a coverage table that names every changed file, plus
   `claims checked: N` and `code paths: N` counts, and a review missing any of them is
   sent back once, in the same session;
+- a review lists every untested path: a new or changed code path with no test that
+  fails when the path is broken. A test that only runs the path does not count.
+  Each untested path is a finding, named by its number in the review's findings,
+  or carries the reviewer's reason it is not one, and a review whose list says
+  neither is sent back like one with no list. The review comment shows the list,
+  and the lead that fixes the round gets all of it, so that one fix can close
+  every gap the review saw;
 - a ledger: each round re-checks the previous round's blocking findings against the
   current code, not the lead's fix comment, and lists any still open again at the
   same severity;
 - severity follows consequence (high, med, low, nit), and a merge gate,
   `--block-on`, defaults to `med`;
 - a fix makes the narrowest change and touches nothing else.
+
+The list of untested paths took the place of a count on 2026-12-10. Nothing tied
+the count to the findings. Of the 19 reviews of 12 magellan runs on 2026-12-09 and
+12-10, 11 counted untested paths, 34 in all. Four of those 11 raised no blocking
+finding, and their verdicts were ready: one counted 13 untested paths of 55, and
+raised one finding on a missing test, a low. Why the others were no finding was in
+the reviewer's notes, when it was anywhere, and the lead that fixed a round never
+saw the paths its findings did not name. In two of the 12 runs, the second review
+blocked on a path in code that the first review had read and that the fix between
+them had not changed, and each of those runs needed a third round.
+
+Until then the Paths pass asked for "the test that exercises" a path. What the
+reviewers blocked on was stricter: 11 of the 12 blocking findings of those runs
+were a path with no test that fails when it is broken, and some of those paths had
+a test that ran them. The pass now asks for that test by name, of the lead as of
+the reviewer.
 
 The lead's fix can reject a finding, which ship_issue.py's cannot, but a rejection
 does not close it: if the next reviewer still finds the problem in the code, the
@@ -1404,9 +1428,9 @@ criteria, so the lead, the sidekick and the reviewer work to one definition:
    PR body, where the reviewer's intent and claims passes check it against the issue
    and the code.
 3. **The work clears the reviewer's bar.** The review contract's passes check every
-   claim the change makes in prose, and name the test for every new or changed code
-   path; its severity rules rank an untested one `med`, which blocks at the default
-   `--block-on`. The passes and the rules live in `internal/review`, not in a prompt
+   claim the change makes in prose, and name, for every new or changed code path,
+   the test that fails when the path is broken; its severity rules rank an untested
+   one `med`, which blocks at the default `--block-on`. The passes and the rules live in `internal/review`, not in a prompt
    set, so every pairing is held to the same bar and evaluations compare like with
    like. kingpin gives them, with the run's `--block-on`, to the lead as well as to
    the reviewer. Before it ends its turn with `done`, the lead applies them to the

@@ -44,9 +44,10 @@ func Passes(diffCmd string) string {
    columns, keys, flags and functions, described behavior. Check each one
    against the code and the repository. Count the claims you checked and the
    wrong ones.
-4. **Paths.** List every new or changed code path (function, branch, error
-   path) and name the test that exercises it, or record it as untested. Count
-   both.`, diffCmd)
+4. **Paths.** List every new or changed code path (function, branch, condition,
+   error path) and name the test that fails when it is broken. A test that
+   only runs the path does not count. A path with no such test is untested.
+   Count the paths, and list the untested ones.`, diffCmd)
 }
 
 // LeadBar is what the lead applies to its own work before it ends with done,
@@ -130,7 +131,7 @@ The pull request changes these %d files:
 		b.WriteString("- (no files reported)\n")
 	}
 	fmt.Fprintf(&b, "\nThe issue: %s.\n\nThe checks on %s: %s\n", in.Issue, short, checksLine(in.Checks))
-	b.WriteString("\n## Passes\n\nDo these passes, in order, and report the counts they produce:\n\n")
+	b.WriteString("\n## Passes\n\nDo these passes, in order, and report the counts and the list they produce:\n\n")
 	b.WriteString(Passes("git diff " + in.BaseSHA + "...HEAD"))
 	if len(in.Previous) > 0 {
 		b.WriteString("\n5. **Ledger.** The previous round's blocking findings are below. Check each one\n" +
@@ -172,15 +173,26 @@ Then end your reply with the status block, the last thing in the reply:
   ],
   "coverage": [{"path": "dir/file.go", "findings": 1}],
   "claims_checked": 12, "claims_wrong": 1,
-  "code_paths": 7, "untested": 1%s
+  "code_paths": 7,
+  "untested_paths": [
+    {"path": "dir/file.go", "line": 42, "what": "the branch for an empty list", "finding": 1},
+    {"path": "dir/file.go", "line": 88, "what": "the guard against a nil map", "why": "why it is not a finding"}
+  ]%s
 }
 `+"```"+`
 
 - findings: one entry per finding; [] when there is none.
 - coverage: one entry for EVERY one of the %d files above, with the number of
   findings in it (0 when it is clean).
-- claims_checked and claims_wrong, code_paths and untested: the counts from the
-  Claims and Paths passes.
+- claims_checked, claims_wrong and code_paths: the counts from the Claims and
+  Paths passes.
+- untested_paths: one entry for EVERY untested path of the Paths pass; [] when
+  there is none. An untested path is a finding, which the severity rules rank
+  med: give its entry the finding's number in findings, counting from 1. One
+  finding can cover several paths. Or say in `+"`why`"+` why it is not a finding: for
+  example, breaking the path changes nothing a caller can observe, or no input
+  reaches it. That its trigger is unlikely is not a reason. The author gets
+  the whole list with your findings, to close every gap in one fix.
 `, GateNames(in.BlockOn), map[bool]string{true: `, "previous": "R1-F2"`, false: ""}[len(in.Previous) > 0],
 		map[bool]string{true: `,
   "previous": [{"id": "R1-F1", "state": "fixed"}, {"id": "R1-F2", "state": "still_open"}]`, false: ""}[len(in.Previous) > 0],

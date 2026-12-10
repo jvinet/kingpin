@@ -552,6 +552,9 @@ type script struct {
 	// round -> findings the reviewer reports in that round; default: one med
 	// finding in round 1 and none after.
 	findings map[int][]review.Finding
+	// round -> the untested paths the reviewer lists in that round; default:
+	// none.
+	untested map[int][]review.Untested
 	round    int
 	fixRound string
 	// describe: the lead's fix of a review's findings corrects the pull
@@ -733,7 +736,11 @@ func (sc *script) reviewer(prompt string) string {
 		cov = append(cov, review.Coverage{Path: f.Path, Findings: per[f.Path]})
 	}
 	n, z := 3, 0
-	rev := review.Reviewed{Status: "reviewed", Findings: findings, Coverage: cov, ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: &z}
+	untested := sc.untested[sc.round]
+	if untested == nil {
+		untested = []review.Untested{}
+	}
+	rev := review.Reviewed{Status: "reviewed", Findings: findings, Coverage: cov, ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: untested}
 	if i := strings.Index(prompt, "**Ledger.**"); i >= 0 {
 		seen := map[string]bool{}
 		for _, id := range idRE.FindAllString(prompt[i:], -1) {
