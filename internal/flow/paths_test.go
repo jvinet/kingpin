@@ -2,13 +2,152 @@ package flow
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 
+	"github.com/pinpredict/kingpin/internal/profile"
 	"github.com/pinpredict/kingpin/internal/review"
 	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/pinpredict/kingpin/internal/status"
 )
+
+// pathsLines are the run's lines about the lead's Paths pass: its info lines
+// and its warnings.
+func pathsLines(w *world) (infos, warnings []string) {
+	for _, e := range w.events {
+		if !strings.HasPrefix(e.Text, "the lead's Paths pass: ") && !strings.HasPrefix(e.Text, "untested: ") {
+			continue
+		}
+		switch e.Kind {
+		case KindInfo:
+			infos = append(infos, e.Text)
+		case KindWarning:
+			warnings = append(warnings, e.Text)
+		}
+	}
+	return infos, warnings
+}
+
+// doneOnce replaces the lead's first done with one that reports paths as its
+// Paths pass. The script answers a correction of it with its own done, which
+// counts 3 code paths and leaves none untested.
+func doneOnce(w *world, paths func(*status.DoneStatus)) {
+	w.agent.override = func(role, prompt string) (string, bool, bool) {
+		if role != profile.Lead || !strings.Contains(prompt, "## Step: Implement") {
+			return "", false, false
+		}
+		ds := status.DoneStatus{Status: "done", Title: "feat: X", Summary: "Makes X work.",
+			Requirements: []status.Requirement{{Requirement: "X works", Commits: []string{w.repo.commit("feat: implement X")}, Test: "TestX"}}}
+		paths(&ds)
+		return reply("Done.", ds), false, true
+	}
+}
+
+// Implement asks the lead to report its Paths pass in done, and a done with
+// no report is sent back, with the block that shows the report again.
+func TestADoneWithNoPathsPassIsSentBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		doneOnce(w, func(*status.DoneStatus) {})
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || st.Round != 1 {
+			t.Fatalf("%s %q round %d", st.Status, st.Reason, st.Round)
+		}
+		first := leadPrompt(t, w, "## Step: Implement")
+		for _, want := range []string{
+			"having no test, and report your Paths pass: the number of code paths, and each\npath you leave untested, with your reason. The reviewer ranks an untested path\n" +
+				"med unless there is a reason it is no finding: for example, breaking the path\nchanges nothing a caller can observe, or no input reaches it. That its trigger\n" +
+				"is unlikely is not a reason.\n\nThen end your turn with `done`:\n\n" + doneShape + "\n\n",
+			"It shows the person\nrunning the run what your Paths pass found.",
+		} {
+			if !strings.Contains(first, want) {
+				t.Errorf("Implement's prompt lacks %q:\n%s", want, first)
+			}
+		}
+		sentBack := leadPrompt(t, w, "## kingpin could not accept your status")
+		if want := "- done: no \"code_paths\" count: do the Paths pass over the whole diff, and give the number of new or changed code paths\n" +
+			"- done: no \"untested_paths\" list: list every code path with no test that fails when it is broken, each with why, and give [] when every path has such a test\n" +
+			"\n`done` ends this step, with this status block:\n\n" + doneShape + "\n\n" + replyReplaces; !strings.HasSuffix(sentBack, want) {
+			t.Errorf("the correction of a done with no Paths pass:\n%s", sentBack)
+		}
+		infos, warnings := pathsLines(w)
+		if want := []string{"the lead's Paths pass: 3 new or changed code paths, each with a test that fails when it is broken"}; !slices.Equal(infos, want) || len(warnings) != 0 {
+			t.Errorf("the run's lines on the Paths pass: %q, warnings %q; want %q", infos, warnings, want)
+		}
+		if st.Done == nil || st.Done.CodePaths == nil || *st.Done.CodePaths != 3 || st.Done.Untested == nil {
+			t.Errorf("run.json does not keep the Paths pass: %+v", st.Done)
+		}
+	})
+}
+
+// kingpin shows the person running the run what the lead's Paths pass found,
+// as Implement ends. A path the lead leaves untested is a warning, with the
+// lead's reason, and the warning says when a review would block on it.
+func TestTheLeadsPathsPassIsShown(t *testing.T) {
+	const blocks = "; a review ranks an untested path med, which blocks"
+	untested := []status.Untested{
+		{Path: "a.go", Line: 8, What: "the guard against\na nil map", Why: "no caller passes one"},
+		{Path: "b.go", What: "the retry", Why: "it needs a live broker"},
+	}
+	lines := []string{"untested: a.go:8: the guard against a nil map (no caller passes one)", "untested: b.go: the retry (it needs a live broker)"}
+	for _, c := range []struct {
+		name     string
+		blockOn  string
+		paths    int
+		untested []status.Untested
+		infos    []string
+		warnings []string
+	}{
+		{name: "every path tested", blockOn: "med", paths: 5,
+			infos: []string{"the lead's Paths pass: 5 new or changed code paths, each with a test that fails when it is broken"}},
+		{name: "one path", blockOn: "med", paths: 1,
+			infos: []string{"the lead's Paths pass: 1 new or changed code path, with a test that fails when it is broken"}},
+		{name: "no code path", blockOn: "med", paths: 0,
+			infos: []string{"the lead's Paths pass: no new or changed code path"}},
+		{name: "two untested, at the default gate", blockOn: "med", paths: 5, untested: untested,
+			warnings: append([]string{"the lead's Paths pass: 5 new or changed code paths, 2 with no test that fails when it is broken" + blocks + " (--block-on med)"}, lines...)},
+		{name: "two untested, at a gate below med", blockOn: "low", paths: 5, untested: untested,
+			warnings: append([]string{"the lead's Paths pass: 5 new or changed code paths, 2 with no test that fails when it is broken" + blocks + " (--block-on low)"}, lines...)},
+		{name: "two untested, at a gate above med", blockOn: "high", paths: 5, untested: untested,
+			warnings: append([]string{"the lead's Paths pass: 5 new or changed code paths, 2 with no test that fails when it is broken"}, lines...)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.gh.checksFor = passing
+				w.agent.findings = map[int][]review.Finding{1: {}}
+				doneOnce(w, func(ds *status.DoneStatus) {
+					ds.CodePaths, ds.Untested = new(c.paths), slices.Clone(c.untested)
+					if ds.Untested == nil {
+						ds.Untested = []status.Untested{}
+					}
+				})
+				d := w.newRun(func(st *run.State) { st.Limits.BlockOn = c.blockOn })
+				if st := mustLoop(t, w, d); st.Status != run.Ended {
+					t.Fatalf("%s %q", st.Status, st.Reason)
+				}
+				if p := w.prompts[profile.Lead]; len(p) != 2 {
+					t.Fatalf("the lead had %d turns, want Clarify's and Implement's", len(p))
+				}
+				infos, warnings := pathsLines(w)
+				if !slices.Equal(infos, c.infos) || !slices.Equal(warnings, c.warnings) {
+					t.Errorf("the run's lines on the Paths pass:\n%q\nwarnings\n%q\nwant\n%q\nwarnings\n%q", infos, warnings, c.infos, c.warnings)
+				}
+				// The lines are filed with Implement, the step they end.
+				for _, e := range w.events {
+					if strings.HasPrefix(e.Text, "the lead's Paths pass: ") && placeOf(e).step != StepImplement {
+						t.Errorf("%q is filed at %+v", e.Text, placeOf(e))
+					}
+				}
+			})
+		})
+	}
+}
 
 // reviewComments are the review comments kingpin posted, in order.
 func reviewComments(w *world) []string {

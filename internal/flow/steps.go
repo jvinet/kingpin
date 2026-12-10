@@ -493,7 +493,35 @@ func (l *Loop) implement(ctx context.Context) error {
 		return err
 	}
 	l.warnIdleSidekick()
+	l.logPaths(ds)
 	return nil
+}
+
+// logPaths shows the person running the run what the lead's own Paths pass
+// found, as Implement ends: how many code paths the change adds or changes,
+// and each one the lead leaves with no test that fails when it is broken,
+// with its reason. To leave a path untested is the lead's decision, and it
+// was in the summary's prose when it was anywhere. It is also what a second
+// review round most often comes from, so it is a warning.
+func (l *Loop) logPaths(ds status.DoneStatus) {
+	n := plural(*ds.CodePaths, "new or changed code path", "new or changed code paths")
+	switch {
+	case len(ds.Untested) > 0:
+		text := fmt.Sprintf("the lead's Paths pass: %s, %d with no test that fails when it is broken", n, len(ds.Untested))
+		if blockOn := l.st.Limits.BlockOn; review.Blocks("med", blockOn) {
+			text += fmt.Sprintf("; a review ranks an untested path med, which blocks (--block-on %s)", blockOn)
+		}
+		l.warn("%s", text)
+		for _, u := range ds.Untested {
+			l.warn("untested: %s: %s (%s)", u.Where(), oneLine(u.What), oneLine(u.Why))
+		}
+	case *ds.CodePaths == 0:
+		l.info("the lead's Paths pass: no new or changed code path")
+	case *ds.CodePaths == 1:
+		l.info("the lead's Paths pass: %s, with a test that fails when it is broken", n)
+	default:
+		l.info("the lead's Paths pass: %s, each with a test that fails when it is broken", n)
+	}
 }
 
 // warnIdleSidekick warns, as Implement ends, when the lead sent the sidekick

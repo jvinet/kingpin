@@ -661,7 +661,8 @@ func (sc *script) lead(prompt string) string {
 		}
 		cs := sc.w.repo.shas()
 		return reply("Done.", status.DoneStatus{Status: "done", Title: "feat: X", Summary: "Makes X work.",
-			Requirements: []status.Requirement{{Requirement: "X works", Commits: cs, Test: "TestX"}}})
+			Requirements: []status.Requirement{{Requirement: "X works", Commits: cs, Test: "TestX"}},
+			CodePaths:    new(3), Untested: []status.Untested{}})
 	case "Step: fix the review's findings", "findings (":
 		if r := roundRE.FindStringSubmatch(text); r != nil {
 			sc.fixRound = r[1]

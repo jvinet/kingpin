@@ -497,7 +497,7 @@ lead's hand-off to the sidekick looks like this:
 | lead | `delegate` | in Implement, optionally the pieces of the plan the brief covers (`pieces`); the reply's text is the brief | runs one sidekick turn with the brief; the report is the lead's next turn ([Delegation](#delegation)) |
 | lead | `keep` | why the lead keeps the piece kingpin asked it to brief, and optionally which pieces it keeps (`pieces`) | logs the decision at once, and asks for the next piece's brief ([Delegation](#delegation)) |
 | lead | `ready` | its decisions, and with a sidekick bound, who does each piece of the plan (`work`), in the order of the work: the sidekick, or the lead, which says why it keeps the piece. The reply's text is the plan | logs who does each piece ([Delegation](#delegation)), and starts Implement |
-| lead | `done` | a PR title, a summary, the requirement map, its decisions | publishes |
+| lead | `done` | a PR title, a summary, the requirement map, its decisions, and what its Paths pass found: the number of code paths, and each untested one with the lead's reason | shows what the Paths pass found, and publishes ([What done means](#what-done-means)) |
 | lead | `fixed` | a map from each failing check or finding to the commit that fixes it, to the PR's description when its fix is there, or to the reason for rejecting it; and when the description changes, its corrected summary and requirement map | pushes, corrects the description, and posts the map ([Correcting the description](#correcting-the-description)) |
 | sidekick | `done`, `blocked` or `failed` | its commits, what it verified and how, its question when blocked | gives the reply to the lead as the report |
 | reviewer | `reviewed` | the findings with their severities, the coverage table, the `claims checked` and `code paths` counts, and every untested path, as a finding or with the reason it is not one | validates them, posts the review, computes the verdict |
@@ -1203,8 +1203,9 @@ pushback allowed), and evaluation decides (see
    it wants done, or with `ready`: its plan, and with a sidekick bound, who does
    each piece of it, which kingpin logs (see [Delegation](#delegation)).
 3. **Implement.** More lead turns, in the same session. The lead does the work or
-   delegates it, a brief at a time, and ends with `done`: a PR title, a summary and
-   a requirement map (see [What done means](#what-done-means)).
+   delegates it, a brief at a time, and ends with `done`: a PR title, a summary, a
+   requirement map, and what its own Paths pass found (see
+   [What done means](#what-done-means)).
 4. **Publish.** kingpin checks that nothing in the worktree is uncommitted, and
    gives the lead one more turn if something is. It then pushes the branch, opens
    the PR with the summary, the requirement map and `Closes <issue URL>` in its
@@ -1430,12 +1431,21 @@ criteria, so the lead, the sidekick and the reviewer work to one definition:
 3. **The work clears the reviewer's bar.** The review contract's passes check every
    claim the change makes in prose, and name, for every new or changed code path,
    the test that fails when the path is broken; its severity rules rank an untested
-   one `med`, which blocks at the default `--block-on`. The passes and the rules live in `internal/review`, not in a prompt
-   set, so every pairing is held to the same bar and evaluations compare like with
-   like. kingpin gives them, with the run's `--block-on`, to the lead as well as to
-   the reviewer. Before it ends its turn with `done`, the lead applies them to the
-   branch's diff against its base, and fixes or delegates anything at or above
-   `--block-on`. The reviewer then checks the same things from a fresh session.
+   one `med`, which blocks at the default `--block-on`. The passes and the rules
+   live in `internal/review`, not in a prompt set, so every pairing is held to the
+   same bar and evaluations compare like with like. kingpin gives them, with the
+   run's `--block-on`, to the lead as well as to the reviewer. Before it ends its
+   turn with `done`, the lead applies them to the branch's diff against its base,
+   and fixes or delegates anything at or above `--block-on`. The reviewer then
+   checks the same things from a fresh session.
+4. **The lead reports its Paths pass.** Its `done` status gives the number of new
+   or changed code paths (`code_paths`), and lists each one with no test that fails
+   when it is broken (`untested_paths`), with the lead's reason for leaving it so.
+   kingpin checks the report's form: a `done` with no count or no list is sent
+   back, and so is an untested path with no reason. As Implement ends, kingpin
+   shows the person running the run what the pass found. A path left untested is a
+   warning, with the lead's reason, and the warning says when a review would block
+   on it at the run's `--block-on`.
 
 The briefs carry the bar to the sidekick. Even a goal-level brief says what the work
 must meet, such as which behavior needs a test and which command shows it passing;
@@ -1447,8 +1457,33 @@ redoes the sidekick's work, as Cognition's Opus lead tended to. Too loosely, and
 problems surface in review instead, spread over rounds that each review the whole
 PR. The right setting depends on the pairing, so it is prompt text (see
 [Prompts per pairing](#prompts-per-pairing)), and evaluation shows whether it is set
-right (see [Evaluating a pairing](#evaluating-a-pairing)). kingpin cannot see how
-thoroughly the lead applied the passes ([open decision 7](#open-decisions)).
+right (see [Evaluating a pairing](#evaluating-a-pairing)).
+
+kingpin cannot see how thoroughly the lead applied the passes. The report in `done`
+shows that the Paths pass ran and what it found, not how well it ran. It is asked
+for because the lead's own account of that pass told a good deal about the first
+review, and was prose in the last reply of Implement when it was anywhere. In the
+12 magellan runs of 2026-12-09 and 12-10:
+
+| The lead's last reply in Implement | Runs | Ready in round 1 |
+|---|---|---|
+| said that every code path had a test | 5 | 5 |
+| named untested paths, and left them | 2 | 0 |
+| reported a few mutation checks, and no pass over the paths | 5 | 2 |
+
+The two leads that left paths untested judged the gap too small to block: one
+ranked its three paths low, and the other wrote that nothing realistic triggers
+its one. One of the two first reviews then blocked on a path its lead had named.
+So the bar tells the lead what it tells the reviewer: an untested path is `med`
+unless there is a reason it is no finding, such as that breaking it changes
+nothing a caller can observe, and an unlikely trigger is not such a reason.
+
+The report does not go into the PR's description. A fix round would leave it stale
+there, as fix rounds left the descriptions of four of these runs (see
+[Correcting the description](#correcting-the-description)). It is also the lead's
+claim about its own work, which a reviewer should not start from: the reviewer
+does the pass itself, from a fresh session. What the lead wants the reviewer to
+know about a path it left untested, it says in its summary.
 
 ### Questions for a person
 
@@ -1806,7 +1841,12 @@ model in any role, and nothing that v1 builds rules one out.
 7. Whether the lead's `done` status should carry the counts the reviewer reports
    (`claims checked`, `code paths`), so that kingpin can check that the lead applied
    the review contract's passes, as it checks the reviewer's coverage table. A
-   count shows that a pass ran, not how well.
+   count shows that a pass ran, not how well. **Decided 2026-12-10, for the Paths
+   pass:** `done` carries the number of code paths and a list of the untested
+   ones, each with the lead's reason, and kingpin shows the person what the pass
+   found. The Claims pass stays unreported: in the 12 runs behind this decision,
+   none of the 12 blocking findings was a wrong claim. 11 were untested paths, and
+   one was a bug on an edge path. See [What done means](#what-done-means).
 8. A full-screen TUI in place of the foreground console. **Decided 2026-12-07:** a
    view built on tuikit opens on a terminal, and `--plain` keeps the console. It
    has one pane of events and a timeline that chooses what the pane shows, rather

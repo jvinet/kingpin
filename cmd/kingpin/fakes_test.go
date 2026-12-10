@@ -118,7 +118,8 @@ func fakeReply(role, prompt string) (string, error) {
 			return "", err
 		}
 		return reply("Added it.", status.DoneStatus{Status: "done", Title: "feat: add the feature", Summary: "Adds feature.txt.",
-			Requirements: []status.Requirement{{Requirement: "the feature exists", Commits: []string{strings.TrimSpace(sha)}, Test: "TestFeature"}}}), nil
+			Requirements: []status.Requirement{{Requirement: "the feature exists", Commits: []string{strings.TrimSpace(sha)}, Test: "TestFeature"}},
+			CodePaths:    new(1), Untested: []status.Untested{}}), nil
 	case role == "lead" && leadStep(prompt) == "clarify":
 		return reply("Plan: add feature.txt.", status.ReadyStatus{Status: "ready"}), nil
 	}

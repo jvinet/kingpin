@@ -160,7 +160,8 @@ func TestDoneWhileAPieceIsOpenIsSentBack(t *testing.T) {
 					case strings.Contains(prompt, "## Step: Implement"):
 						c := w.repo.commit("feat: all of it")
 						return reply("Done.", status.DoneStatus{Status: "done", Title: "feat: X", Summary: "X.",
-							Requirements: []status.Requirement{{Requirement: "X", Commits: []string{c}, Test: "TestX"}}}), false, true
+							Requirements: []status.Requirement{{Requirement: "X", Commits: []string{c}, Test: "TestX"}},
+							CodePaths:    new(3), Untested: []status.Untested{}}), false, true
 					case strings.Contains(prompt, "## kingpin could not accept your status"):
 						return reply("I did them all.", status.KeepStatus{Status: "keep", Pieces: c.keep, Why: "done in my turn"}), false, true
 					}

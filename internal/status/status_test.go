@@ -63,7 +63,7 @@ func parse(t *testing.T, s string) Reply {
 func TestCheckDone(t *testing.T) {
 	r := parse(t, "summary\n```json\n"+`{"status":"done","title":"feat: x","summary":"s","requirements":[`+
 		`{"requirement":"a","commits":["abc1"],"test":"TestA"},`+
-		`{"requirement":"b","commits":[],"no_test":"docs only"}]}`+"\n```")
+		`{"requirement":"b","commits":[],"no_test":"docs only"}],"code_paths":2,"untested_paths":[]}`+"\n```")
 	s, p := CheckDone(r, onBranch("abc1234567"))
 	if len(p) != 0 {
 		t.Fatalf("problems %v", p)
@@ -78,6 +78,54 @@ func TestCheckDone(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("problems %v lack %q", p, want)
 		}
+	}
+}
+
+// A done status reports the lead's Paths pass: a count of the code paths, and
+// the untested ones, each with the lead's reason for leaving it so. kingpin
+// sends back a done with no report, and one whose untested path has no reason.
+func TestCheckDoneReportsThePathsPass(t *testing.T) {
+	done := func(paths string) Reply {
+		return parse(t, "x\n```json\n"+`{"status":"done","title":"feat: x","summary":"s","requirements":[{"requirement":"a","commits":["abc1"],"test":"TestA"}]`+paths+"}\n```")
+	}
+	const (
+		noCount = `done: no "code_paths" count: do the Paths pass over the whole diff, and give the number of new or changed code paths`
+		noList  = `done: no "untested_paths" list: list every code path with no test that fails when it is broken, each with why, and give [] when every path has such a test`
+	)
+	for _, c := range []struct {
+		name, paths string
+		want        []string
+	}{
+		{name: "every path is tested", paths: `,"code_paths":4,"untested_paths":[]`},
+		{name: "no code path", paths: `,"code_paths":0,"untested_paths":[]`},
+		{name: "an untested path with its reason",
+			paths: `,"code_paths":4,"untested_paths":[{"path":"a.go","line":8,"what":"the guard against a nil map","why":"no caller passes one"}]`},
+		{name: "no report", want: []string{noCount, noList}},
+		{name: "no count", paths: `,"untested_paths":[]`, want: []string{noCount}},
+		{name: "no list", paths: `,"code_paths":4`, want: []string{noList}},
+		{name: "a null list", paths: `,"code_paths":4,"untested_paths":null`, want: []string{noList}},
+		{name: "an untested path with no reason", paths: `,"code_paths":4,"untested_paths":[{"path":"a.go","what":"the guard","why":" "}]`,
+			want: []string{`untested_paths[1]: no reason: say in "why" why this path has no test, or give it one first`}},
+		{name: "an untested path that names nothing", paths: `,"code_paths":4,"untested_paths":[{"path":"a.go","what":"the guard","why":"y"},{"why":"y"}]`,
+			want: []string{"untested_paths[2]: no path", "untested_paths[2]: no description of the code path"}},
+		{name: "a list of the wrong shape", paths: `,"code_paths":"four","untested_paths":["a.go"]`,
+			want: []string{
+				`code_paths: a string, where kingpin reads a whole number`,
+				`untested_paths[1]: a string, where kingpin reads an object: {"path": "...", "line": 1, "what": "...", "why": "..."}`,
+				"untested_paths[1]: no path", "untested_paths[1]: no description of the code path",
+				`untested_paths[1]: no reason: say in "why" why this path has no test, or give it one first`,
+			}},
+	} {
+		s, p := CheckDone(done(c.paths), onBranch("abc1234567"))
+		if !slices.Equal(p, c.want) {
+			t.Errorf("%s: problems\n%q, want\n%q", c.name, p, c.want)
+		}
+		if c.name == "an untested path with its reason" && (len(s.Untested) != 1 || s.Untested[0].Where() != "a.go:8" || *s.CodePaths != 4) {
+			t.Errorf("%s: read %+v, %d paths", c.name, s.Untested, *s.CodePaths)
+		}
+	}
+	if got := (Untested{Path: "a.go"}).Where(); got != "a.go" {
+		t.Errorf("a path with no line is at %q", got)
 	}
 }
 
@@ -339,7 +387,7 @@ func TestEveryCheckRunsPastAWrongType(t *testing.T) {
 		},
 		"done": {
 			check: func(r Reply) []string { _, p := CheckDone(r, commits); return p },
-			block: `{"status":"done","title":"feat: x","summary":["s"],"requirements":[{"requirement":"a","commits":["abc1"]}]}`,
+			block: `{"status":"done","title":"feat: x","summary":["s"],"requirements":[{"requirement":"a","commits":["abc1"]}],"code_paths":1,"untested_paths":[]}`,
 			want: []string{
 				`summary: a list, where kingpin reads a string`,
 				`done: no summary`,

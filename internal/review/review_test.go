@@ -241,6 +241,22 @@ func TestPromptCarriesTheContract(t *testing.T) {
 	}
 }
 
+// The lead and the reviewer work to one rule for a path with no test: the
+// lead's bar says what makes an untested path no finding in the words the
+// reviewer's prompt uses.
+func TestTheLeadsBarAndTheReviewShareTheUntestedRule(t *testing.T) {
+	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	const rule = "for example, breaking the path changes nothing a caller can observe, or no input reaches it. That its trigger is unlikely is not a reason."
+	bar := flat(LeadBar("origin/main", "med"))
+	if want := "report your Paths pass: the number of code paths, and each path you leave untested, with your reason. " +
+		"The reviewer ranks an untested path med unless there is a reason it is no finding: " + rule; !strings.HasSuffix(bar, want) {
+		t.Errorf("the lead's bar does not end with the rule:\n%s", bar)
+	}
+	if p := flat(Prompt(PromptInput{Round: 1, BlockOn: "med"})); !strings.Contains(p, "Or say in `why` why it is not a finding: "+rule) {
+		t.Errorf("the reviewer's prompt lacks the rule:\n%s", p)
+	}
+}
+
 // A value of the wrong type does not stop the review's own checks: the
 // reviewer hears of every problem in one correction.
 func TestCheckRunsPastAWrongType(t *testing.T) {

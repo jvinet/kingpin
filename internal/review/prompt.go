@@ -67,7 +67,11 @@ Fix, or delegate the fix of, every problem you find that ranks %s: the
 reviewer checks the same things from a fresh session, and a finding at or above
 that gate costs a whole review round. Then map each requirement of the issue to
 the commits that meet it and the test that shows it, or to your reason for
-having no test.`, Passes("git diff "+base+"...HEAD"), SeverityRules, GateNames(blockOn))
+having no test, and report your Paths pass: the number of code paths, and each
+path you leave untested, with your reason. The reviewer ranks an untested path
+med unless there is a reason it is no finding: for example, breaking the path
+changes nothing a caller can observe, or no input reaches it. That its trigger
+is unlikely is not a reason.`, Passes("git diff "+base+"...HEAD"), SeverityRules, GateNames(blockOn))
 }
 
 // PromptInput is what the reviewer's prompt is built from.

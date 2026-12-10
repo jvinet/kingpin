@@ -101,8 +101,20 @@ const (
 		" \"requirements\": [\n" +
 		"   {\"requirement\": \"one requirement of the issue\", \"commits\": [\"<sha>\"], \"test\": \"the test that shows it\"},\n" +
 		"   {\"requirement\": \"...\", \"commits\": [\"<sha>\"], \"no_test\": \"why it has no test\"}],\n" +
+		" \"code_paths\": 7,\n" +
+		" \"untested_paths\": [\n" +
+		"   {\"path\": \"dir/file.go\", \"line\": 88, \"what\": \"a code path with no test that fails when it is broken\",\n" +
+		"    \"why\": \"why it has none\"}],\n" +
 		" \"decisions\": [{\"decision\": \"...\", \"why\": \"...\"}]}\n" +
 		"```"
+
+	// doneShape is done's block, with what its report of the Paths pass
+	// means: a later prompt in Implement shows the block without the bar
+	// that asks for the pass.
+	doneShape = doneBlock + "\n\n" +
+		"`code_paths` and `untested_paths` report your Paths pass over the whole diff:\n" +
+		"the number of new or changed code paths, and each one with no test that fails\n" +
+		"when it is broken. Give `[]` when every path has such a test."
 
 	reportBlock = "```json\n" +
 		"{\"status\": \"done\", \"commits\": [\"<sha>\"],\n" +
@@ -323,10 +335,11 @@ func (l *Loop) implementPrompt() string {
 	} else {
 		b.WriteString("\n\nThen end your turn with `done`:\n\n")
 	}
-	b.WriteString(doneBlock + "\n\n" +
+	b.WriteString(doneShape + "\n\n" +
 		"Every commit you name must be on this branch. kingpin puts the summary, the\n" +
 		"requirement map and the decisions in the pull request's description, where the\n" +
-		"reviewer checks them against the issue and the code.")
+		"reviewer checks them against the issue and the code. It shows the person\n" +
+		"running the run what your Paths pass found.")
 	if n > 0 {
 		b.WriteString("\n\n" + l.pieceAsk(n, true, nil))
 	} else {
@@ -403,7 +416,7 @@ func (l *Loop) endsStep() string {
 		if l.asking() > 0 {
 			return ""
 		}
-		name, block = status.Done, doneBlock
+		name, block = status.Done, doneShape
 	case StepCheckFix, StepFix:
 		name, block = status.Fixed, l.fixedShape(l.st.Step)
 	default:

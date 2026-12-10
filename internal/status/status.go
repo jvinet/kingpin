@@ -164,12 +164,34 @@ type Requirement struct {
 	NoTest      string   `json:"no_test,omitempty"`
 }
 
-// DoneStatus ends Implement.
+// Untested is a new or changed code path that no test fails on when the path
+// is broken, and the lead's reason for leaving it so.
+type Untested struct {
+	Path string `json:"path"`
+	Line int    `json:"line,omitempty"`
+	What string `json:"what"`
+	Why  string `json:"why"`
+}
+
+// Where is `path:line`.
+func (u Untested) Where() string {
+	if u.Line > 0 {
+		return u.Path + ":" + strconv.Itoa(u.Line)
+	}
+	return u.Path
+}
+
+// DoneStatus ends Implement. CodePaths and Untested are what the lead's own
+// Paths pass found, which it does before it ends with done: the number of
+// code paths the change adds or changes, and each one with no test that fails
+// when it is broken. Both are nil in a run recorded before 2026-12-10.
 type DoneStatus struct {
 	Status       string        `json:"status"`
 	Title        string        `json:"title"`
 	Summary      string        `json:"summary"`
 	Requirements []Requirement `json:"requirements"`
+	CodePaths    *int          `json:"code_paths"`
+	Untested     []Untested    `json:"untested_paths"`
 	Decisions    []Decision    `json:"decisions,omitempty"`
 }
 
@@ -389,6 +411,16 @@ func Numbers(pieces []int) string {
 // CheckDone validates a done status. Every commit it names must be on the
 // branch, and every requirement must name a test or give a reason. kingpin
 // cannot check that the map covers the issue: the reviewer does that.
+//
+// The status reports the lead's Paths pass: a count of the code paths, and a
+// list of the untested ones, each with the lead's reason. kingpin checks that
+// both are there, which shows that the pass ran, not how well. In the 12
+// magellan runs of 2026-12-09 and 12-10, the lead's last reply in Implement
+// said what the pass found only in prose, when it said it at all. The 5 leads
+// that wrote that every code path had a test were ready in round 1. The 2
+// that named untested paths and left them both needed a second round. Of the
+// 5 that reported a few mutation checks and no pass over the paths, 3 needed
+// one.
 func CheckDone(r Reply, commits Commits) (DoneStatus, []string) {
 	var s DoneStatus
 	shape := r.Decode(&s)
@@ -403,6 +435,24 @@ func CheckDone(r Reply, commits Commits) (DoneStatus, []string) {
 		p = append(p, "done: no requirements: map each requirement in the issue to its commits and test")
 	}
 	p = append(p, checkRequirements(s.Requirements, commits)...)
+	if s.CodePaths == nil {
+		p = append(p, `done: no "code_paths" count: do the Paths pass over the whole diff, and give the number of new or changed code paths`)
+	}
+	if s.Untested == nil {
+		p = append(p, `done: no "untested_paths" list: list every code path with no test that fails when it is broken, each with why, and give [] when every path has such a test`)
+	}
+	for i, u := range s.Untested {
+		n := i + 1
+		if strings.TrimSpace(u.Path) == "" {
+			p = append(p, fmt.Sprintf("untested_paths[%d]: no path", n))
+		}
+		if strings.TrimSpace(u.What) == "" {
+			p = append(p, fmt.Sprintf("untested_paths[%d]: no description of the code path", n))
+		}
+		if strings.TrimSpace(u.Why) == "" {
+			p = append(p, fmt.Sprintf(`untested_paths[%d]: no reason: say in "why" why this path has no test, or give it one first`, n))
+		}
+	}
 	return s, shape.Problems(append(p, checkDecisions(s.Decisions)...))
 }
 
