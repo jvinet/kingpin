@@ -498,7 +498,7 @@ lead's hand-off to the sidekick looks like this:
 | lead | `keep` | why the lead keeps the piece kingpin asked it to brief, and optionally which pieces it keeps (`pieces`) | logs the decision at once, and asks for the next piece's brief ([Delegation](#delegation)) |
 | lead | `ready` | its decisions, and with a sidekick bound, who does each piece of the plan (`work`), in the order of the work: the sidekick, or the lead, which says why it keeps the piece. The reply's text is the plan | logs who does each piece ([Delegation](#delegation)), and starts Implement |
 | lead | `done` | a PR title, a summary, the requirement map, its decisions | publishes |
-| lead | `fixed` | a map from each failing check or finding to the commit that fixes it, or to the reason for rejecting it | pushes and posts the map |
+| lead | `fixed` | a map from each failing check or finding to the commit that fixes it, to the PR's description when its fix is there, or to the reason for rejecting it; and when the description changes, its corrected summary and requirement map | pushes, corrects the description, and posts the map ([Correcting the description](#correcting-the-description)) |
 | sidekick | `done`, `blocked` or `failed` | its commits, what it verified and how, its question when blocked | gives the reply to the lead as the report |
 | reviewer | `reviewed` | the findings with their severities, the coverage table, the `claims checked` and `code paths` counts | validates them, posts the review, computes the verdict |
 
@@ -1237,7 +1237,9 @@ pushback allowed), and evaluation decides (see
 7. **Fix.** If any finding is at or above `--block-on`: lead turns with those
    findings. The lead checks each finding against the code, fixes it or delegates
    the fix, and ends with `fixed`. kingpin pushes, and posts the map as the round's
-   fix comment.
+   fix comment. A `fixed` status can also correct the PR's description, which
+   kingpin then writes again (see
+   [Correcting the description](#correcting-the-description)).
 8. Back to step 5.
 
 A round is one review. The loop stops:
@@ -1245,7 +1247,7 @@ A round is one review. The loop stops:
 - on a ready verdict;
 - at `--max-rounds` (default 3), after that round's review: it does not start a fix
   that no review would check, which is where ship_issue.py stops too;
-- on a fix that pushed nothing;
+- on a fix that pushed nothing, unless it fixed a finding in the PR's description;
 - on a reply that fails validation twice;
 - on a check still failing after `--max-check-fixes` fixes in a row (default 2);
 - on checks still pending at the bound after a review with no blocking finding;
@@ -1304,7 +1306,9 @@ as ship_issue.py's own resume command does.
   does: its first turn tells it that it did not write the code, and to read the
   diff first.
 - kingpin leaves the PR body as it is, with one addition: decisions from the lead's
-  questions go under `## Decisions`.
+  questions go under `## Decisions`. So a fix cannot correct the description here,
+  as it can in a run that opened its PR: kingpin sends such a correction back, and
+  a finding about the description is for a person.
 
 ### The review contract
 
@@ -1334,6 +1338,50 @@ does not close it: if the next reviewer still finds the problem in the code, the
 finding blocks again. So a disagreement between the lead and the reviewer stops the
 run, on a fix that pushes nothing or at `--max-rounds`, and a person settles it,
 with the worktree and both sessions still there.
+
+### Correcting the description
+
+The reviewer's Claims pass checks the PR's description against the code, and the
+severity rules say that a text-only finding is fixed whatever its rank. But kingpin
+writes the description, from `done`'s summary and requirement map, and the lead
+cannot edit it. Until 2026-12-10 a `fixed` status had no word for what the
+description should say, so it stayed as `done` wrote it. Of the 53 findings of 12
+magellan runs on 2026-12-09 and 12-10, 11 were about the description alone, and 5
+more named it beside a comment or a doc; all 16 ranked low. The three reviews of
+[magellan PR 1435](https://github.com/pinpredict/magellan/pull/1435) each reported
+the same wrong sentence in it, and the PR merged with it. In four other runs the
+description went stale after a fix round: a count of tests that the fix had added
+to, or a sentence about a gap that it had closed.
+
+So a fix corrects the description in its status:
+
+- **`fixed` carries the corrected text.** A `summary`, a `requirements` map, or
+  both, each whole. kingpin puts them in place of `done`'s, writes the description
+  again around them (the issue, the decisions and its last line are kingpin's own),
+  says so in its output and in the fix comment, and keeps the corrected `done` in
+  `run.json`. The fix prompt says when to send them: when a finding is about the
+  description, or when the fix makes a sentence or a row of it untrue. The prompt
+  of a check fix says it too.
+- **An entry can name the description.** The entry of a finding whose fix is in
+  the description alone has `"description": true` in place of a commit. A fix
+  that made no commit goes on to the next round when such an entry answers a
+  finding kingpin asked about, since the next review reads the description again.
+  A fix that only rejects still stops for a person, and kingpin writes its
+  correction of the description first.
+- **kingpin sends back a correction it cannot take:** a `summary` that holds the
+  parts kingpin writes itself, as when the lead read the description and sent all
+  of it back; a `"description": true` beside a summary and a map that change
+  nothing, or on a failing check, which no description fixes; and any of the three
+  in `kingpin review`, where the description is a person's (see
+  [Reviewing an existing PR](#reviewing-an-existing-pr-kingpin-review-pr)).
+- **kingpin writes the whole description again** from the run's state, as Publish
+  does. What a person changed in it by hand since Publish is lost; GitHub keeps
+  the description's history.
+
+The run's state takes the correction only as the fix's end is saved. So a loop
+that is killed after it wrote the description finds the same correction to make
+when it resumes, and writes nothing, because the description is already that one.
+`TestKillAtEveryPoint` kills the loop before and after the write.
 
 ### What done means
 

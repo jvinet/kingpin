@@ -173,20 +173,33 @@ type DoneStatus struct {
 	Decisions    []Decision    `json:"decisions,omitempty"`
 }
 
-// Fix maps one failing check or finding to the commit that fixes it, or to
-// the reason for rejecting it.
+// Fix maps one failing check or finding to the commit that fixes it, to the
+// pull request's description, when the fix is the status's correction of it,
+// or to the reason for rejecting it.
 type Fix struct {
-	Item     string `json:"item"`
-	Commit   string `json:"commit,omitempty"`
-	Rejected string `json:"rejected,omitempty"`
-	Note     string `json:"note,omitempty"`
+	Item        string `json:"item"`
+	Commit      string `json:"commit,omitempty"`
+	Description bool   `json:"description,omitempty"`
+	Rejected    string `json:"rejected,omitempty"`
+	Note        string `json:"note,omitempty"`
 }
 
-// FixedStatus ends a fix.
+// FixedStatus ends a fix. Summary and Requirements correct the pull request's
+// description, which the lead cannot edit: each takes the place of the one
+// done gave. A fix sends them when a finding is about the description, or
+// when the fix made the description untrue.
 type FixedStatus struct {
-	Status    string     `json:"status"`
-	Fixes     []Fix      `json:"fixes"`
-	Decisions []Decision `json:"decisions,omitempty"`
+	Status       string        `json:"status"`
+	Fixes        []Fix         `json:"fixes"`
+	Summary      string        `json:"summary,omitempty"`
+	Requirements []Requirement `json:"requirements,omitempty"`
+	Decisions    []Decision    `json:"decisions,omitempty"`
+}
+
+// Describes reports whether the status corrects the pull request's
+// description.
+func (s FixedStatus) Describes() bool {
+	return strings.TrimSpace(s.Summary) != "" || len(s.Requirements) > 0
 }
 
 // Verification is something the sidekick checked, and how.
@@ -389,7 +402,15 @@ func CheckDone(r Reply, commits Commits) (DoneStatus, []string) {
 	if len(s.Requirements) == 0 {
 		p = append(p, "done: no requirements: map each requirement in the issue to its commits and test")
 	}
-	for i, req := range s.Requirements {
+	p = append(p, checkRequirements(s.Requirements, commits)...)
+	return s, shape.Problems(append(p, checkDecisions(s.Decisions)...))
+}
+
+// checkRequirements validates a requirement map, and writes each commit it
+// names in full.
+func checkRequirements(reqs []Requirement, commits Commits) []string {
+	var p []string
+	for i, req := range reqs {
 		n := i + 1
 		if strings.TrimSpace(req.Requirement) == "" {
 			p = append(p, fmt.Sprintf("requirements[%d]: no requirement", n))
@@ -406,12 +427,13 @@ func CheckDone(r Reply, commits Commits) (DoneStatus, []string) {
 			req.Commits[j] = full
 		}
 	}
-	return s, shape.Problems(append(p, checkDecisions(s.Decisions)...))
+	return p
 }
 
 // CheckFixed validates a fixed status: every item kingpin asked about has an
-// entry, and every entry has a commit on the branch or a reason for rejecting
-// it.
+// entry, and every entry has a commit on the branch, a reason for rejecting
+// it, or the description as the place of its fix, which the status then
+// corrects. A requirement map it sends is held to what done's is.
 func CheckFixed(r Reply, items []string, commits Commits) (FixedStatus, []string) {
 	var s FixedStatus
 	shape := r.Decode(&s)
@@ -421,7 +443,7 @@ func CheckFixed(r Reply, items []string, commits Commits) (FixedStatus, []string
 		f := &s.Fixes[i]
 		seen[f.Item] = true
 		switch {
-		case f.Commit == "" && strings.TrimSpace(f.Rejected) == "":
+		case f.Commit == "" && !f.Description && strings.TrimSpace(f.Rejected) == "":
 			p = append(p, fmt.Sprintf("fixes: %q has neither a commit nor a reason for rejecting it", f.Item))
 		case f.Commit != "":
 			full, ok := commits(f.Commit)
@@ -431,12 +453,16 @@ func CheckFixed(r Reply, items []string, commits Commits) (FixedStatus, []string
 				f.Commit = full
 			}
 		}
+		if f.Description && !s.Describes() {
+			p = append(p, fmt.Sprintf("fixes: %q is fixed in the description, and the status has neither the \"summary\" nor the \"requirements\" that correct it", f.Item))
+		}
 	}
 	for _, it := range items {
 		if !seen[it] {
 			p = append(p, fmt.Sprintf("fixes: no entry for %q", it))
 		}
 	}
+	p = append(p, checkRequirements(s.Requirements, commits)...)
 	return s, shape.Problems(append(p, checkDecisions(s.Decisions)...))
 }
 

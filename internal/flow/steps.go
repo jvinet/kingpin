@@ -763,10 +763,12 @@ func names(checks []review.CheckRun) []string {
 	return out
 }
 
-func (l *Loop) fixedCheck(ctx context.Context, items []string) func(status.Reply) []string {
+// fixedCheck checks a fixed status for items, the failing checks and the
+// findings a fix is for. findings are the findings among them.
+func (l *Loop) fixedCheck(ctx context.Context, items, findings []string) func(status.Reply) []string {
 	return func(r status.Reply) []string {
-		_, p := status.CheckFixed(r, items, l.commits(ctx))
-		return p
+		fs, p := status.CheckFixed(r, items, l.commits(ctx))
+		return append(p, l.checkDescription(fs, findings)...)
 	}
 }
 
@@ -777,7 +779,7 @@ func (l *Loop) checkFix(ctx context.Context) error {
 		step:     StepCheckFix,
 		terminal: status.Fixed,
 		purpose:  "fix the failing checks (" + strings.Join(items, ", ") + "), and end with fixed",
-		check:    l.fixedCheck(ctx, items),
+		check:    l.fixedCheck(ctx, items, nil),
 	})
 	if err != nil {
 		return err
@@ -804,7 +806,10 @@ func (l *Loop) fix(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var items []string
+	var items, findings []string
+	for _, f := range rev.Findings {
+		findings = append(findings, f.ID)
+	}
 	for _, f := range rev.Blocking(l.st.Limits.BlockOn) {
 		items = append(items, f.ID)
 	}
@@ -813,7 +818,7 @@ func (l *Loop) fix(ctx context.Context) error {
 		step:     StepFix,
 		terminal: status.Fixed,
 		purpose:  fmt.Sprintf("fix round %d's findings (%s), and end with fixed", l.st.Round, strings.Join(items, ", ")),
-		check:    l.fixedCheck(ctx, items),
+		check:    l.fixedCheck(ctx, items, findings),
 	})
 	if err != nil {
 		return err
@@ -828,9 +833,13 @@ func (l *Loop) fix(ctx context.Context) error {
 	})
 }
 
-// pushFix pushes a fix and posts its map as a comment. A fix that made no
-// commit is still posted, for its rejections, and stops the run: the lead and
-// the reviewer disagree, and a person settles it.
+// pushFix pushes a fix, corrects the pull request's description with the
+// summary and the requirement map the fix sends, if any, and posts the fix's
+// map as a comment. A fix that made no commit is still posted, for its
+// rejections, and stops the run: the lead and the reviewer disagree, and a
+// person settles it. It does not stop when the description is where the fix
+// of one of its items is, and the fix changed it: the next review reads the
+// description again.
 func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []string, kind, title string, advance func()) error {
 	l.addDecisions(fs.Decisions)
 	// The fix's own turn names its comment, so a fix after a resume is not
@@ -841,24 +850,41 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 		return err
 	}
 	from := l.st.FixBase
-	if head == from {
-		body := review.RenderFix(l.st.ID, l.st.Round, kind, title+": nothing pushed", fs, "", "")
-		if err := l.postOnce(ctx, l.st.Round, kind, body); err != nil {
+	done, described := l.corrected(fs)
+	// The fix of an item kingpin asked about is in the description: the item
+	// is then a finding, and the description changes by the fix
+	// (checkDescription).
+	inDescription := slices.ContainsFunc(fs.Fixes, func(f status.Fix) bool {
+		return f.Description && slices.Contains(items, f.Item)
+	})
+	pushed := head != from
+	if pushed {
+		if err := l.push(ctx, head); err != nil {
 			return err
 		}
+	} else {
+		title += ": nothing pushed"
+		from, head = "", ""
+	}
+	if done != nil {
+		if err := l.describe(ctx, done, described); err != nil {
+			return err
+		}
+	}
+	body := review.RenderFix(l.st.ID, l.st.Round, kind, title, fs, from, head, described)
+	if err := l.postOnce(ctx, l.st.Round, kind, body); err != nil {
+		return err
+	}
+	if done != nil {
+		l.st.Done = done
+	}
+	if !pushed && !inDescription {
 		l.st.Turn, l.st.CleanAsked = nil, false
 		l.st.LeadInput = nothingPushedPrompt(items)
 		if err := l.save(); err != nil {
 			return err
 		}
 		return stopf("the lead's fix made no commit, so nothing was pushed (%s rejected); a person settles it", plural(len(items), "item", "items"))
-	}
-	if err := l.push(ctx, head); err != nil {
-		return err
-	}
-	body := review.RenderFix(l.st.ID, l.st.Round, kind, title, fs, from, head)
-	if err := l.postOnce(ctx, l.st.Round, kind, body); err != nil {
-		return err
 	}
 	advance()
 	l.st.Failing, l.st.FixBase = nil, ""

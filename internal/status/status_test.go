@@ -96,6 +96,42 @@ func TestCheckFixed(t *testing.T) {
 	}
 }
 
+// A fixed status corrects the pull request's description with a summary and
+// a requirement map, and an entry can name the description as the place of
+// its fix. The map is held to what done's is: a test or a reason for each
+// requirement, and commits that are on the branch, which are written in full.
+func TestCheckFixedCorrectsTheDescription(t *testing.T) {
+	commits := onBranch("abc1234567")
+	block := func(js string) Reply { return parse(t, "x\n```json\n"+js+"\n```") }
+	fs, p := CheckFixed(block(`{"status":"fixed","fixes":[{"item":"R1-F1","description":true}],"summary":"s",
+		"requirements":[{"requirement":"a","commits":["abc1"],"test":"TestA"}]}`), []string{"R1-F1"}, commits)
+	if len(p) != 0 || !fs.Fixes[0].Description || fs.Summary != "s" || fs.Requirements[0].Commits[0] != "abc1234567" || !fs.Describes() {
+		t.Fatalf("problems %v, status %+v", p, fs)
+	}
+	if fs, p := CheckFixed(block(`{"status":"fixed","fixes":[{"item":"R1-F1","commit":"abc1"}]}`), []string{"R1-F1"}, commits); len(p) != 0 || fs.Describes() {
+		t.Fatalf("a fix with no correction: problems %v, describes %v", p, fs.Describes())
+	}
+	if fs, p := CheckFixed(block(`{"status":"fixed","fixes":[{"item":"R1-F1","commit":"abc1"}],"summary":" \n"}`), []string{"R1-F1"}, commits); len(p) != 0 || fs.Describes() {
+		t.Fatalf("a blank summary: problems %v, describes %v", p, fs.Describes())
+	}
+	for name, c := range map[string]struct{ js, want string }{
+		"an entry with no correction beside it": {`{"status":"fixed","fixes":[{"item":"R1-F1","description":true}]}`,
+			`fixes: "R1-F1" is fixed in the description, and the status has neither the "summary" nor the "requirements" that correct it`},
+		"an entry beside the map alone": {`{"status":"fixed","fixes":[{"item":"R1-F1","description":true}],"requirements":[{"requirement":"a","no_test":"prose"}]}`, ""},
+		"a requirement with no test": {`{"status":"fixed","fixes":[{"item":"R1-F1","commit":"abc1"}],"requirements":[{"requirement":"a","commits":["abc1"]}]}`,
+			`requirements[1]: name the test that shows it, or give the reason it has none in no_test`},
+		"a commit that is not on the branch": {`{"status":"fixed","fixes":[{"item":"R1-F1","commit":"abc1"}],"requirements":[{"requirement":"a","commits":["fff"],"test":"TestA"}]}`,
+			`requirements[1]: commit "fff" is not on this branch`},
+		"a requirement with no text": {`{"status":"fixed","fixes":[{"item":"R1-F1","commit":"abc1"}],"requirements":[{"test":"TestA"}]}`,
+			`requirements[1]: no requirement`},
+	} {
+		_, p := CheckFixed(block(c.js), []string{"R1-F1"}, commits)
+		if c.want == "" && len(p) != 0 || c.want != "" && (len(p) != 1 || p[0] != c.want) {
+			t.Errorf("%s: problems %q, want %q", name, p, c.want)
+		}
+	}
+}
+
 func TestCheckQuestionsAndReport(t *testing.T) {
 	r := parse(t, "x\n```json\n"+`{"status":"questions","questions":[{"question":"q","options":["a","b"],"recommendation":"a","cost":"maybe"}]}`+"\n```")
 	if _, p := CheckQuestions(r); len(p) != 1 || !strings.Contains(p[0], "cost") {

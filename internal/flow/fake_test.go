@@ -554,6 +554,9 @@ type script struct {
 	findings map[int][]review.Finding
 	round    int
 	fixRound string
+	// describe: the lead's fix of a review's findings corrects the pull
+	// request's description too, as a fix that changed what it says.
+	describe bool
 	// override replaces the script for one role's replies when it returns ok.
 	override func(role, prompt string) (reply string, block, ok bool)
 }
@@ -686,7 +689,11 @@ func (sc *script) lead(prompt string) string {
 				fixes = append(fixes, status.Fix{Item: m[1], Commit: c[:10]})
 			}
 		}
-		return reply("Fixed.", status.FixedStatus{Status: "fixed", Fixes: fixes})
+		fs := status.FixedStatus{Status: "fixed", Fixes: fixes}
+		if sc.describe {
+			fs.Summary = "Makes X work, and round " + sc.fixRound + "'s fix."
+		}
+		return reply("Fixed.", fs)
 	case "Step: fix failing checks", "failing checks (":
 		c := sc.w.repo.commit(fmt.Sprintf("fix: checks %d", len(sc.w.repo.shas())))
 		var fixes []status.Fix

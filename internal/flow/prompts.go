@@ -104,26 +104,60 @@ const (
 		" \"decisions\": [{\"decision\": \"...\", \"why\": \"...\"}]}\n" +
 		"```"
 
-	fixedChecksBlock = "```json\n" +
-		"{\"status\": \"fixed\", \"fixes\": [\n" +
-		"  {\"item\": \"<check name>\", \"commit\": \"<sha>\", \"note\": \"...\"},\n" +
-		"  {\"item\": \"<check name>\", \"rejected\": \"why, with the evidence\"}]}\n" +
-		"```"
-
-	// Its items are placeholders, not IDs: a later prompt in the step does
-	// not list the findings, and an example ID could name a finding that
-	// does not exist.
-	fixedFindingsBlock = "```json\n" +
-		"{\"status\": \"fixed\", \"fixes\": [\n" +
-		"  {\"item\": \"<finding ID>\", \"commit\": \"<sha>\", \"note\": \"...\"},\n" +
-		"  {\"item\": \"<finding ID>\", \"rejected\": \"why the finding is wrong, with the evidence\"}]}\n" +
-		"```"
-
 	reportBlock = "```json\n" +
 		"{\"status\": \"done\", \"commits\": [\"<sha>\"],\n" +
 		" \"verified\": [{\"what\": \"...\", \"how\": \"the command you ran, and what it printed\"}]}\n" +
 		"```"
 )
+
+// fixedShape is the status block that ends a fix of the review's findings
+// (StepFix) or of failing checks (StepCheckFix). Its items are placeholders,
+// not IDs: a later prompt in the step does not list the findings, and an
+// example ID could name a finding that does not exist.
+//
+// In a run whose pull request kingpin opened, the block and the lines under
+// it say how the status corrects the description, which the lead cannot
+// edit. Before this a fixed status had no word for it, and the description
+// stayed as done wrote it. Of the 53 findings of 12 magellan runs on
+// 2026-12-09 and 12-10, 11 were about the description alone: one pull
+// request's reviews reported the same wrong sentence in each of three
+// rounds, and it merged with it, and four others' descriptions went stale
+// after a fix round. Only a finding can be fixed in the description, so a
+// check fix is not offered that entry.
+func (l *Loop) fixedShape(step string) string {
+	item, rejected := "<finding ID>", "why the finding is wrong, with the evidence"
+	if step == StepCheckFix {
+		item, rejected = "<check name>", "why, with the evidence"
+	}
+	described := l.st.Done != nil && l.st.PR != nil
+	var b strings.Builder
+	b.WriteString("```json\n{\"status\": \"fixed\", \"fixes\": [\n")
+	fmt.Fprintf(&b, "  {\"item\": %q, \"commit\": \"<sha>\", \"note\": \"...\"},\n", item)
+	if described && step == StepFix {
+		fmt.Fprintf(&b, "  {\"item\": %q, \"description\": true, \"note\": \"...\"},\n", item)
+	}
+	fmt.Fprintf(&b, "  {\"item\": %q, \"rejected\": %q}]", item, rejected)
+	if !described {
+		b.WriteString("}\n```")
+		return b.String()
+	}
+	b.WriteString(",\n" +
+		" \"summary\": \"the corrected description, when it changes\",\n" +
+		" \"requirements\": [{\"requirement\": \"...\", \"commits\": [\"<sha>\"], \"test\": \"...\"}]}\n" +
+		"```\n\n")
+	fmt.Fprintf(&b, "`summary` and `requirements` correct the pull request's description, which\n"+
+		"kingpin wrote from your `done` and you cannot edit. Send them only when a\n"+
+		"finding is about the description, or when your fix makes a sentence or a row of\n"+
+		"it untrue (a count of tests, a name, a commit): `summary` is the whole text\n"+
+		"above its Requirements heading, as it now reads, and `requirements` is the\n"+
+		"whole map. Read the description as it stands with `gh pr view %d`.", l.st.PR.Number)
+	if step == StepFix {
+		b.WriteString(" A finding\n" +
+			"that is fixed there alone has `\"description\": true` in its entry, in place of\n" +
+			"a commit.")
+	}
+	return b.String()
+}
 
 // reportShape shows the sidekick's status block again.
 const reportShape = "End your reply with your report, then its status, `done`, `blocked` or\n" +
@@ -370,10 +404,8 @@ func (l *Loop) endsStep() string {
 			return ""
 		}
 		name, block = status.Done, doneBlock
-	case StepCheckFix:
-		name, block = status.Fixed, fixedChecksBlock
-	case StepFix:
-		name, block = status.Fixed, fixedFindingsBlock
+	case StepCheckFix, StepFix:
+		name, block = status.Fixed, l.fixedShape(l.st.Step)
 	default:
 		return ""
 	}
@@ -470,7 +502,7 @@ func (l *Loop) checkFixPrompt() string {
 		"Make the narrowest change that fixes each failure. Do not restructure, rename,\n" +
 		"extend or improve anything else.\n\n" +
 		"Then end your turn with `fixed`: one entry for each failing check, by its name.\n\n" +
-		fixedChecksBlock + "\n\n" +
+		l.fixedShape(StepCheckFix) + "\n\n" +
 		"You can still end with ")
 	b.WriteString(strings.Replace(l.allowed(status.Fixed), "`fixed`, ", "", 1) + ".")
 	return b.String()
@@ -519,7 +551,7 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	if len(v.Failing) > 0 {
 		b.WriteString(", and\none for each failing check, by its name")
 	}
-	b.WriteString(".\n\n" + fixedFindingsBlock + "\n\nYou can still end with ")
+	b.WriteString(".\n\n" + l.fixedShape(StepFix) + "\n\nYou can still end with ")
 	b.WriteString(strings.Replace(l.allowed(status.Fixed), "`fixed`, ", "", 1) + ".")
 	return b.String()
 }
@@ -718,7 +750,7 @@ func correctionPrompt(problems []string, shape string) string {
 }
 
 func uncommittedPrompt(porcelain, terminal string) string {
-	return fmt.Sprintf("## Uncommitted changes\n\nkingpin pushes only commits, and the worktree has changes that are not\ncommitted:\n\n```\n%s\n```\n\nCommit what belongs to the change, and remove what does not, such as a scratch\nfile or a build output that is not ignored. Then end your turn with `%s` again.", porcelain, terminal)
+	return fmt.Sprintf("## Uncommitted changes\n\nkingpin pushes only commits, and the worktree has changes that are not\ncommitted:\n\n```\n%s\n```\n\nCommit what belongs to the change, and remove what does not, such as a scratch\nfile or a build output that is not ignored. Then end your turn with `%s` again,\nwith its whole status block: kingpin reads the new status in place of the last\none.", porcelain, terminal)
 }
 
 func nothingPushedPrompt(items []string) string {

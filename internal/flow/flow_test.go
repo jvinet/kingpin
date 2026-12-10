@@ -608,6 +608,7 @@ func TestKillAtEveryPoint(t *testing.T) {
 	setup := func(w *world) *run.Dir {
 		w.agent.delegate = true
 		w.agent.question = status.Cheap
+		w.agent.describe = true
 		failedOnce := map[string]bool{}
 		w.gh.checksFor = func(sha string, since time.Duration) []review.CheckRun {
 			if since < time.Minute {
@@ -632,6 +633,9 @@ func TestKillAtEveryPoint(t *testing.T) {
 		st := mustLoop(t, w, d)
 		if st.Status != run.Ended || st.Round != 2 || st.CheckFixSeq != 1 || st.Tasks != 1 {
 			t.Fatalf("baseline: %s %q round %d check fixes %d tasks %d", st.Status, st.Reason, st.Round, st.CheckFixSeq, st.Tasks)
+		}
+		if body := w.gh.prs[0].Body; !strings.HasPrefix(body, "Makes X work, and round 1's fix.\n") {
+			t.Fatalf("baseline: the fix did not correct the description:\n%s", body)
 		}
 		baseline = w
 	})
@@ -673,6 +677,15 @@ func TestKillAtEveryPoint(t *testing.T) {
 				}
 				if got, want := strings.Join(w.repo.shas(), " "), strings.Join(baseline.repo.shas(), " "); got != want {
 					t.Errorf("commits %s, baseline %s", got, want)
+				}
+				if got, want := w.gh.prs[0].Body, baseline.gh.prs[0].Body; got != want {
+					t.Errorf("the description is\n%s\nbaseline\n%s", got, want)
+				}
+				if w.gh.edits != baseline.gh.edits {
+					t.Errorf("the description was edited %d times, baseline %d", w.gh.edits, baseline.gh.edits)
+				}
+				if got, want := w.state(d).Done.Summary, baseline.state(d).Done.Summary; got != want {
+					t.Errorf("run.json's summary is %q, baseline %q", got, want)
 				}
 				if w.removed != 1 {
 					t.Errorf("worktree removed %d times", w.removed)

@@ -132,14 +132,23 @@ func RenderReview(in Input) string {
 }
 
 // RenderFix renders a fix comment: the map from each finding or failing check
-// to the commit that fixes it, or to the reason for rejecting it.
-func RenderFix(run string, round int, kind string, title string, fixed status.FixedStatus, from, to string) string {
+// to the commit that fixes it, to the pull request's description, or to the
+// reason for rejecting it. described is what kingpin corrected in the
+// description with the fix's own text, "" when nothing.
+func RenderFix(run string, round int, kind string, title string, fixed status.FixedStatus, from, to, described string) string {
 	var b strings.Builder
 	b.WriteString(Marker(run, round, kind) + "\n")
 	fmt.Fprintf(&b, "## %s\n\n| Item | Resolution |\n|---|---|\n", title)
 	for _, f := range fixed.Fixes {
-		res := "fixed in " + short(f.Commit)
-		if f.Commit == "" {
+		var res string
+		switch {
+		case f.Commit != "" && f.Description:
+			res = "fixed in " + short(f.Commit) + " and in the description"
+		case f.Commit != "":
+			res = "fixed in " + short(f.Commit)
+		case f.Description:
+			res = "fixed in the description"
+		default:
 			res = "rejected: " + cell(f.Rejected, true)
 		}
 		if strings.TrimSpace(f.Note) != "" {
@@ -149,6 +158,9 @@ func RenderFix(run string, round int, kind string, title string, fixed status.Fi
 	}
 	if from != "" && to != "" {
 		fmt.Fprintf(&b, "\nPushed `%s..%s`. The next review checks each fix against the code, not against this comment.\n", short(from), short(to))
+	}
+	if described != "" {
+		fmt.Fprintf(&b, "\nkingpin corrected the pull request's description with the lead's text: %s.\n", described)
 	}
 	return b.String()
 }
