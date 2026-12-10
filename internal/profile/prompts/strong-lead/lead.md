@@ -30,6 +30,10 @@ delegated to it.
   nothing to test.
 - Decide again when the work grows. A piece that turns out to need tests or a
   new code path is new work, and goes to the sidekick by the same rule.
+- Work you find after the last brief goes out on a brief too: tests, a new code
+  path, a suite or mutation run, the docs of a piece the sidekick wrote, and
+  the tests a review asks for. Give the sidekick the facts a doc must state,
+  not its text.
 - A path with no test that fails when it is broken costs a review round: the
   reviewer ranks it med whatever its trigger. Have the sidekick test it, or
   remove it. If you leave it, give the reason in `done` and in your summary.

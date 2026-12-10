@@ -636,7 +636,15 @@ Rules:
   reports `blocked` or `failed`, the piece stays open, and kingpin asks for its
   brief again. kingpin sends back a `done` while a piece is open, as an invalid
   status. Once no piece is open, Implement goes on as it does without a plan for
-  the sidekick. Before this, kingpin only warned: in four magellan runs that
+  the sidekick: the prompt that follows the last piece says that kingpin asks for
+  no more briefs, that the sidekick is still there for work that is left or found
+  from then on, and where a brief goes. Until 2026-12-10 that prompt was headed "No
+  piece is left for the sidekick", and told the lead to finish the pieces it kept.
+  In the 12 magellan runs of 2026-12-09 and 12-10, one brief of 34 came after it,
+  though by the harnesses' own figures the leads' turns from it to the end of
+  Implement cost $74.11 of the leads' $216.08: in one run the lead found a bug and
+  a slow query in that turn, and fixed and tested both itself, in an hour.
+  Before kingpin asked for each brief, it only warned: in four magellan runs that
   ended on 2026-12-07 and 08, the sidekick got one brief in all. The one run
   whose plan gave the sidekick work planned two pieces for it and sent no brief,
   and the warning came only as Implement ended, when the lead had done the work.
@@ -1161,7 +1169,9 @@ Every prompt also has a fixed part that no prompt set changes:
   step shows the block of the status that ends the step again, and so does every
   correction; a brief after the sidekick's first shows its report's block again,
   and every request for a brief says that the brief is the reply's text and shows
-  `delegate`'s block. A session that compacts its history can lose the first
+  `delegate`'s block, as do the prompts that say a brief can still go out: a
+  fix's, and the one that follows the plan's last piece. A session that compacts
+  its history can lose the first
   prompt. On 2026-12-09 a lead's claude session compacted twice in Clarify's first
   turn, and its summary kept `owner` for `by`, and `decisions` with no shape. The
   prompt with the answers to its questions asked for `ready` with no block, and the
@@ -1204,10 +1214,36 @@ that fails when it is broken. So, since 2026-12-10, the set has:
   untested were ones the lead's brief had prescribed, with no test named for them;
 - the lead treat a path it leaves untested as the cost of a review round, whatever
   the path's trigger. This took the place of a general "apply the review passes
-  strictly".
+  strictly";
+- the lead give the sidekick the work it finds after the plan's last brief too:
+  tests, a new code path, a suite or mutation run, the docs of a piece the sidekick
+  wrote, and the tests a review asks for. Of the 34 briefs of those runs, one came
+  after the plan's last piece was briefed, and no fix went out on a brief. 8 of the
+  12 plans kept the docs with the lead, as text built on facts the lead had
+  gathered, so the rule asks for a brief that gives those facts, not the text.
 
 The `default` and `weak-lead` sets do not have these rules: no run has used either
 set yet, so nothing shows what they need.
+
+**The lead gets its set again.** The set is in the fixed part, so in a session's
+first prompt only, and a session that compacts its history loses it. In those 12
+runs the leads' sessions compacted 27 times, in 9 of the runs. A search of the 27
+summaries for the set's rules found "Decide again when the work grows" in none of
+them, and "Delegate to save the run's money" in 2. So, with a sidekick bound,
+kingpin sends the lead's file of the set again, under a line that says why, where
+the lead next decides who does the work:
+
+- ahead of Implement's first prompt;
+- in the prompt that follows the last piece the plan gives the sidekick, briefed
+  or kept;
+- ahead of the prompt of each fix, of a review's findings or of failing checks.
+
+It is not sent twice in one prompt: the first prompt of a `kingpin review` run's
+lead is a fix's, and its fixed part already ends with the set. A lead with no
+sidekick has nobody to give work to, and gets the set once. The sidekick's file
+is not sent again: no sidekick session compacted in those runs. The context of
+each of the 12 grew from one model call to the next, to 306K tokens at most, and
+no stream holds a compaction event.
 
 ### The loop: `kingpin ship [<issue>]`
 

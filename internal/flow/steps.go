@@ -428,7 +428,7 @@ func (l *Loop) clarify(ctx context.Context) error {
 	l.st.ClarifyTasks = l.st.Tasks
 	// The step first: the prompt names the piece kingpin asks for in it.
 	l.st.Step = StepImplement
-	l.st.LeadInput = l.implementPrompt()
+	l.st.LeadInput = l.withSet(l.implementPrompt())
 	if err := l.save(); err != nil {
 		return err
 	}
@@ -671,7 +671,7 @@ func (l *Loop) toCheckFix(ctx context.Context, failing []review.CheckRun) error 
 	l.st.CheckFixSeq++
 	l.st.Failing, l.st.FixBase = failing, head
 	l.st.Step = StepCheckFix
-	l.st.LeadInput = l.checkFixPrompt()
+	l.st.LeadInput = l.withSet(l.checkFixPrompt())
 	return l.save()
 }
 
@@ -1125,7 +1125,7 @@ func (l *Loop) decide(ctx context.Context, rev *review.Reviewed, v review.Verdic
 		return l.toCheckFix(ctx, v.Failing)
 	}
 	l.st.Failing, l.st.FixBase = v.Failing, l.st.Reviewed
-	l.st.Step, l.st.LeadInput = StepFix, l.fixPrompt(rev, v)
+	l.st.Step, l.st.LeadInput = StepFix, l.withSet(l.fixPrompt(rev, v))
 	return l.save()
 }
 

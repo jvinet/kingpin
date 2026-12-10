@@ -76,8 +76,8 @@ func TestImplementAsksForEachSidekickPiece(t *testing.T) {
 			t.Errorf("the report on brief 1 does not ask for piece 3:\n%s", report1)
 		}
 		report2 := leadPrompt(t, w, "## The sidekick's report on brief 2")
-		if !strings.Contains(report2, "## No piece is left for the sidekick") || strings.Contains(report2, "## Next: piece") {
-			t.Errorf("the report on the last piece does not say that none is left:\n%s", report2)
+		if !strings.Contains(report2, "## Every piece of the plan is briefed or kept") || strings.Contains(report2, "## Next: piece") {
+			t.Errorf("the report on the last piece does not say that every piece is briefed or kept:\n%s", report2)
 		}
 		want := []string{"brief 1 goes to the sidekick, for piece 1 of the plan (14 words)", "brief 2 goes to the sidekick, for piece 3 of the plan (14 words)"}
 		if got := briefLines(w); !slices.Equal(got, want) {
@@ -127,8 +127,8 @@ func TestAKeepIsShownAtOnceAndMovesOn(t *testing.T) {
 		if p := leadPrompt(t, w, "## You keep piece 1"); !strings.Contains(p, "## Next: piece 2 of your plan, the sidekick's\n\nthe CLI flag") {
 			t.Errorf("the prompt after the first keep does not ask for piece 2:\n%s", p)
 		}
-		if p := leadPrompt(t, w, "## You keep piece 2"); !strings.Contains(p, "## No piece is left for the sidekick") {
-			t.Errorf("the prompt after the last keep does not say that none is left:\n%s", p)
+		if p := leadPrompt(t, w, "## You keep piece 2"); !strings.Contains(p, "## Every piece of the plan is briefed or kept") {
+			t.Errorf("the prompt after the last keep does not say that every piece is briefed or kept:\n%s", p)
 		}
 	})
 }
@@ -260,7 +260,7 @@ func TestABriefCanNameItsPieces(t *testing.T) {
 		if got, want := briefLines(w), []string{"brief 1 goes to the sidekick, for pieces 1 and 3 of the plan (9 words)"}; !slices.Equal(got, want) {
 			t.Errorf("brief lines %q, want %q", got, want)
 		}
-		if p := leadPrompt(t, w, "## The sidekick's report on brief 1"); !strings.Contains(p, "## No piece is left for the sidekick") {
+		if p := leadPrompt(t, w, "## The sidekick's report on brief 1"); !strings.Contains(p, "## Every piece of the plan is briefed or kept") {
 			t.Errorf("a done report on both pieces leaves one open:\n%s", p)
 		}
 	})

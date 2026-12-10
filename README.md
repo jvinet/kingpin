@@ -113,15 +113,20 @@ whole diff before it calls the work done. Every set keeps kingpin's own
 instructions, such as the status that ends each reply and the rule that kingpin
 does every push. The reviewer's prompt is the same whatever the set.
 
+A session that compacts its history can lose its first prompt. So in a run with
+a sidekick, kingpin sends the lead its file again where the lead next decides
+who does the work: as Implement starts, when the last piece the plan gives the
+sidekick is briefed or kept, and at each fix.
+
 Choose the set by the pairing:
 
 - `strong-lead`, for a lead that is the stronger model. The lead explores the
   code itself and writes prescriptive briefs: the files, the approach and the
   test command. It decides piece by piece what to delegate, and weighs a brief
   against the whole job of its piece, the reading, tests and test runs
-  included, not against the diff: the sidekick is the cheaper model. The
-  sidekick follows the brief as written, and stops to say so when the brief is
-  wrong.
+  included, not against the diff: the sidekick is the cheaper model. Work the
+  lead finds after the plan's last brief goes out on a brief too. The sidekick
+  follows the brief as written, and stops to say so when the brief is wrong.
 - `weak-lead`, for a sidekick that may be the stronger model; no such pairing
   has been evaluated yet. Briefs give the goal and its constraints, and leave
   the approach to the sidekick, which pushes back when a brief is wrong. The

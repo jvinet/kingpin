@@ -373,7 +373,7 @@ func TestLaterPromptsShowTheirStatusBlockAgain(t *testing.T) {
 			t.Errorf("the answers do not show ready's block:\n%s", p)
 		}
 		done := "`done` ends this step, with this status block:\n\n" + doneBlock
-		if p := leadPrompt(t, w, "## No piece is left for the sidekick"); !strings.Contains(p, done) {
+		if p := leadPrompt(t, w, "## Every piece of the plan is briefed or kept"); !strings.Contains(p, done) {
 			t.Errorf("the report that closed the last piece does not show done's block:\n%s", p)
 		}
 		if p := leadPrompt(t, w, "## The sidekick's report on brief 1"); strings.Contains(p, doneBlock) {

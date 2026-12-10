@@ -392,13 +392,56 @@ func (l *Loop) next(terminal string, closedLast bool, t *run.Task) string {
 		return l.pieceAsk(n, false, t)
 	}
 	if closedLast && terminal == status.Done {
-		return "## No piece is left for the sidekick\n\n" +
-			"Every piece your plan gives the sidekick is now briefed or kept, so kingpin\n" +
-			"asks for no more briefs. Finish the pieces you keep, check the whole change\n" +
-			"against the bar, and end your turn with `done`. You can still end with\n" +
-			"`questions` or `delegate`." + l.restate()
+		return allBriefed + l.setAgain("\n\n", "") + l.restate()
 	}
 	return "End your turn with " + l.allowed(terminal) + "." + l.restate()
+}
+
+// allBriefed is what the lead is told when the last piece its plan gives the
+// sidekick is briefed or kept: kingpin asks for no more briefs, and the
+// sidekick is still there. Until 2026-12-10 this was headed "No piece is left
+// for the sidekick", and told the lead to finish the pieces it kept. The 12
+// magellan runs of 2026-12-09 and 12-10 sent 34 briefs, and one of them came
+// after this prompt, though by the harnesses' own figures the leads' turns
+// from it to the end of Implement cost $74.11 of their $216.08. In one run
+// the lead found a bug and a slow query in that turn, and fixed and tested
+// both itself, in an hour.
+const allBriefed = "## Every piece of the plan is briefed or kept\n\n" +
+	"Every piece your plan gives the sidekick is now briefed or kept, so kingpin\n" +
+	"asks for no more briefs. The sidekick is still there: work that is left, and\n" +
+	"work you find from here on, can go out on a brief with `delegate`, as before.\n" +
+	"Finish the pieces you keep, check the whole change against the bar, and end\n" +
+	"your turn with `done`. You can also end with `questions`.\n\n" +
+	briefRule + "\n\n" + delegateBlock
+
+// setNote says why the lead's prompt set comes a second time.
+const setNote = "kingpin sends your prompt set again here: a session that compacts its history\n" +
+	"can lose the first prompt, which held it. It holds in this step as before."
+
+// setAgain is the lead's prompt set, to send again later in its session,
+// between before and after. It is empty in the session's first prompt, whose
+// fixed part ends with the set, and in a run with no sidekick, whose lead has
+// nobody to give work to.
+//
+// The set holds a pairing's rules for who does the work, and a session that
+// compacts its history loses them. In the 12 magellan runs of 2026-12-09 and
+// 12-10, the leads' sessions compacted 27 times, in 9 of the runs. A search
+// of the 27 summaries for the strong-lead set's rules found "Decide again
+// when the work grows" in none, and "Delegate to save the run's money" in 2.
+// So the set comes again where the lead next decides who does the work: as
+// Implement starts, when the plan's last piece is briefed or kept, and at
+// each fix.
+func (l *Loop) setAgain(before, after string) string {
+	set := strings.TrimSpace(l.set.Lead)
+	if set == "" || l.st.Bindings.Sidekick == nil || !l.established(profile.Lead) {
+		return ""
+	}
+	return before + setNote + "\n\n" + set + after
+}
+
+// withSet puts the lead's prompt set ahead of a step's prompt.
+func (l *Loop) withSet(prompt string) string {
+	return l.setAgain("", "\n\n") + prompt
 }
 
 // endsStep shows the status that ends the lead's step, with its block as the
