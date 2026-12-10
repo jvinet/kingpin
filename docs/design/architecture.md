@@ -1191,6 +1191,24 @@ For those, the starting prompt set takes the opposite settings (goal-level brief
 pushback allowed), and evaluation decides (see
 [Evaluating a pairing](#evaluating-a-pairing)).
 
+The `strong-lead` set also holds what its first measured runs showed: the 12
+magellan runs of 2026-12-09 and 12-10, each with an Opus lead and reviewer and a
+deepseek sidekick. 11 of their 12 blocking findings were a code path with no test
+that fails when it is broken. So, since 2026-12-10, the set has:
+
+- the sidekick prove each path before it reports: it lists every branch, condition
+  and error path it added or changed with its test, breaks each one, runs the
+  test, restores the path, and reports the ones whose test stayed green;
+- the lead name a test, in the brief, for every branch, guard and error path the
+  brief prescribes. In one of the runs, the three branches the first review found
+  untested were ones the lead's brief had prescribed, with no test named for them;
+- the lead treat a path it leaves untested as the cost of a review round, whatever
+  the path's trigger. This took the place of a general "apply the review passes
+  strictly".
+
+The `default` and `weak-lead` sets do not have these rules: no run has used either
+set yet, so nothing shows what they need.
+
 ### The loop: `kingpin ship [<issue>]`
 
 1. **Set up.** Read the issue from GitHub, or take one written locally (see

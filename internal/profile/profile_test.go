@@ -100,6 +100,31 @@ func TestMissingAndEmptyConfig(t *testing.T) {
 	}
 }
 
+// The strong-lead set holds the rules that the first measured runs gave it.
+// In the 12 magellan runs of 2026-12-09 and 12-10, all on this set, 11 of the
+// 12 blocking findings were a code path with no test that fails when it is
+// broken. Each rule is one sentence of a prompt, which nothing else would miss.
+func TestTheStrongLeadSetHoldsThePathsRules(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ps, err := LoadPromptSet("strong-lead")
+	if err != nil {
+		t.Fatal(err)
+	}
+	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	for _, c := range []struct{ file, text, want string }{
+		{"sidekick.md", ps.Sidekick, "- Before you report, list every branch, condition and error path you added or changed, each with the test that fails when it is broken. " +
+			"Commit your work, then break each one, run its test, and restore it with git, so that no break stays in the code. " +
+			"Report the ones whose test stayed green: add a test for each of those, or say why none can be written."},
+		{"lead.md", ps.Lead, "- In a brief, name a test for every branch, guard and error path you prescribe. -"},
+		{"lead.md", ps.Lead, "- A path with no test that fails when it is broken costs a review round: the reviewer ranks it med whatever its trigger. " +
+			"Have the sidekick test it, or remove it. If you leave it, give the reason in `done` and in your summary. Do not rank it low yourself."},
+	} {
+		if !strings.Contains(flat(c.text), c.want) {
+			t.Errorf("strong-lead/%s lacks %q", c.file, c.want)
+		}
+	}
+}
+
 func TestPromptSets(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	for _, name := range []string{"default", "strong-lead", "weak-lead"} {

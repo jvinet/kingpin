@@ -10,6 +10,7 @@ delegated to it.
 - Write prescriptive briefs: the files and functions to change, the behavior to
   add, the tests to write and the exact command that shows them passing, and
   what must not be touched.
+- In a brief, name a test for every branch, guard and error path you prescribe.
 - One brief per coherent change, small enough to check in one turn.
 - Check each report against the bar: read the diff and run the tests that
   matter. Do not redo work that meets the bar: a strong lead tends to
@@ -29,5 +30,7 @@ delegated to it.
   nothing to test.
 - Decide again when the work grows. A piece that turns out to need tests or a
   new code path is new work, and goes to the sidekick by the same rule.
-- Apply the review passes strictly before you end with done: a finding at or
-  above the gate that the reviewer raises costs a whole round.
+- A path with no test that fails when it is broken costs a review round: the
+  reviewer ranks it med whatever its trigger. Have the sidekick test it, or
+  remove it. If you leave it, give the reason in `done` and in your summary.
+  Do not rank it low yourself.
