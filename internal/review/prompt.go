@@ -85,7 +85,7 @@ type PromptInput struct {
 	Issue    string // how to read the issue: a URL, or where the PR body holds it
 	Files    []File
 	Checks   []CheckRun
-	Previous []Finding // the previous round's blocking findings
+	Previous []Finding // the findings the previous round's fix was for
 	BlockOn  string
 }
 
@@ -138,7 +138,7 @@ The pull request changes these %d files:
 	b.WriteString("\n## Passes\n\nDo these passes, in order, and report the counts and the list they produce:\n\n")
 	b.WriteString(Passes("git diff " + in.BaseSHA + "...HEAD"))
 	if len(in.Previous) > 0 {
-		b.WriteString("\n5. **Ledger.** The previous round's blocking findings are below. Check each one\n" +
+		b.WriteString("\n5. **Ledger.** The previous round's fix was for the findings below. Check each one\n" +
 			"   against the CURRENT code, not against the author's fix comment, and mark it\n" +
 			"   fixed or still_open. List a still-open finding again as a current finding,\n" +
 			"   at the same severity, with \"previous\" set to its ID.\n\n")
@@ -202,7 +202,7 @@ Then end your reply with the status block, the last thing in the reply:
   "previous": [{"id": "R1-F1", "state": "fixed"}, {"id": "R1-F2", "state": "still_open"}]`, false: ""}[len(in.Previous) > 0],
 		len(in.Files))
 	if len(in.Previous) > 0 {
-		b.WriteString("- previous: one entry for each of the previous round's blocking findings listed above.\n")
+		b.WriteString("- previous: one entry for each finding the Ledger pass lists above.\n")
 	}
 	return b.String()
 }
@@ -231,9 +231,30 @@ func RetryPrompt(problems []string) string {
 // round. In another, the lead left two low findings alone "because they need
 // a new test or a behavior change".
 func FixRules(base, blockOn string) string {
+	return fixRules(base,
+		"A rejection does not close a finding: if\n  the next reviewer still finds the problem in the code, it blocks again.",
+		fmt.Sprintf(`- Findings ranked below %s: fix them only when the fix is a text-only edit (a
+  comment, docstring, doc or message) or a test. Leave the ones that would
+  change behavior or structure alone: they are for a person to decide.`, GateNames(blockOn)))
+}
+
+// PickedFixRules are the rules for a fix of findings that a person picked
+// from a review whose verdict was ready, though they rank below the gate.
+// The person has decided, so the rule that keeps a finding below the gate to
+// a text-only fix or a test gives way, and every other finding stays as it
+// is.
+func PickedFixRules(base string) string {
+	return fixRules(base,
+		"The next reviewer checks each one again\n  against the code.",
+		`- A person read the review and picked these findings, though they rank below
+  the gate. The rule that a finding below the gate gets only a text-only fix or
+  a test does not apply to them: fix each one with the change it needs. Leave
+  every other finding of the review alone: the person decided against them.`)
+}
+
+func fixRules(base, rejection, below string) string {
 	return fmt.Sprintf(`- Check each finding against the code first. A finding can be wrong: reject it
-  with your reason, and the evidence. A rejection does not close a finding: if
-  the next reviewer still finds the problem in the code, it blocks again.
+  with your reason, and the evidence. %s
 - Make the narrowest change that resolves each finding you accept. Do not
   restructure, rename, extend or improve anything the finding does not name,
   and do not act on other observations you make along the way.
@@ -245,12 +266,10 @@ func FixRules(base, blockOn string) string {
   session, and a path it then finds untested is a new finding, at the rank of
   this one. A test for a path the pull request adds or changes never widens a
   fix.
-- Findings ranked below %s: fix them only when the fix is a text-only edit (a
-  comment, docstring, doc or message) or a test. Leave the ones that would
-  change behavior or structure alone: they are for a person to decide.
+%s
 - Before you commit, re-read every comment, docstring, doc line, message and
   commit-message sentence you added or changed, and check each claim against
-  the code as it now stands.`, base, GateNames(blockOn))
+  the code as it now stands.`, rejection, base, below)
 }
 
 func checksLine(checks []CheckRun) string {

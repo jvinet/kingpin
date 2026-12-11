@@ -306,6 +306,7 @@ type world struct {
 	points    []string
 	crashAt   int
 	removed   int
+	restored  int
 	takeovers int
 	stopProcs int
 	events    []harness.Event
@@ -356,6 +357,20 @@ func (w *world) deps() Deps {
 			if err := os.MkdirAll(st.Worktree, 0o700); err != nil {
 				return "", err
 			}
+			return w.repo.Head(ctx)
+		},
+		// The worktree comes back on origin's branch, and with it the local
+		// branch that the run's end deleted.
+		RestoreWorktree: func(ctx context.Context, st *run.State) (string, error) {
+			w.mu.Lock()
+			w.restored++
+			w.mu.Unlock()
+			if err := os.MkdirAll(st.Worktree, 0o700); err != nil {
+				return "", err
+			}
+			w.repo.mu.Lock()
+			w.repo.deleted = false
+			w.repo.mu.Unlock()
 			return w.repo.Head(ctx)
 		},
 		Open: w.open,
@@ -678,6 +693,18 @@ func (sc *script) lead(prompt string) string {
 			}
 		}
 		ids := idRE.FindAllString(block, -1)
+		if i := strings.Index(prompt, "findings for you to fix"); i >= 0 {
+			// The findings a person picked: up to the list of those the
+			// person left alone, or to the rules.
+			picked := prompt[i:]
+			if j := strings.Index(picked, "\n\n- Check each finding"); j >= 0 {
+				picked = picked[:j]
+			}
+			if j := strings.Index(picked, "The person left these"); j >= 0 {
+				picked = picked[:j]
+			}
+			ids = idRE.FindAllString(picked, -1)
+		}
 		if m := purposeRE.FindStringSubmatch(prompt); m != nil && strings.Contains(m[1], "findings (") {
 			ids = idRE.FindAllString(m[1], -1)
 		}

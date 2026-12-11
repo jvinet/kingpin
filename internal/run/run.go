@@ -48,7 +48,7 @@ const (
 	Running = "running" // a loop is working on it (or was, until it died)
 	Waiting = "waiting" // waiting for a person's answers
 	Stopped = "stopped" // a stop condition: `kingpin resume` goes on
-	Ended   = "ended"   // a ready verdict or a cancel: nothing more to do
+	Ended   = "ended"   // a ready verdict or a cancel; only `kingpin resume --fix` reopens one, after a ready verdict
 )
 
 // Issue is the issue a run works on.
@@ -198,6 +198,12 @@ type State struct {
 	// in the plan's order. In Implement, kingpin asks the lead for the first
 	// one's brief, and the step does not end while one is left.
 	OpenPieces []int `json:"open_pieces,omitempty"`
+	// Picked are the findings, by their IDs, that a person picked from a
+	// ready review for the lead to fix, though they rank below the gate:
+	// `kingpin resume --fix`, or :fix in the view. An ID names its round, so
+	// they count only in the fix of that round and in the next review's
+	// ledger.
+	Picked []string `json:"picked,omitempty"`
 
 	Decisions []Decision               `json:"decisions,omitempty"`
 	Queued    map[string][]string      `json:"queued,omitempty"` // role -> messages for its next prompt

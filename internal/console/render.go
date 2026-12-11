@@ -132,6 +132,8 @@ func Tag(e harness.Event) string {
 		return "STOP"
 	case flow.KindEnded:
 		return "END"
+	case flow.KindReopened:
+		return "REOPEN"
 	case flow.KindWarning, flow.KindRejected:
 		return "WARN"
 	case flow.KindQuestions:

@@ -159,6 +159,16 @@ func TestKindColumn(t *testing.T) {
 	}
 }
 
+// A reopen is tagged REOPEN, and looks as the run's end does: both change
+// what the run is, not what a worker does.
+func TestAReopenLooksLikeTheEnd(t *testing.T) {
+	re := harness.Event{Time: at, Kind: flow.KindReopened, Text: "a person picked R2-F1 [low] from round 2's review"}
+	end := harness.Event{Time: at, Kind: flow.KindEnded, Text: "ready to merge"}
+	if a, b := styleOf(Render(re, 0, true), "REOPEN"), styleOf(Render(end, 0, true), "END"); a == nil || !slices.Equal(a, b) {
+		t.Errorf("REOPEN is %v and END %v:\n%q", a, b, Render(re, 0, true))
+	}
+}
+
 // A span that starts inside an earlier one is left out, rather than
 // printing its text twice.
 func TestPaintSpans(t *testing.T) {

@@ -12,8 +12,8 @@
 //     `code paths` counts, and lists every untested path as a finding or with
 //     the reason it is not one; a review missing any of them is sent back
 //     once, in the same session;
-//   - a ledger: each round re-checks the previous round's blocking findings
-//     against the current code, not the lead's fix comment;
+//   - a ledger: each round re-checks the findings the previous round's fix
+//     was for against the current code, not the lead's fix comment;
 //   - severity follows consequence, and a merge gate, --block-on, defaults to
 //     med;
 //   - a fix makes the narrowest change and touches nothing else.
@@ -113,7 +113,8 @@ type Coverage struct {
 	Findings int    `json:"findings"`
 }
 
-// Ledger is the state of one of the previous round's blocking findings.
+// Ledger is the state of one of the findings the previous round's fix was
+// for: a blocking one, or one a person picked after a ready verdict.
 type Ledger struct {
 	ID    string `json:"id"`
 	State string `json:"state"` // fixed or still_open
@@ -185,7 +186,7 @@ func (r *Reviewed) Blocking(blockOn string) []Finding {
 type Context struct {
 	Round    int
 	Files    []string  // every file the PR changes
-	Previous []Finding // the previous round's blocking findings
+	Previous []Finding // the findings the previous round's fix was for
 }
 
 // Check validates a reviewer's reply. Problems reject it (the reviewer is
@@ -313,7 +314,7 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 		state, ok := ledger[prev.ID]
 		switch {
 		case !ok:
-			p("previous: no entry for %s, a blocking finding of the previous round; check the current code and mark it fixed or still_open", prev.ID)
+			p("previous: no entry for %s, a finding the previous round's fix was for; check the current code and mark it fixed or still_open", prev.ID)
 		case state == StateStillOpen:
 			cur, ok := relisted[prev.ID]
 			if !ok {

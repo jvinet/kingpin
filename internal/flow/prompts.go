@@ -589,6 +589,7 @@ func findingLine(f review.Finding) string {
 func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	var b strings.Builder
 	blockOn := l.st.Limits.BlockOn
+	picked := l.pickedIn(rev)
 	fmt.Fprintf(&b, "## Step: fix the review's findings (round %d)\n\n"+
 		"The reviewer reviewed %s in a fresh session and posted its review on %s.\n",
 		l.st.Round, short(l.st.Reviewed), l.prURL())
@@ -599,24 +600,39 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 			b.WriteString(findingLine(f) + "\n")
 		}
 	}
+	if len(picked) > 0 {
+		if len(v.Blocking) > 0 {
+			b.WriteString("\n")
+		}
+		fmt.Fprintf(&b, "Its verdict was ready to merge, and a person then read it and picked these\n"+
+			"findings for you to fix, though they rank below the gate (--block-on %s):\n\n", blockOn)
+		for _, f := range picked {
+			b.WriteString(findingLine(f) + "\n")
+		}
+	}
 	if len(v.Failing) > 0 {
 		b.WriteString("\nThese checks fail on that commit:\n\n" + checkList(v.Failing) + "\n")
 	}
 	var below []review.Finding
 	for _, f := range rev.Findings {
-		if !review.Blocks(f.Severity, blockOn) {
+		if !review.Blocks(f.Severity, blockOn) && !slices.Contains(picked, f) {
 			below = append(below, f)
 		}
 	}
 	if len(below) > 0 {
-		b.WriteString("\nThese findings rank below the gate:\n\n")
+		if len(picked) > 0 {
+			b.WriteString("\nThe person left these findings as they are. Do not fix them:\n\n")
+		} else {
+			b.WriteString("\nThese findings rank below the gate:\n\n")
+		}
 		for _, f := range below {
 			b.WriteString(findingLine(f) + "\n")
 		}
 	}
 	// The untested paths that are findings are above. The lead gets the rest
-	// too, so that one fix can close every gap the review saw.
-	if rest := rev.NoFinding(); len(rest) > 0 {
+	// too, so that one fix can close every gap the review saw; but not in a
+	// fix of findings a person picked, who decided what the fix is for.
+	if rest := rev.NoFinding(); len(rest) > 0 && len(picked) == 0 {
 		b.WriteString("\nThe reviewer lists these code paths as untested, and says why each is not a\n" +
 			"finding. They need no entry in your status. The next reviewer starts fresh and\n" +
 			"may not accept a reason: a test for such a path settles it.\n\n")
@@ -624,8 +640,19 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 			fmt.Fprintf(&b, "- `%s`: %s. Not a finding: %s\n", u.Where(), oneLine(u.What), oneLine(u.Why))
 		}
 	}
-	b.WriteString("\n" + review.FixRules(l.baseRef(), blockOn) + "\n\n")
-	b.WriteString("Then end your turn with `fixed`: one entry for each blocking finding, by its ID")
+	rules := review.FixRules(l.baseRef(), blockOn)
+	if len(picked) > 0 {
+		rules = review.PickedFixRules(l.baseRef())
+	}
+	b.WriteString("\n" + rules + "\n\n")
+	switch {
+	case len(picked) > 0 && len(v.Blocking) > 0:
+		b.WriteString("Then end your turn with `fixed`: one entry for each blocking finding, and for\neach finding the person picked, by its ID")
+	case len(picked) > 0:
+		b.WriteString("Then end your turn with `fixed`: one entry for each finding the person picked,\nby its ID")
+	default:
+		b.WriteString("Then end your turn with `fixed`: one entry for each blocking finding, by its ID")
+	}
 	if len(v.Failing) > 0 {
 		b.WriteString(", and\none for each failing check, by its name")
 	}

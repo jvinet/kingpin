@@ -841,6 +841,10 @@ func (l *Loop) fix(ctx context.Context) error {
 	for _, f := range rev.Blocking(l.st.Limits.BlockOn) {
 		items = append(items, f.ID)
 	}
+	picked := l.pickedIn(rev)
+	for _, f := range picked {
+		items = append(items, f.ID)
+	}
 	items = append(items, names(l.st.Failing)...)
 	r, err := l.leadLoop(ctx, leadStep{
 		step:     StepFix,
@@ -855,7 +859,11 @@ func (l *Loop) fix(ctx context.Context) error {
 	if ok, err := l.requireClean(ctx, status.Fixed); !ok {
 		return err
 	}
-	return l.pushFix(ctx, fs, items, review.KindFix, fmt.Sprintf("kingpin: fixes for round %d's review", l.st.Round), func() {
+	title := fmt.Sprintf("kingpin: fixes for round %d's review", l.st.Round)
+	if len(picked) > 0 {
+		title = fmt.Sprintf("kingpin: fixes for the findings a person picked from round %d's review", l.st.Round)
+	}
+	return l.pushFix(ctx, fs, items, review.KindFix, title, func() {
 		l.st.Round++
 		l.st.RoundReviewed, l.st.Verdict = false, ""
 	})
@@ -906,6 +914,16 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 	if done != nil {
 		l.st.Done = done
 	}
+	if !pushed && !inDescription && l.st.RoundReviewed && l.st.Verdict == readyLabel {
+		// A fix of findings a person picked after a ready verdict, which
+		// the lead rejected: the code is as the ready review read it.
+		l.st.Turn, l.st.CleanAsked, l.st.LeadInput, l.st.FixBase = nil, false, "", ""
+		if err := l.save(); err != nil {
+			return err
+		}
+		return &End{Ready: true, Reason: fmt.Sprintf("ready to merge: %s, round %d%s; the lead's fix of the findings a person picked made no commit (%s rejected)",
+			l.prURL(), l.st.Round, l.briefs(), plural(len(items), "item", "items"))}
+	}
 	if !pushed && !inDescription {
 		l.st.Turn, l.st.CleanAsked = nil, false
 		l.st.LeadInput = nothingPushedPrompt(items)
@@ -943,7 +961,7 @@ func (l *Loop) review(ctx context.Context) error {
 	if !l.st.RoundReviewed {
 		body := review.RenderReview(review.Input{
 			Run: l.st.ID, Round: round, Rev: rev, Verdict: v, Checks: checks, HeadSHA: l.st.Reviewed,
-			Reviewer: "`" + l.st.Bindings.Reviewer.String() + "`", BlockOn: l.st.Limits.BlockOn, Previous: l.previousBlocking(round),
+			Reviewer: "`" + l.st.Bindings.Reviewer.String() + "`", BlockOn: l.st.Limits.BlockOn, Previous: l.previousFixed(round),
 		})
 		if err := os.WriteFile(filepath.Join(l.Dir.RoundDir(round), "review.md"), []byte(body), 0o600); err != nil {
 			return err
@@ -1004,7 +1022,7 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 	for _, f := range files {
 		paths = append(paths, f.Path)
 	}
-	prev := l.previousBlocking(round)
+	prev := l.previousFixed(round)
 	rctx := review.Context{Round: round, Files: paths, Previous: prev}
 	reply, err := l.exchange(ctx, turnSpec{
 		role:    profile.Reviewer,
@@ -1055,10 +1073,12 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 }
 
 // findings reads a round's validated review.
-func (l *Loop) findings(round int) (*review.Reviewed, error) {
-	dir := l.Dir.RoundDir(round)
+func (l *Loop) findings(round int) (*review.Reviewed, error) { return readFindings(l.Dir, round) }
+
+func readFindings(d *run.Dir, round int) (*review.Reviewed, error) {
+	dir := d.RoundDir(round)
 	var rev review.Reviewed
-	if err := l.Dir.ReadJSON(filepath.Join(dir, "findings.json"), &rev); err != nil {
+	if err := d.ReadJSON(filepath.Join(dir, "findings.json"), &rev); err != nil {
 		return nil, err
 	}
 	notes, _ := os.ReadFile(filepath.Join(dir, "notes.md"))
@@ -1066,9 +1086,10 @@ func (l *Loop) findings(round int) (*review.Reviewed, error) {
 	return &rev, nil
 }
 
-// previousBlocking returns the previous round's blocking findings: the ledger
-// the reviewer re-checks against the current code.
-func (l *Loop) previousBlocking(round int) []review.Finding {
+// previousFixed returns the findings the previous round's fix was for: its
+// blocking findings, and those a person picked after a ready verdict. They
+// are the ledger the reviewer re-checks against the current code.
+func (l *Loop) previousFixed(round int) []review.Finding {
 	if round <= 1 {
 		return nil
 	}
@@ -1076,7 +1097,13 @@ func (l *Loop) previousBlocking(round int) []review.Finding {
 	if err != nil {
 		return nil
 	}
-	return prev.Blocking(l.st.Limits.BlockOn)
+	var out []review.Finding
+	for _, f := range prev.Findings {
+		if review.Blocks(f.Severity, l.st.Limits.BlockOn) || slices.Contains(l.st.Picked, f.ID) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 func (l *Loop) issueRef() string {

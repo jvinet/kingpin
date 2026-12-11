@@ -72,7 +72,7 @@ func RenderReview(in Input) string {
 		b.WriteString("\n")
 	}
 	if len(in.Previous) > 0 {
-		b.WriteString("\n### The previous round's blocking findings\n\n")
+		b.WriteString("\n### The findings the previous round's fix was for\n\n")
 		state := map[string]string{}
 		for _, l := range in.Rev.Previous {
 			state[l.ID] = l.State

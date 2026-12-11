@@ -98,6 +98,7 @@ var kindStyle = map[string]Style{
 	harness.KindError:      StyleAlarm,
 	flow.KindStopped:       StyleAlarm,
 	flow.KindEnded:         StyleBold,
+	flow.KindReopened:      StyleBold,
 }
 
 // wordStyle colors an outcome by what it means: how a turn ended, a

@@ -237,6 +237,22 @@ func freeNames(ctx context.Context, primary, branch, worktree, wantBranch, wantW
 // ship run's branch starts at origin's base branch; a review run's worktree is
 // on the PR's branch, which git allows in one worktree only.
 func MakeWorktree(ctx context.Context, st *run.State) (string, error) {
+	return makeWorktree(ctx, st, st.Kind == run.KindReview)
+}
+
+// RestoreWorktree makes the worktree of a run reopened after a ready verdict
+// again, at the run's path, and returns its HEAD. The run's end removed it,
+// and with a ship run's worktree, its local branch; origin's branch is the
+// PR's, so the worktree is made on it as a review run's is, whatever the
+// run's kind. A worktree that the end kept is checked, not made.
+func RestoreWorktree(ctx context.Context, st *run.State) (string, error) {
+	return makeWorktree(ctx, st, true)
+}
+
+// makeWorktree makes the run's worktree: on origin's copy of the run's
+// branch, or, for a ship run's first setup, on a new branch from origin's
+// base.
+func makeWorktree(ctx context.Context, st *run.State, onOrigin bool) (string, error) {
 	primary, wt := git.Repo{Dir: st.Repo}, git.Repo{Dir: st.Worktree}
 	if _, err := os.Stat(st.Worktree); err == nil {
 		b, err := wt.Branch(ctx)
@@ -254,8 +270,8 @@ func MakeWorktree(ctx context.Context, st *run.State) (string, error) {
 		return "", fmt.Errorf("the branch %s is checked out in %s, and git allows a branch in one worktree only", st.Branch, dir)
 	}
 	var err error
-	switch st.Kind {
-	case run.KindReview:
+	switch {
+	case onOrigin:
 		if err := primary.Fetch(ctx, st.Branch); err != nil {
 			return "", err
 		}

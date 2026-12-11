@@ -61,8 +61,9 @@ const (
 	KindComment   = "comment"
 	KindWarning   = "warning"
 	KindInfo      = "info"
-	KindStopped   = "stopped" // the run stopped; resume goes on
-	KindEnded     = "ended"   // the run ended
+	KindStopped   = "stopped"  // the run stopped; resume goes on
+	KindEnded     = "ended"    // the run ended
+	KindReopened  = "reopened" // a person reopened a run that ended ready, to fix findings below the gate
 )
 
 // GitHub is what the loop asks of GitHub. *github.Client implements it.
@@ -102,6 +103,10 @@ type Deps struct {
 	// MakeWorktree creates the run's worktree, or checks the one that is
 	// there, and returns its HEAD; default MakeWorktree.
 	MakeWorktree func(ctx context.Context, st *run.State) (string, error)
+	// RestoreWorktree makes a reopened run's worktree again, on its branch as
+	// origin has it, or checks the one that is there, and returns its HEAD;
+	// default RestoreWorktree.
+	RestoreWorktree func(ctx context.Context, st *run.State) (string, error)
 	// Open opens a harness session; default harness.Open.
 	Open func(harness.Spec) (harness.Session, error)
 	// StopProc stops a worker an earlier loop left running; default
@@ -172,6 +177,11 @@ func New(dir *run.Dir, deps Deps) (*Loop, error) {
 	if err != nil {
 		return nil, err
 	}
+	return newLoop(dir, st, deps)
+}
+
+// newLoop prepares a loop on a run's state, as it is in memory.
+func newLoop(dir *run.Dir, st *run.State, deps Deps) (*Loop, error) {
 	set, err := profile.LoadPromptSet(st.Prompts)
 	if err != nil {
 		return nil, err
@@ -193,6 +203,9 @@ func New(dir *run.Dir, deps Deps) (*Loop, error) {
 	}
 	if deps.MakeWorktree == nil {
 		deps.MakeWorktree = MakeWorktree
+	}
+	if deps.RestoreWorktree == nil {
+		deps.RestoreWorktree = RestoreWorktree
 	}
 	return &Loop{Dir: dir, deps: deps, set: set, st: st}, nil
 }
