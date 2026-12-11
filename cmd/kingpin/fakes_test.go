@@ -97,12 +97,42 @@ func fakeReply(role, prompt string) (string, error) {
 			return "", err
 		}
 		rev := review.Reviewed{Status: "reviewed", Findings: []review.Finding{}, Untested: []review.Untested{}}
+		if m := reviewRound.FindStringSubmatch(prompt); m != nil && m[1] == "1" && os.Getenv("FAKE_LOW") != "" {
+			// $FAKE_LOW: round 1 finds one low, which does not block.
+			rev.Findings = []review.Finding{{Severity: "low", Path: "feature.txt", Line: 1, What: "the line has no full stop"}}
+		}
 		for _, f := range strings.Fields(files) {
-			rev.Coverage = append(rev.Coverage, review.Coverage{Path: f})
+			c := review.Coverage{Path: f}
+			for _, x := range rev.Findings {
+				if x.Path == f {
+					c.Findings++
+				}
+			}
+			rev.Coverage = append(rev.Coverage, c)
+		}
+		for _, m := range ledgerEntry.FindAllStringSubmatch(prompt, -1) {
+			rev.Previous = append(rev.Previous, review.Ledger{ID: m[1], State: review.StateFixed})
 		}
 		n, z := 2, 0
 		rev.ClaimsChecked, rev.ClaimsWrong, rev.CodePaths = &n, &z, &n
 		return reply("Read every hunk; nothing blocks.", rev), nil
+	case role == "lead" && leadStep(prompt) == "fix":
+		// The fix of each finding the prompt asks for: the full stop.
+		if err := os.WriteFile("feature.txt", []byte("the feature.\n"), 0o600); err != nil {
+			return "", err
+		}
+		if _, err := runGit("commit", "--quiet", "-am", "fix: end the line with a full stop"); err != nil {
+			return "", err
+		}
+		sha, err := runGit("rev-parse", "--short=10", "HEAD")
+		if err != nil {
+			return "", err
+		}
+		var fixes []status.Fix
+		for _, id := range toFix.FindAllStringSubmatch(prompt, -1) {
+			fixes = append(fixes, status.Fix{Item: id[1], Commit: strings.TrimSpace(sha)})
+		}
+		return reply("Fixed.", status.FixedStatus{Status: "fixed", Fixes: fixes}), nil
 	case role == "lead" && leadStep(prompt) == "implement":
 		if err := os.WriteFile("feature.txt", []byte("the feature\n"), 0o600); err != nil {
 			return "", err
@@ -126,10 +156,18 @@ func fakeReply(role, prompt string) (string, error) {
 	return "", fmt.Errorf("no reply for the %s to:\n%s", role, prompt)
 }
 
+var (
+	reviewRound = regexp.MustCompile(`\), round (\d+)\. A program reads`)
+	ledgerEntry = regexp.MustCompile(`(?m)^   - (R\d+-F\d+) \[`)
+	toFix       = regexp.MustCompile(`(?m)^- (R\d+-F\d+) \[`)
+)
+
 // leadStep tells the lead's step from its prompt: a step's own prompt, or a
 // continuation that restates what the turn is for.
 func leadStep(prompt string) string {
 	switch {
+	case strings.Contains(prompt, "## Step: fix the review's findings"):
+		return "fix"
 	case strings.Contains(prompt, "## Step: Implement"), strings.Contains(prompt, "for: Implement:"):
 		return "implement"
 	case strings.Contains(prompt, "## Step: Clarify"), strings.Contains(prompt, "for: Clarify:"):

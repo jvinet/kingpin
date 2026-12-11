@@ -183,12 +183,17 @@ func cmdResume(ctx context.Context, args []string) int {
 	lf.add(fs)
 	runID := fs.String("run", "", runUsage)
 	message := fs.String("message", "", "A message at the top of the lead's next turn")
+	fix := fs.String("fix", "", "Reopen a ready run to fix these findings")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return parsed(err)
 	}
 	if len(pos) > 0 {
 		return usageError("resume", "name the run with --run")
+	}
+	reopen := setFlags(fs)["fix"]
+	if reopen && strings.TrimSpace(*fix) == "" {
+		return usageError("resume", "--fix takes the findings to fix: IDs such as R2-F3, a severity such as low, or all")
 	}
 	dir, err := findRun(*runID)
 	if err != nil {
@@ -203,13 +208,22 @@ func cmdResume(ctx context.Context, args []string) int {
 		lock.Release()
 		return errf("resume", "%v", err)
 	}
-	if st.Status == run.Ended {
+	if st.Status == run.Ended && !reopen {
 		lock.Release()
 		hint := ""
-		if st.PR != nil && !st.Ready {
+		switch {
+		case st.Ready:
+			hint = fmt.Sprintf("; kingpin resume --run %s --fix <findings> reopens it, for its lead to fix findings of its last review", st.Handle())
+		case st.PR != nil:
 			hint = fmt.Sprintf("; kingpin review %d starts a new run on its PR", st.PR.Number)
 		}
 		return errf("resume", "run %s has ended (%s)%s", st.Handle(), st.Reason, hint)
+	}
+	if reopen {
+		if why := flow.CanReopen(st); why != "" {
+			lock.Release()
+			return errf("resume", "%s", why)
+		}
 	}
 	o, err := lf.limits()
 	if err != nil {
@@ -224,7 +238,17 @@ func cmdResume(ctx context.Context, args []string) int {
 		lock.Release()
 		return errf("resume", "%v", err)
 	}
-	if err := dir.Save(st); err != nil {
+	gh := &github.Client{Slug: st.Slug}
+	if reopen {
+		// Reopen writes the run, with the limits above, once its checks
+		// pass, and changes nothing when they do not.
+		picked, err := flow.Reopen(ctx, dir, st, flow.Defaults(gh), flow.SplitPicks(*fix))
+		if err != nil {
+			lock.Release()
+			return errf("resume", "%v", err)
+		}
+		fmt.Printf("kingpin: reopened run %s: its lead fixes %s, from round %d's review\n", st.Handle(), flow.ListFindings(picked), st.Round)
+	} else if err := dir.Save(st); err != nil {
 		lock.Release()
 		return errf("resume", "%v", err)
 	}
@@ -243,7 +267,7 @@ func cmdResume(ctx context.Context, args []string) int {
 	} else {
 		notifyArgv = cfg.Notify
 	}
-	return drive(dir, lock, &github.Client{Slug: st.Slug}, *plain, notifyArgv)
+	return drive(dir, lock, gh, *plain, notifyArgv)
 }
 
 // runLimits applies the flags to the configured limits.

@@ -280,6 +280,7 @@ kingpin watch --plain              # a run's events as lines
 kingpin steer "<message>"          # a message for the lead
 kingpin answer                     # answer the questions a run waits on
 kingpin resume                     # go on with a stopped run
+kingpin resume --fix R2-F3,nit     # after a ready verdict: fix findings below the gate
 kingpin cancel                     # end a run
 ```
 

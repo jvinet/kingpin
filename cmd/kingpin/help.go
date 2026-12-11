@@ -72,6 +72,7 @@ var placeholders = map[string]string{
 	"checks-wait":     "duration",
 	"run":             "run",
 	"message":         "text",
+	"fix":             "findings",
 	"role":            "role",
 	"to":              "role",
 	"older-than":      "age",
@@ -149,9 +150,14 @@ var pages = map[string]page{
 	"resume": {
 		summary: "Go on with a stopped run, in the foreground",
 		usage:   []string{"[flags]"},
-		about:   "Picks the run up where it stopped, or where its loop exited.",
+		about: "Picks the run up where it stopped, or where its loop exited.\n\n" +
+			"After a ready verdict, --fix reopens the run, and its lead fixes findings " +
+			"of the last review that rank below the gate: <findings> is a list of " +
+			"finding IDs, such as R2-F3, and severities, such as low or nit, or all. " +
+			"The PR must be open and still at the commit that review read. A review " +
+			"of the fix follows, at the run's --block-on.",
 		groups: []group{
-			{title: "Run", flags: []string{"run", "message"}},
+			{title: "Run", flags: []string{"run", "message", "fix"}},
 			{title: "Limits", flags: limitFlagNames, note: "A limit flag replaces the run's limit from now on."},
 			displayGroup,
 		},
@@ -160,6 +166,7 @@ var pages = map[string]page{
 		examples: []string{
 			"kingpin resume --run K7QX",
 			`kingpin resume --run 123-fix-login --max-rounds 5 --message "Go on"`,
+			"kingpin resume --run K7QX --fix R2-F3,R2-F5",
 		},
 		exits: true,
 	},
