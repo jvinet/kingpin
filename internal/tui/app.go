@@ -44,6 +44,11 @@ type Options struct {
 	// Cancel ends the run, and says what it did: through the loop when one
 	// runs the run, or itself when none does.
 	Cancel func() (string, error)
+	// Fix reopens a run that ended ready, in the foreground, once its loop
+	// has returned: the lead fixes the findings with these IDs, with the
+	// message at the top of its turn, and a new loop runs the run. It says
+	// what it did. Nil when the TUI runs no loop.
+	Fix func(ids []string, message string) (string, error)
 }
 
 // Modes of the input line, as the line console has them.
@@ -52,6 +57,7 @@ const (
 	modeAnswering // answers to the lead's questions, one per line
 	modeStopped   // a Ctrl-C stopped a turn: a message, Enter, :takeover or :cancel
 	modeExit      // a Ctrl-C with no turn running: a second one leaves
+	modeFix       // :fix picked findings: a message, or Enter, reopens the run; esc drops it
 )
 
 // Panes that take keys.
@@ -77,6 +83,10 @@ type (
 	interruptMsg struct{}
 	loopDoneMsg  struct{ err error }
 	canceledMsg  struct {
+		said string
+		err  error
+	}
+	fixStartedMsg struct {
 		said string
 		err  error
 	}
@@ -114,6 +124,7 @@ type App struct {
 	running string // the role whose turn runs
 	stopped string // the role a Ctrl-C stopped
 	pending *run.Pending
+	fixing  []string // the findings :fix picked, by their IDs, while the input line asks for a message
 	open    []int
 	answers []run.Answer
 	choice  int            // the option an empty answer takes, by its index, or -1
@@ -269,7 +280,23 @@ func (a *App) update(msg tea.Msg) tea.Cmd {
 		if a.leaving {
 			return tea.Quit
 		}
-		a.say(chrome.LevelInfo, false, "%s :q quits.", a.outcome())
+		next := ":q quits."
+		if a.state.Status == run.Ended && a.state.Ready && a.opts.Fix != nil {
+			next = ":fix picks findings of the last review to fix, and :q quits."
+		}
+		a.say(chrome.LevelInfo, false, "%s %s", a.outcome(), next)
+		return nil
+	case fixStartedMsg:
+		if msg.err != nil {
+			a.say(chrome.LevelError, false, "fix: %v", msg.err)
+			return nil
+		}
+		// A new loop runs the run: its events arrive as the first loop's
+		// did, and it tells the view when it returns.
+		a.loopDone, a.loopErr = false, nil
+		a.pull()
+		a.loadState()
+		a.say(chrome.LevelInfo, true, "%s", oneLine(msg.said))
 		return nil
 	case tea.KeyPressMsg:
 		if a.tooSmall() {
@@ -634,6 +661,11 @@ func (a *App) inputKey(msg tea.KeyPressMsg) tea.Cmd {
 	case "esc":
 		a.typing = false
 		a.input.blur()
+		if a.mode == modeFix {
+			a.mode, a.fixing = modeNormal, nil
+			a.input.setValue("")
+			a.say(chrome.LevelInfo, true, "No fix: the run stays as it ended.")
+		}
 		return nil
 	case ":":
 		// On an empty line, a colon starts a command, as it does when the
@@ -648,6 +680,9 @@ func (a *App) inputKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	text, sent, cmd := a.input.key(msg)
+	if sent && a.mode == modeFix {
+		return tea.Batch(cmd, a.startFix(text))
+	}
 	if sent {
 		a.submit(text)
 	}
@@ -845,6 +880,8 @@ func (a *App) runCommand(value string) (string, tea.Cmd) {
 		a.confirmCancel()
 	case "takeover":
 		return a.takeoverCommand(arg)
+	case "fix":
+		return a.fixCommand(f[1:])
 	case "continue":
 		if a.mode != modeStopped {
 			return "no turn is stopped", nil
@@ -882,7 +919,7 @@ func (a *App) runCommand(value string) (string, tea.Cmd) {
 	case "usage":
 		a.toggleUsage()
 	default:
-		return fmt.Sprintf("unknown command %q (try round 2, turn 3, brief 1, all, tools, takeover, cancel, q)", f[0]), nil
+		return fmt.Sprintf("unknown command %q (try round 2, turn 3, brief 1, all, tools, takeover, fix, cancel, q)", f[0]), nil
 	}
 	return "", nil
 }
@@ -890,6 +927,9 @@ func (a *App) runCommand(value string) (string, tea.Cmd) {
 // suggestCommands completes what is typed after the colon.
 func (a *App) suggestCommands(string) []string {
 	s := []string{"cancel", "help", "quit", "wrap", "tools", "usage", "all"}
+	if a.state.Status == run.Ended && a.state.Ready {
+		s = append(s, "fix")
+	}
 	if a.opts.Foreground {
 		s = append(s, "takeover lead")
 		if a.state.Bindings.Sidekick != nil {
@@ -918,6 +958,9 @@ func (a *App) suggestCommands(string) []string {
 // suggestInput completes the input line: a role to address, or an answer's
 // options, or, for a question with none, the lead's recommendation.
 func (a *App) suggestInput(string) []string {
+	if a.mode == modeFix {
+		return nil
+	}
 	if a.mode == modeAnswering {
 		i := a.asking()
 		if i < 0 {
@@ -948,6 +991,9 @@ func (a *App) syncInput() {
 		ph = "a message for the lead; @sidekick for the sidekick"
 	}
 	switch {
+	case a.mode == modeFix:
+		p = "fix> "
+		ph = "a message for the lead, or Enter on an empty line, starts the fix; esc drops it"
 	case a.state.Status == run.Ended:
 		ph = "the run has ended"
 	case a.asking() >= 0:
@@ -1041,6 +1087,47 @@ func (a *App) takeoverCommand(role string) (string, tea.Cmd) {
 	}
 	a.say(chrome.LevelInfo, true, "Handing the terminal to the %s's session…", role)
 	return "", nil
+}
+
+// fixCommand picks findings of the run's last review for its lead to fix,
+// after a ready verdict, and opens the input line for a message to the lead
+// with them. In a view that runs no loop, it gives the command that does.
+func (a *App) fixCommand(words []string) (string, tea.Cmd) {
+	if why := flow.CanReopen(a.state); why != "" {
+		return why, nil
+	}
+	picked, err := flow.PickFindings(a.dir, a.state, flow.SplitPicks(strings.Join(words, " ")))
+	if err != nil {
+		return err.Error(), nil
+	}
+	ids := make([]string, len(picked))
+	for i, f := range picked {
+		ids[i] = f.ID
+	}
+	if a.opts.Fix == nil {
+		return fmt.Sprintf("a fix needs a loop to run it: kingpin resume --run %s --fix %s", a.state.Handle(), strings.Join(ids, ",")), nil
+	}
+	if !a.loopDone {
+		return "the loop has not returned yet: try again in a moment", nil
+	}
+	a.mode, a.fixing = modeFix, ids
+	a.say(chrome.LevelInfo, false, "Fix %s: a message for the lead, or Enter on an empty line, reopens the run. esc drops it.", flow.ListFindings(picked))
+	return "", a.startTyping("")
+}
+
+// startFix reopens the run with the findings :fix picked, off the event
+// loop: it reads the PR on GitHub and makes the worktree again, which takes a
+// moment.
+func (a *App) startFix(message string) tea.Cmd {
+	fix, ids := a.opts.Fix, a.fixing
+	a.mode, a.fixing = modeNormal, nil
+	a.typing = false
+	a.input.blur()
+	a.say(chrome.LevelInfo, false, "Reopening the run…")
+	return func() tea.Msg {
+		said, err := fix(ids, message)
+		return fixStartedMsg{said: said, err: err}
+	}
 }
 
 // takeover hands the terminal to a session until it exits.

@@ -27,6 +27,25 @@ func quits(cmd tea.Cmd) bool {
 	return ok
 }
 
+// drain runs a command and every command its messages answer with, as the
+// program would, until none is left. A command that waits for a message from
+// outside, such as the next event, must not be passed.
+func drain(a *App, cmd tea.Cmd) {
+	for cmd != nil {
+		msg := cmd()
+		if b, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range b {
+				drain(a, c)
+			}
+			return
+		}
+		if msg == nil {
+			return
+		}
+		cmd = update(a, msg)
+	}
+}
+
 // update sends a message, and returns the command the TUI answers with.
 func update(a *App, msg tea.Msg) tea.Cmd {
 	_, cmd := a.Update(msg)
@@ -721,6 +740,21 @@ func TestHelpKeysWork(t *testing.T) {
 			press(a, "i")
 			if !a.onPage() || !a.typing {
 				t.Errorf("i, when the lead asks: on the page %v, typing %v", a.onPage(), a.typing)
+			}
+		},
+		"<:>fix": func(t *testing.T) {
+			f := newFixture(t).shipRun().lowFindings()
+			var got []string
+			a := New(Options{Dir: f.dir, Foreground: true, Fix: func(ids []string, _ string) (string, error) {
+				got = ids
+				return "Reopened the run.", nil
+			}})
+			a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+			a.Update(loopDoneMsg{})
+			command(a, "fix nit")
+			drain(a, update(a, keyMsg("enter")))
+			if !slices.Equal(got, []string{"R2-F2"}) || a.loopDone {
+				t.Errorf(":fix nit reopened the run for %v; loop done %v", got, a.loopDone)
 			}
 		},
 		"<@>": func(t *testing.T) {

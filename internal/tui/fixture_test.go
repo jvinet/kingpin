@@ -13,6 +13,7 @@ import (
 	"github.com/pinpredict/kingpin/internal/flow"
 	"github.com/pinpredict/kingpin/internal/harness"
 	"github.com/pinpredict/kingpin/internal/profile"
+	"github.com/pinpredict/kingpin/internal/review"
 	"github.com/pinpredict/kingpin/internal/run"
 	"github.com/pinpredict/kingpin/internal/status"
 )
@@ -133,6 +134,23 @@ func (f *fixture) shipRun() *fixture {
 	f.st.Status, f.st.Ready, f.st.Reason = run.Ended, true, "ready to merge: https://github.com/o/r/pull/9"
 	f.st.Step, f.st.Round = flow.StepReview, 2
 	f.save()
+	return f
+}
+
+// lowFindings gives the ready round 2 of shipRun two findings below the
+// gate, as the loop writes a review's findings.
+func (f *fixture) lowFindings() *fixture {
+	f.t.Helper()
+	rev := review.Reviewed{Findings: []review.Finding{
+		{ID: "R2-F1", Severity: "low", Path: "a.go", Line: 5, What: "the error names the wrong flag"},
+		{ID: "R2-F2", Severity: "nit", Path: "b.go", Line: 1, What: "a typo"},
+	}}
+	if err := os.MkdirAll(f.dir.RoundDir(2), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.dir.WriteJSON(filepath.Join(f.dir.RoundDir(2), "findings.json"), rev); err != nil {
+		f.t.Fatal(err)
+	}
 	return f
 }
 

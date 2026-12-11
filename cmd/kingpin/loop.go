@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -414,10 +415,13 @@ func driveConsole(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Comman
 
 // driveView runs the run's loop in the foreground under the full-screen
 // view, which stays open when the loop returns, until the person leaves it.
+// After a ready verdict, :fix in the view reopens the run and runs a new loop
+// on it, in this process, which holds the run's lock throughout.
 func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) int {
 	defer lock.Release()
 	loopCtx, stopLoop := context.WithCancel(context.Background())
 	defer stopLoop()
+	fg := &foreground{ctx: loopCtx, dir: dir}
 	ui := tui.New(tui.Options{
 		Dir:        dir,
 		Foreground: true,
@@ -430,11 +434,13 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) 
 			}
 			return "Ending the run: the loop stops the running turn first.", nil
 		},
+		Fix: fg.fix,
 	})
 	deps := loopDeps(gh, n)
 	deps.Sink = ui.Sink
 	deps.Wake = ui.Wake()
 	deps.Takeover = ui.Takeover
+	fg.deps, fg.ui = deps, ui
 	loop, err := flow.New(dir, deps)
 	if err != nil {
 		return errf("run", "%v", err)
@@ -467,22 +473,95 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) 
 		}
 	}()
 
-	done := make(chan error, 1)
-	go func() {
-		err := loop.Run(loopCtx)
-		ui.LoopDone(err)
-		done <- err
-	}()
+	fg.mu.Lock()
+	fg.start(loop)
+	fg.mu.Unlock()
 	viewErr := ui.Run(viewCtx)
 	// The person left, or the view failed: the loop stops, if it still runs.
 	stopLoop()
-	err = <-done
+	loop, err = fg.close()
 	notifyExit(n)
 	if viewErr != nil {
 		fmt.Fprintf(os.Stderr, "kingpin: the full-screen view failed: %v; --plain prints lines instead\n", viewErr)
 	}
 	st := loop.State()
 	return report(&st, err)
+}
+
+// foreground runs the loops of one view: the run's, and after a ready
+// verdict, the loop of each fix that a person starts with :fix.
+type foreground struct {
+	ctx  context.Context
+	dir  *run.Dir
+	deps flow.Deps
+	ui   *tui.App
+
+	mu      sync.Mutex
+	loop    *flow.Loop // the last loop started
+	done    chan struct{}
+	err     error // what the last loop returned
+	running bool
+	closed  bool // the view has gone: no fix starts a loop
+}
+
+// start runs a loop, and tells the view when it returns. f.mu is held.
+func (f *foreground) start(l *flow.Loop) {
+	done := make(chan struct{})
+	f.loop, f.done, f.running = l, done, true
+	go func() {
+		err := l.Run(f.ctx)
+		f.mu.Lock()
+		f.err, f.running = err, false
+		f.mu.Unlock()
+		f.ui.LoopDone(err)
+		close(done)
+	}()
+}
+
+// fix reopens the run for the findings a person picked in the view, after
+// a ready verdict, and runs a new loop on it. It says what it did.
+func (f *foreground) fix(ids []string, message string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case f.closed:
+		return "", errors.New("the view is closing")
+	case f.running:
+		return "", errors.New("the run's loop has not returned yet")
+	}
+	st, err := f.dir.Load()
+	if err != nil {
+		return "", err
+	}
+	picked, err := flow.Reopen(f.ctx, f.dir, st, f.deps, ids)
+	if err != nil {
+		return "", err
+	}
+	said := fmt.Sprintf("Reopened the run: the lead fixes %s.", flow.ListFindings(picked))
+	if message != "" {
+		if err := f.dir.Post(run.Message{Kind: run.MsgSteer, To: profile.Lead, Text: message}); err != nil {
+			said += fmt.Sprintf(" Your message was not sent: %v.", err)
+		}
+	}
+	l, err := flow.New(f.dir, f.deps)
+	if err != nil {
+		return "", fmt.Errorf("the run is reopened, and its loop did not start: %w; kingpin resume --run %s goes on with it", err, st.Handle())
+	}
+	f.start(l)
+	return said, nil
+}
+
+// close keeps a fix from starting another loop, waits for the last loop to
+// return, and returns it with what it returned.
+func (f *foreground) close() (*flow.Loop, error) {
+	f.mu.Lock()
+	f.closed = true
+	l, done := f.loop, f.done
+	f.mu.Unlock()
+	<-done
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return l, f.err
 }
 
 // report prints how the run came out and what each role used, and returns
