@@ -119,7 +119,8 @@ func TestATerminalTooSmall(t *testing.T) {
 	}
 }
 
-// The header says where the run stands and what it has cost.
+// The header says where the run stands and what it has cost, and the PR's
+// row what its last review found.
 func TestTheHeader(t *testing.T) {
 	f := newFixture(t).shipRun()
 	f.st.Usage = map[string]harness.Usage{profile.Lead: {CostUSD: 1.25}, profile.Reviewer: {CostUSD: 0.5}}
@@ -128,15 +129,27 @@ func TestTheHeader(t *testing.T) {
 	head := strings.Join(screen(a)[:6], "\n")
 	for _, want := range []string{
 		"Run:      K7QX (ship) · 123-fix-login",
-		"PR:       #9, for issue #123",
+		"PR:       #9, for issue #123 · round 2: ready-to-merge, 0 blocking",
 		"Roles:    lead=opus sidekick=deepseek reviewer=opus",
 		"Limits:   rounds 3 · block-on med · tasks 20 · default prompts",
 		"Now:      ended: ready to merge: https://github.com/o/r/pull/9",
-		"Last:     round 2: ready-to-merge, 0 blocking · $1.75",
+		"Cost:     $1.75",
 	} {
 		if !strings.Contains(head, want) {
 			t.Errorf("the header lacks %q:\n%s", want, head)
 		}
+	}
+	// The cost has a row of its own, and a ready verdict is green.
+	lines := a.sizeHeader()
+	if got := ansi.Strip(lines[5]); got != "Cost:     $1.75" {
+		t.Errorf("the cost's row: %q", got)
+	}
+	if !strings.Contains(lines[1], sgrFg(colorGreen)) {
+		t.Errorf("the verdict is not green: %q", lines[1])
+	}
+	// So 80 columns, which cut the longer rows, still show it.
+	if head := strings.Join(screen(f.app(true, 80, 24))[:6], "\n"); !strings.Contains(head, "Cost:     $1.75") {
+		t.Errorf("at 80 columns, the header does not show the cost:\n%s", head)
 	}
 	// A run made before codes is named by its ID.
 	f.st.Code = ""
@@ -152,6 +165,15 @@ func TestTheHeader(t *testing.T) {
 	r := newFixture(t).running()
 	if head := strings.Join(screen(r.app(true, 160, 40))[:6], "\n"); !strings.Contains(head, "Now:      turn 1, lead: Clarify: read the issue") {
 		t.Errorf("running:\n%s", head)
+	}
+	// Before a review, the issue's row has no verdict, and no turn has cost
+	// anything yet.
+	lines = r.app(true, 160, 40).sizeHeader()
+	if got := ansi.Strip(lines[1]); got != "Issue:    #123 Fix the login" {
+		t.Errorf("the issue's row before a review: %q", got)
+	}
+	if got := ansi.Strip(lines[5]); got != "Cost:     $0.00" {
+		t.Errorf("the cost's row before a turn ends: %q", got)
 	}
 }
 

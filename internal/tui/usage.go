@@ -19,8 +19,8 @@ import (
 
 const (
 	// minNavRows are the fewest rows the panel leaves the timeline's list.
-	// On a shorter pane it is not drawn, and the header's Last line still
-	// says what the run has cost. At 80x24 the pane has 11 rows, so a run
+	// On a shorter pane it is not drawn, and the header's Cost line still
+	// shows the run's total. At 80x24 the pane has 11 rows, so a run
 	// with a sidekick keeps its panel there.
 	minNavRows = 7
 	// usageRoleWidth is the narrowest role column: "sidekick" and
@@ -144,7 +144,7 @@ func (a *App) toggleUsage() {
 	case a.hideUsage:
 		a.say(chrome.LevelInfo, true, "Usage hidden: the timeline takes its rows. u shows it again.")
 	case a.usageRows(a.paneRows()) == 0:
-		a.say(chrome.LevelInfo, true, "The usage needs a taller pane. The header's Last line says what the run has cost.")
+		a.say(chrome.LevelInfo, true, "The usage needs a taller pane. The header's Cost line shows the run's total.")
 	default:
 		a.say(chrome.LevelInfo, true, "Usage shown.")
 	}

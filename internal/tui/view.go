@@ -295,8 +295,9 @@ func (a *App) inputTitle() string {
 }
 
 // infoLines are the header's lines, for a panel w cells wide: the run, its
-// issue or pull request, the roles, the limits, where it stands and what it
-// costs. Each is cut to one row, which tuikit would otherwise wrap.
+// issue or pull request with the last review's verdict, the roles, the
+// limits, where it stands and what it has cost. Each is cut to one row, which
+// tuikit would otherwise wrap.
 func (a *App) infoLines(w int) []string {
 	st := a.state
 	room := max(w-3-10, 8) // the panel's inset and gap, and the label
@@ -314,6 +315,13 @@ func (a *App) infoLines(w int) []string {
 		what = val(safe(st.Issue.Title) + " (local)")
 	case st.Issue != nil:
 		what = val(fmt.Sprintf("#%d %s", st.Issue.Number, safe(st.Issue.Title)))
+	}
+	if v := a.verdict(); v != "" {
+		// A review is of the pull request, so its verdict goes on its row.
+		if what != "" {
+			what += a.st.muted.Render(" · ")
+		}
+		what += v
 	}
 	label := "Issue"
 	if st.PR != nil {
@@ -337,7 +345,7 @@ func (a *App) infoLines(w int) []string {
 		kv("Roles", strings.Join(bound, val(" "))),
 		kv("Limits", val(limits)),
 		kv("Now", a.standing()),
-		kv("Last", a.last()),
+		kv("Cost", a.cost()),
 	}
 }
 
@@ -369,13 +377,8 @@ func (a *App) standing() string {
 
 var verdictLine = regexp.MustCompile(`^round (\d+): ([a-z-]+) \((\d+) findings? blocking`)
 
-// last is the last verdict, and what the run has cost.
-func (a *App) last() string {
-	var cost float64
-	for _, u := range a.state.Usage {
-		cost += u.CostUSD
-	}
-	out := a.st.value.Render(fmt.Sprintf("$%.2f", cost))
+// verdict is the last review's verdict, or "" before the first review.
+func (a *App) verdict() string {
 	for i := len(a.tl.events) - 1; i >= 0; i-- {
 		e := a.tl.events[i]
 		if e.Kind != flow.KindVerdict {
@@ -390,9 +393,18 @@ func (a *App) last() string {
 				style = a.st.good
 			}
 		}
-		return style.Render(v) + a.st.muted.Render(" · ") + out
+		return style.Render(v)
 	}
-	return out
+	return ""
+}
+
+// cost is what the run has cost so far: every role's turns that have ended.
+func (a *App) cost() string {
+	var cost float64
+	for _, u := range a.state.Usage {
+		cost += u.CostUSD
+	}
+	return a.st.value.Render(fmt.Sprintf("$%.2f", cost))
 }
 
 // shortcuts are the keys the header lists, for what has the keys: what to

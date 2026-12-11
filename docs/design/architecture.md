@@ -993,11 +993,13 @@ timeline to choose what that pane shows.
 From top to bottom:
 
 - **The header**: the run's code and kind, then its ID, which a narrow terminal
-  cuts first; the PR or the issue, each role's profile in the role's color, the
-  limits and the prompt set, where the run stands (the running turn and its
-  purpose, the questions it waits on, or how it stopped or ended), and the last
-  verdict with the run's cost so far. The keys for what is open are listed on its
-  right, as in k9s.
+  cuts first; the issue, or the PR with the last review's verdict; each role's
+  profile in the role's color, the limits and the prompt set, where the run stands
+  (the running turn and its purpose, the questions it waits on, or how it stopped
+  or ended), and on its Cost line, what the run has cost so far. A row too long
+  for the terminal is cut at its end, so the cost has a row of its own, where 80
+  columns still show it. The keys for what is open are listed on its right, as in
+  k9s.
 - **The timeline**, on the left: All, a group for each step before the pull
   request (Setup, Clarify, Implement, Publish), and a group for each round. A group
   lists its turns, each with its role, how it ended or the brief it worked on, and
@@ -1030,7 +1032,7 @@ its last finished turn. What a role read counts its input and the cache's reads 
 writes. A role that has finished no turn shows `-`, and so does a cost that no
 harness reported. The panel's rule and rows come out of the timeline's list, and the
 panel is not drawn when it would leave the list fewer than 7 rows; `u` hides it and
-shows it again. The header's Last line keeps the run's total either way. In a
+shows it again. The header's Cost line keeps the run's total either way. In a
 magellan run on 2026-12-09, the timeline filled all 27 of its rows at 120x40, and 10
 were free at 160x50, so the panel costs a long run's list a few rows of scrolling.
 
