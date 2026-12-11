@@ -26,8 +26,15 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 	f.log(harness.Event{Kind: harness.KindText, Turn: 7, Role: profile.Reviewer, Text: strings.Repeat("a long call, ", 40)})
 	f.log(harness.Event{Kind: harness.KindToolCall, Turn: 7, Role: profile.Reviewer, Tool: "bash", Text: "gh pr diff"})
 	f.log(harness.Event{Kind: harness.KindText, Turn: 7, Role: profile.Reviewer, Text: strings.Repeat("a long line, ", 40)})
+	// Figures wider than the usage panel's columns are made for.
+	f.st.Usage = map[string]harness.Usage{
+		profile.Lead:     {CacheReadTokens: 12_345_678_901, OutputTokens: 999_999_999, CostUSD: 123_456.78},
+		profile.Reviewer: {CacheReadTokens: 999_900_000, OutputTokens: 999_900, CostUSD: 9999.99},
+	}
+	f.save()
 	states := map[string]func(a *App){
 		"panes":       func(*App) {},
+		"nousage":     func(a *App) { press(a, "u") },
 		"log":         func(a *App) { press(a, "tab", "w") },
 		"scrolled":    func(a *App) { press(a, "tab", "$") },
 		"tools":       func(a *App) { press(a, "tab", "t") },

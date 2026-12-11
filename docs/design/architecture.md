@@ -919,6 +919,9 @@ From top to bottom:
   lists its turns, each with its role, how it ended or the brief it worked on, and
   how long it took, and between them the events worth a row of their own: checks,
   a verdict, a push, the PR. Each group shows how far into the run it began.
+- **The usage**, at the foot of the timeline's frame, under a rule that names its
+  columns: a row for each role the run binds, with the tokens it has read and
+  written and what it has cost (see **Usage**, below).
 - **The events**, on the right: TIME, ROLE, TYPE and MESSAGE, one row per event of
   what the timeline's cursor is on. Selecting brief 1 shows only the sidekick's
   turn on it; selecting round 2 shows its checks, its review, its verdict and its
@@ -935,12 +938,22 @@ logged before events carried them is grouped from its step events and loop start
 and the tests check that both give the same groups. A turn that a dead loop left
 with no end is cut off at the next loop start, or at the run's end.
 
+**Usage.** The panel reads each role's figures from `run.json`, which adds a turn's
+when the turn finishes, so a role's row grows as each of its turns ends; it does not
+change during a turn (see [Deferred](#deferred)). While a role's turn runs, its
+figures are peach, as the running turn is in the timeline, because they are as of
+its last finished turn. What a role read counts its input and the cache's reads and
+writes. A role that has finished no turn shows `-`, and so does a cost that no
+harness reported. The panel's rule and rows come out of the timeline's list, and the
+panel is not drawn when it would leave the list fewer than 7 rows; `u` hides it and
+shows it again. The header's Last line keeps the run's total either way. In a
+magellan run on 2026-12-09, the timeline filled all 27 of its rows at 120x40, and 10
+were free at 160x50, so the panel costs a long run's list a few rows of scrolling.
+
 When the loop of `ship`, `review` or `resume` returns, in the view or the console,
-kingpin prints how the run came out and, under it, what each role the run binds
-has used, from `run.json`, with their total: the tokens it read (its input and
-the cache's reads and writes) and wrote, and what it cost. A role that has
-finished no turn shows `-`, and so does a cost that no harness reported. Its
-keys are dim and its figures plain, as `kingpin status` shows them:
+kingpin prints how the run came out and, under it, the same figures as a table,
+with their total. Its keys are dim and its figures plain, as `kingpin status`
+shows them:
 
 ```
 kingpin: ready to merge: https://github.com/pinpredict/magellan/pull/1445, round 2; 3 briefs to the sidekick
@@ -959,10 +972,11 @@ go to the previous and the next turn, `enter` opens an event's whole text, `p` a
 `r` a turn's prompt and reply (from `turns/<n>/`), `f` a round's review (from
 `rounds/<n>/`), `/` filters the events or searches an open text, `w` wraps the
 rows, `t` hides the tool calls and their results so that what the workers say
-reads on its own (and shows them again), `i` or `@` starts a message (`i` opens the
+reads on its own (and shows them again), `u` hides the usage under the timeline
+(and shows it again), `i` or `@` starts a message (`i` opens the
 question page instead, while the run waits on answers), and `?` lists every key. After `:`, typed anywhere but in a line of text, come the
 commands: `round 2`, `turn 3`, `brief 1`, a step's name, `all`, `wrap`, `tools`,
-`takeover [role]`, `continue`, `cancel`, which asks first, and `q`. `kingpin help`
+`usage`, `takeover [role]`, `continue`, `cancel`, which asks first, and `q`. `kingpin help`
 lists the keys on the page of each command that opens the view.
 
 **Long lines.** Unwrapped, a line too long for the events pane is cut, and a `…`
@@ -1882,6 +1896,19 @@ model in any role, and nothing that v1 builds rules one out.
   session that rejected a finding would be the one that re-checks it. In v1 the
   lead already applies the reviewer's passes before `done`, and binding the
   reviewer to the lead's profile gives the same model a fresh context.
+- **Usage during a turn.** The view's usage changes when a turn ends, and a turn can
+  run for an hour: in a magellan run on 2026-12-09, one lead turn ran 60 minutes and
+  cost $25.91 of the run's $65.61. pi and hax report each model call's tokens and
+  cost as the call ends (pi's `message_end`, hax's `turn_usage`). claude reports no
+  cost before its result. Its `assistant` records carry each message's usage,
+  repeated in a record per content block: counted once per message ID, the input,
+  cache-read and cache-write tokens of a 142-message turn matched its result
+  exactly, but each message's `output_tokens` is its count when the message began
+  (1,415 over the turn, against the result's 119,033; measured 2026-12-11). So a
+  claude row could grow only its tokens read during a turn. No flat rate turns them
+  into a cost: on runs from 2026-12-09 on, a claude turn's cost per million tokens
+  read ran from $0.27 to $2.84 over 75 lead turns and from $0.47 to $3.41 over 19
+  reviewer turns, following the share of cache writes.
 - **An opencode adapter** (see [Harnesses in v1](#harnesses-in-v1)).
 - **`--file-issue`**, to file a local issue after Clarify.
 - **More than one sidekick, or workers in parallel.** One writer in one worktree is

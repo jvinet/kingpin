@@ -509,6 +509,13 @@ func TestHelpKeysWork(t *testing.T) {
 				t.Error("space")
 			}
 		},
+		"<u>": func(t *testing.T) {
+			a, _ := newApp(t)
+			press(a, "u")
+			if usagePanel(a) != nil || a.nav.height != a.paneRows() {
+				t.Errorf("u: the panel shows %q, the timeline has %d of %d rows", usagePanel(a), a.nav.height, a.paneRows())
+			}
+		},
 		"<:>round 2": func(t *testing.T) {
 			a, _ := newApp(t)
 			command(a, "round 2")

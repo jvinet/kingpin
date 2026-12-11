@@ -108,6 +108,7 @@ type App struct {
 	focus     int
 	typing    bool // the input line has the keys
 	showHelp  bool
+	hideUsage bool // u gives the usage panel's rows to the timeline
 
 	mode    int
 	running string // the role whose turn runs
@@ -487,6 +488,8 @@ func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
 		a.log.reveal()
 	case "t":
 		a.toggleTools()
+	case "u":
+		a.toggleUsage()
 	case "p":
 		a.openTurnFile("prompt.md")
 	case "r":
@@ -876,6 +879,8 @@ func (a *App) runCommand(value string) (string, tea.Cmd) {
 		a.log.wrap = !a.log.wrap
 	case "tools":
 		a.toggleTools()
+	case "usage":
+		a.toggleUsage()
 	default:
 		return fmt.Sprintf("unknown command %q (try round 2, turn 3, brief 1, all, tools, takeover, cancel, q)", f[0]), nil
 	}
@@ -884,7 +889,7 @@ func (a *App) runCommand(value string) (string, tea.Cmd) {
 
 // suggestCommands completes what is typed after the colon.
 func (a *App) suggestCommands(string) []string {
-	s := []string{"cancel", "help", "quit", "wrap", "tools", "all"}
+	s := []string{"cancel", "help", "quit", "wrap", "tools", "usage", "all"}
 	if a.opts.Foreground {
 		s = append(s, "takeover lead")
 		if a.state.Bindings.Sidekick != nil {

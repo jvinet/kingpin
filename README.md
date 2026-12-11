@@ -229,6 +229,10 @@ sidekick's work on it, or round 2 to see that round's review and fix.
   colors it. `/` filters the events, `t` hides the tool calls so that what the
   workers say reads on its own (a row then ends with how many follow it, as in
   `· 2 tools`), and `?` lists every key.
+- Under the timeline, each role's usage: the tokens it has read (the cache's reads
+  and writes included) and written, and what it has cost. A role's row grows as
+  each of its turns ends, and its figures are peach while its turn runs. `u` hides
+  it, and on a short terminal it gives its rows to the timeline.
 - A line too long for the pane ends in `…`. In the events pane, `h` and `l` (or the
   arrow keys) scroll it sideways, `0` and `$` go to its start and its end, and `w`
   wraps every line instead.

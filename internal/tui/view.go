@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"image/color"
 	"regexp"
 	"slices"
 	"strings"
@@ -155,15 +156,19 @@ func (a *App) tooSmallView(minW, minH int) string {
 // navWidth is the timeline pane's width, its frame included.
 func (a *App) navWidth() int { return min(max(a.width*3/10, 32), 44) }
 
-// layout fits the panes, or the open text, to the screen.
+// paneRows are the rows inside the panes' frames.
+func (a *App) paneRows() int { return max(a.contentRows()-inputRows-2, 1) }
+
+// layout fits the panes, or the open text, to the screen. The timeline's
+// list takes what the usage panel leaves of its pane.
 func (a *App) layout() {
 	if a.width == 0 || a.height == 0 {
 		return
 	}
-	paneRows := max(a.contentRows()-inputRows-2, 1)
+	paneRows := a.paneRows()
 	navW := a.navWidth()
 	a.input.setWidth(a.width - 4)
-	a.nav.resize(navW-2, paneRows)
+	a.nav.resize(navW-2, paneRows-a.usageRows(paneRows))
 	a.log.resize(a.width-navW-2, paneRows)
 	if a.detail != nil {
 		a.detail.resize(a.width-2, paneRows)
@@ -172,7 +177,7 @@ func (a *App) layout() {
 
 // content draws the panes, or the open text, over the input line.
 func (a *App) content() string {
-	paneRows := max(a.contentRows()-inputRows-2, 1)
+	paneRows := a.paneRows()
 	keys := !a.typing && !a.command.Active() && !a.filter.Active()
 	var top string
 	if a.detail != nil {
@@ -180,7 +185,18 @@ func (a *App) content() string {
 		top = a.box(body, a.width, paneRows+2, a.detailTitle(), keys)
 	} else {
 		navW := a.navWidth()
-		left := a.box(a.nav.view(keys && a.focus == focusNav), navW, paneRows+2, a.navTitle(), keys && a.focus == focusNav)
+		navKeys := keys && a.focus == focusNav
+		body := a.nav.view(navKeys)
+		usage := a.usageRows(paneRows)
+		if usage > 0 {
+			body += "\n" + a.usageView(navW-2, frameColor(navKeys))
+		}
+		left := a.box(body, navW, paneRows+2, a.navTitle(), navKeys)
+		if usage > 0 {
+			// The panel's rule is the line after the list's, under the
+			// frame's top.
+			left = joinRule(left, paneRows-usage+1)
+		}
 		right := a.box(a.log.view(keys && a.focus == focusLog), a.width-navW, paneRows+2, a.logTitle(), keys && a.focus == focusLog)
 		top = lipgloss.JoinHorizontal(lipgloss.Top, left, right)
 	}
@@ -189,12 +205,18 @@ func (a *App) content() string {
 	return top + "\n" + bottom
 }
 
+// frameColor is a frame's color: blue when what it holds has the keys, gray
+// when not.
+func frameColor(focused bool) color.Color {
+	if focused {
+		return colorBlue
+	}
+	return colorFrame
+}
+
 // box frames content: blue when it has the keys, gray when not.
 func (a *App) box(content string, w, h int, title string, focused bool) string {
-	border := colorFrame
-	if focused {
-		border = colorBlue
-	}
+	border := frameColor(focused)
 	b := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).
 		BorderForeground(border).BorderBackground(colorBase).Background(colorBase).
 		Width(w).Height(h).Render(content)
@@ -335,7 +357,7 @@ func (a *App) standing() string {
 		return a.st.warn.Render("stopped: " + st.Reason)
 	case a.loopPID == 0 && !a.opts.Foreground:
 		return a.st.warn.Render("no loop runs it: kingpin resume goes on")
-	case st.Turn != nil && !st.Turn.Finished && a.running != "":
+	case a.turnRole() != "":
 		return a.st.value.Render(fmt.Sprintf("turn %d, %s: %s", st.Turn.N, st.Turn.Role, safe(oneLine(st.Turn.Purpose))))
 	}
 	at := st.Step
@@ -473,6 +495,7 @@ func helpPanel(foreground bool) chrome.HelpPanel {
 			{Key: "<[>/<]>", Desc: "Prev/next turn"},
 			{Key: "<h>/<l>", Desc: "Fold/unfold"},
 			{Key: "<space>", Desc: "Fold or unfold"},
+			{Key: "<u>", Desc: "Show/hide usage"},
 			{Key: "<:>round 2", Desc: "Round 2"},
 			{Key: "<:>turn 3", Desc: "Turn 3"},
 			{Key: "<:>brief 1", Desc: "Brief 1"},
