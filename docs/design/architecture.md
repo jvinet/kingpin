@@ -806,7 +806,91 @@ worktree has checked out. Every other stop leaves the run stopped, not ended: it
 worktree, its branch and its sessions stay, `kingpin status` shows it with the
 reason, and `kingpin resume` goes on with it, with new limits or a message for the
 lead when it is given them. Leaving a run, with a second Ctrl-C, `:q` or a closed
-terminal, is such a stop: to abandon a run, cancel it.
+terminal, is such a stop: to abandon a run, cancel it. A run that ended ready is
+the one ended run that can go on: a person can reopen it to fix findings that rank
+below the gate (see the next section).
+
+### Fixing findings below the gate after a ready verdict
+
+A ready verdict leaves every finding below `--block-on` open: at the default gate,
+the lows and the nits. A person who reads the last review may want some of them
+fixed before the merge. Before this, there were two ways, and neither was this
+one. A person fixed them outside kingpin. Or a person ran
+`kingpin review <pr> --block-on low`, which starts with a fresh review and a lead
+that did not write the code, cannot name a nit, and goes on until a review finds
+no low at all.
+
+`kingpin resume --run <run> --fix <findings>` reopens a run that ended ready, and
+its lead fixes the findings the person picked from the last review. `:fix
+[<findings>]` does the same in the full-screen view of `ship`, `review` or
+`resume`, once that view's loop has returned on a ready verdict. `<findings>` is a
+list, split by commas or spaces, of:
+
+- a finding's ID from the last review, such as `R2-F3`;
+- a severity, such as `low` or `nit`: every finding of that severity in the last
+  review;
+- `all`: every finding in the last review. `:fix` with nothing after it is `all`.
+
+An ID from an earlier round is refused. The last review read the code as it is
+now, and an earlier finding that it did not raise again may no longer hold.
+
+kingpin changes nothing until each of these holds:
+
+- The run ended on a ready verdict. A canceled run stays ended.
+- The PR is open, and its head is still the commit the last review read. A fix
+  starts from the code that the review read. If someone else pushed since, the
+  review is stale, and `kingpin review <pr>` starts a new run on the PR as it is.
+- The worktree can come back. The run's end removed it, and with it a ship run's
+  local branch, so kingpin makes it again at the run's path, on the branch as it is
+  on origin, as a review run's setup does. pi resumes a session only in the
+  directory where it was made, so the path must be the same. A worktree that the
+  run's end kept, because something in it was not on origin, must now be clean and
+  at the reviewed commit.
+
+Then the run is no longer ended. Its step is Fix, in the round of the ready review,
+and the lead's turn names the findings the person picked. It is the lead session
+that did the work, with the run's context, as after a stop. This fix differs from a
+fix after a needs-work verdict in four ways:
+
+- The person decided, so the lead fixes each picked finding with whatever change it
+  needs. The fix rules allow only a text-only edit or a test for a finding below the
+  gate, and that rule does not apply here. The lead can still reject a finding,
+  with its reason and the evidence, as it can reject any finding.
+- The other findings, and the untested paths with no finding, are not part of the
+  fix. The person decided against them, and the prompt tells the lead to leave
+  them.
+- The fix comment's title says that a person picked the findings.
+- The next review's ledger holds the picked findings, beside any blocking ones. So
+  that review says whether each one was fixed, and lists one that is still open
+  again, at its severity. A picked finding still open is below the gate, so it does
+  not block.
+
+After the fix, the loop goes on as it does after any fix: checks, then a review at
+the run's `--block-on`. Picking findings does not make later rounds stricter;
+`--block-on low` on the same `resume` does, as it does on any resume. The review
+runs even when the round is at `--max-rounds`, because a fix a person asked for is
+still reviewed. If that review is needs-work, the run stops there, and
+`kingpin resume --max-rounds <n>` goes on.
+
+A picked fix that pushes nothing, because the lead rejected every finding, leaves
+the code as the ready review read it. So the run ends ready again, and the fix
+comment carries the rejections. Any other fix that pushes nothing stops the run for
+a person, as before.
+
+`--message`, or in the view what is typed after `:fix`, goes to the lead at the top
+of the fix turn. kingpin records the reopen as an event, `REOPEN` in the console,
+with the findings and who picked them, so it shows in the console, in
+`kingpin watch` and in the view's timeline. Reopening writes `run.json` once, after
+its checks. From then on, the run is a stopped run at step Fix, and a plain
+`kingpin resume` goes on with it if the loop dies.
+
+In the view, `:fix` checks the findings, then opens the input line. A message for
+the lead, or Enter on an empty line, reopens the run and starts a new loop in the
+same process. The view follows the new round in the same timeline. `esc` drops the
+fix. The view's process still holds the run's lock, so no other loop can start on
+the run meanwhile. `kingpin watch` runs no loop, so there `:fix` shows the
+`kingpin resume` command to run instead. The line console exits when its loop
+returns, so after `--plain`, the command is the way.
 
 ### Watching and steering a run
 
@@ -976,8 +1060,12 @@ reads on its own (and shows them again), `u` hides the usage under the timeline
 (and shows it again), `i` or `@` starts a message (`i` opens the
 question page instead, while the run waits on answers), and `?` lists every key. After `:`, typed anywhere but in a line of text, come the
 commands: `round 2`, `turn 3`, `brief 1`, a step's name, `all`, `wrap`, `tools`,
-`usage`, `takeover [role]`, `continue`, `cancel`, which asks first, and `q`. `kingpin help`
-lists the keys on the page of each command that opens the view.
+`usage`, `takeover [role]`, `continue`, `cancel`, which asks first, `fix
+[findings]` after a ready verdict (see
+[Fixing findings below the gate](#fixing-findings-below-the-gate-after-a-ready-verdict)),
+and `q`. `takeover` needs a loop that runs: once the view's loop has returned, it
+says so, and sends no request that a later loop would read. `kingpin help` lists
+the keys on the page of each command that opens the view.
 
 **Long lines.** Unwrapped, a line too long for the events pane is cut, and a `…`
 takes its last cell. In the events pane, `h` and `l`, or the arrow keys, scroll the
@@ -1345,7 +1433,9 @@ A round is one review. The loop stops:
 The first four are ship_issue.py's stop conditions. ship_issue.py also stops on a
 turn that ends `BLOCKED` with a question, where kingpin waits for the answer. Only
 the first ends the run; after any other, `kingpin resume` goes on (see
-[Restarting a run](#restarting-a-run)).
+[Restarting a run](#restarting-a-run)). After the first, `kingpin resume --fix`
+reopens the run to fix findings below the gate that a person picks (see
+[Fixing findings below the gate](#fixing-findings-below-the-gate-after-a-ready-verdict)).
 
 Agents commit, so they write the commit messages and fix what pre-commit hooks
 reject; kingpin pushes, opens the PR and posts the comments. It never merges.
