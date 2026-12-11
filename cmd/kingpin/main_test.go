@@ -170,6 +170,15 @@ func TestShipALocalIssueToReady(t *testing.T) {
 	if lead, rev := st.Usage["lead"].CostUSD, st.Usage["reviewer"].CostUSD; math.Abs(lead-0.02) > 1e-9 || math.Abs(rev-0.01) > 1e-9 {
 		t.Errorf("run.json costs: lead $%g, reviewer $%g; want $0.02 and $0.01", lead, rev)
 	}
+	// After the outcome, what each role used: the fake reports 100 tokens in
+	// and 20 out a turn.
+	table := "           in  out   cost\n" +
+		"lead      200   40  $0.02\n" +
+		"reviewer  100   20  $0.01\n" +
+		"total     300   60  $0.03\n"
+	if at, outcome := strings.Index(out, table), strings.Index(out, "kingpin: ready to merge"); at < 0 || outcome < 0 || at < outcome {
+		t.Errorf("the usage table does not follow the outcome; want\n%s\nin:\n%s", table, out)
+	}
 
 	gh := loadGHFrom(t, e)
 	if len(gh.PRs) != 1 {

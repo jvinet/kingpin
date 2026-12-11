@@ -461,13 +461,14 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) 
 	return report(&st, err)
 }
 
-// report prints how the run came out, and returns kingpin's exit status: 0
-// when a review found the PR ready to merge.
+// report prints how the run came out and what each role used, and returns
+// kingpin's exit status: 0 when a review found the PR ready to merge.
 func report(st *run.State, err error) int {
+	code := 1
 	switch {
 	case st.Status == run.Ended && st.Ready:
 		fmt.Printf("kingpin: %s\n", st.Reason)
-		return 0
+		code = 0
 	case st.Status == run.Ended:
 		fmt.Printf("kingpin: the run ended: %s\n", st.Reason)
 	case err != nil && !errors.Is(err, context.Canceled):
@@ -475,7 +476,48 @@ func report(st *run.State, err error) int {
 	default:
 		fmt.Printf("kingpin: the run stopped: %s\nkingpin resume --run %s goes on with it.\n", st.Reason, st.Handle())
 	}
-	return 1
+	paint := console.Plain
+	if styled(isTerminal(os.Stdout), os.Getenv) {
+		paint = console.ANSI
+	}
+	fmt.Print(usageTable(st, paint))
+	return code
+}
+
+// usageTable is what each role the run binds has used, and their total: the
+// tokens read (input, cache reads and cache writes) and written, and the
+// cost. Its keys are dim and its figures plain, as kingpin status shows
+// them, and each figure is at the right of its column. It is "" until a turn
+// has finished.
+func usageTable(st *run.State, paint console.Painter) string {
+	if len(st.Usage) == 0 {
+		return ""
+	}
+	rows := console.UsageRows(st, true)
+	heads := [3]string{"in", "out", "cost"}
+	name, widths := 0, [3]int{}
+	for i, h := range heads {
+		widths[i] = len(h)
+	}
+	for _, r := range rows {
+		name = max(name, len(r.Name))
+		for i, v := range [3]string{r.In, r.Out, r.Cost} {
+			widths[i] = max(widths[i], len(v))
+		}
+	}
+	var b strings.Builder
+	line := func(key string, cells [3]string, style console.Style) {
+		b.WriteString(paint(key, console.StyleDim) + strings.Repeat(" ", name-len(key)))
+		for i, c := range cells {
+			b.WriteString(strings.Repeat(" ", 2+widths[i]-len(c)) + paint(c, style))
+		}
+		b.WriteByte('\n')
+	}
+	line("", heads, console.StyleDim)
+	for _, r := range rows {
+		line(r.Name, [3]string{r.In, r.Out, r.Cost}, console.StyleNone)
+	}
+	return b.String()
 }
 
 func banner(st *run.State) string {

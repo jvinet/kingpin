@@ -935,6 +935,25 @@ logged before events carried them is grouped from its step events and loop start
 and the tests check that both give the same groups. A turn that a dead loop left
 with no end is cut off at the next loop start, or at the run's end.
 
+When the loop of `ship`, `review` or `resume` returns, in the view or the console,
+kingpin prints how the run came out and, under it, what each role the run binds
+has used, from `run.json`, with their total: the tokens it read (its input and
+the cache's reads and writes) and wrote, and what it cost. A role that has
+finished no turn shows `-`, and so does a cost that no harness reported. Its
+keys are dim and its figures plain, as `kingpin status` shows them:
+
+```
+kingpin: ready to merge: https://github.com/pinpredict/magellan/pull/1445, round 2; 3 briefs to the sidekick
+              in     out    cost
+lead       75.3M  291.2k  $44.49
+sidekick   27.0M  149.7k   $0.17
+reviewer   35.5M  154.1k  $20.95
+total     137.8M  595.0k  $65.61
+```
+
+On a plan sign-in, a cost is what the harness reports, not money spent (see
+[Evaluating a pairing](#evaluating-a-pairing)).
+
 **Keys**, as in k9s: `j` and `k` move, `tab` moves between the panes, `[` and `]`
 go to the previous and the next turn, `enter` opens an event's whole text, `p` and
 `r` a turn's prompt and reply (from `turns/<n>/`), `f` a round's review (from

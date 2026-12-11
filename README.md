@@ -252,6 +252,17 @@ kingpin does off a terminal: there `/takeover` and `/cancel` do what `:takeover`
 and `:cancel` do. The view uses Hangman's colors; with `NO_COLOR=1` it marks the
 cursor without them.
 
+When the run ends or stops, kingpin prints how, and what each role used:
+
+```
+kingpin: ready to merge: https://github.com/pinpredict/magellan/pull/1445, round 2; 3 briefs to the sidekick
+              in     out    cost
+lead       75.3M  291.2k  $44.49
+sidekick   27.0M  149.7k   $0.17
+reviewer   35.5M  154.1k  $20.95
+total     137.8M  595.0k  $65.61
+```
+
 From another terminal, name the run by its code: four characters, such as
 `K7QX`, that kingpin shows when the run starts and `kingpin status` lists. Each
 command takes it as `--run`, which defaults to `$KINGPIN_RUN`, and takes any part

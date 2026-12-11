@@ -141,7 +141,7 @@ func Tag(e harness.Event) string {
 }
 
 func usage(u harness.Usage) string {
-	s := fmt.Sprintf("%s in, %s out", tokens(u.InputTokens+u.CacheReadTokens+u.CacheWriteTokens), tokens(u.OutputTokens))
+	s := fmt.Sprintf("%s in, %s out", tokens(tokensIn(u)), tokens(u.OutputTokens))
 	if u.CostUSD > 0 {
 		s += fmt.Sprintf(", $%.2f", u.CostUSD)
 	}
