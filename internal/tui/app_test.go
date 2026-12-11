@@ -331,6 +331,23 @@ func TestTakeover(t *testing.T) {
 	}
 }
 
+// Once the loop has returned, :takeover says so, and leaves no request in
+// inbox/ for a later loop to act on.
+func TestTakeoverAfterTheLoopReturned(t *testing.T) {
+	f := newFixture(t).running()
+	a := f.app(true, 120, 40)
+	a.Update(loopDoneMsg{})
+	press(a, ":")
+	typeIn(a, "takeover")
+	press(a, "enter")
+	if msg := a.command.ErrMsg(); !strings.Contains(msg, "the loop has returned, so no session runs to take over") {
+		t.Errorf(":takeover: %q", msg)
+	}
+	if len(f.inbox()) != 0 {
+		t.Errorf("inbox %v", f.inbox())
+	}
+}
+
 // :cancel asks first, and ends the run only on yes.
 func TestCancelAsksFirst(t *testing.T) {
 	f := newFixture(t).running()

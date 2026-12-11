@@ -1016,6 +1016,10 @@ func (a *App) takeoverCommand(role string) (string, tea.Cmd) {
 	if !a.opts.Foreground {
 		return "a takeover needs the terminal that runs the loop: kingpin ship, review or resume", nil
 	}
+	if a.loopDone {
+		// A request now would wait in inbox/ for a later loop to act on.
+		return "the loop has returned, so no session runs to take over", nil
+	}
 	if role == "" {
 		switch {
 		case a.mode == modeStopped:
