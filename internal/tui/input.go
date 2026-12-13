@@ -6,6 +6,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/blairham/tuikit/theme"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -18,12 +19,18 @@ const inputLimit = 100
 // edits like a shell's line (ctrl-a, ctrl-e, ctrl-w, ctrl-u, alt-b, …),
 // recalls what was sent with up and down, and completes a suggestion with
 // tab or →; ctrl-n and ctrl-p go through the suggestions.
+//
+// While a role's turn runs, a spinner turns before the prompt. The prompt is
+// dimmed while the line does not have the keys, but the spinner never is: it
+// is drawn as the prompt is when the line has them.
 type inputLine struct {
-	in      textinput.Model
-	history []string
-	recall  int    // the history entry shown, or len(history)
-	draft   string // what was typed before a recall began
-	suggest func(value string) []string
+	in        textinput.Model
+	history   []string
+	recall    int    // the history entry shown, or len(history)
+	draft     string // what was typed before a recall began
+	suggest   func(value string) []string
+	spin      string // the spinner's frame, or "" for none
+	spinStyle lipgloss.Style
 }
 
 func newInput(t theme.Theme) *inputLine {
@@ -41,13 +48,24 @@ func newInput(t theme.Theme) *inputLine {
 	}
 	s.Blurred.Prompt = t.On(colorOverlay1).Bold(true)
 	in.SetStyles(s)
-	return &inputLine{in: in}
+	return &inputLine{in: in, spinStyle: s.Focused.Prompt}
 }
 
 func (l *inputLine) focus() tea.Cmd     { return l.in.Focus() }
 func (l *inputLine) blur()              { l.in.Blur() }
 func (l *inputLine) value() string      { return l.in.Value() }
 func (l *inputLine) setPrompt(p string) { l.in.Prompt = p }
+
+// setSpin draws a spinner's frame before the prompt, or no spinner for "".
+func (l *inputLine) setSpin(frame string) { l.spin = frame }
+
+// spinner is the spinner and the space after it, as drawn, or "".
+func (l *inputLine) spinner() string {
+	if l.spin == "" {
+		return ""
+	}
+	return l.spinStyle.Render(l.spin + " ")
+}
 
 // setValue replaces what is typed, with the cursor at its end.
 func (l *inputLine) setValue(s string) {
@@ -119,12 +137,12 @@ func (l *inputLine) recallEntry(older bool) {
 	}
 }
 
-// setWidth fits the line, its prompt included, to w cells. The input
-// scrolls what is typed within its width, but works the scrolling out only
-// as it edits: the width has to be set before the keys reach it, and the
-// scrolling worked out again when the width changes.
+// setWidth fits the line, its spinner and prompt included, to w cells. The
+// input scrolls what is typed within its width, but works the scrolling out
+// only as it edits: the width has to be set before the keys reach it, and
+// the scrolling worked out again when the width changes.
 func (l *inputLine) setWidth(w int) {
-	if iw := max(w-ansi.StringWidth(l.in.Prompt)-1, 1); iw != l.in.Width() {
+	if iw := max(w-ansi.StringWidth(l.spinner())-ansi.StringWidth(l.in.Prompt)-1, 1); iw != l.in.Width() {
 		l.in.SetWidth(iw)
 		l.in.SetCursor(l.in.Position())
 	}
@@ -132,7 +150,7 @@ func (l *inputLine) setWidth(w int) {
 
 // view draws the line in w cells, at most.
 func (l *inputLine) view(w int) string {
-	return ansi.Truncate(l.in.View(), w, "")
+	return ansi.Truncate(l.spinner()+l.in.View(), w, "")
 }
 
 // update passes a message that is not a key, such as the cursor's blink.

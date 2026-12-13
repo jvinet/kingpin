@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/pinpredict/kingpin/internal/flow"
 	"github.com/pinpredict/kingpin/internal/harness"
 	"github.com/pinpredict/kingpin/internal/profile"
 	"github.com/pinpredict/kingpin/internal/run"
@@ -246,8 +247,125 @@ func TestTheInputLineScrolls(t *testing.T) {
 		a.Update(tea.WindowSizeMsg{Width: w, Height: 40})
 		rows := screen(a)
 		line := rows[len(rows)-4] // the input's row, over its frame's bottom, the status line and the footer
-		if !strings.Contains(line, "yZ") || !strings.HasPrefix(strings.TrimLeft(line, "│ "), "lead> ") {
+		if !strings.Contains(line, "yZ") || !strings.HasPrefix(strings.TrimLeft(line, "│ "), spinFrames[0]+" lead> ") {
 			t.Errorf("%d wide: the input shows %q", w, line)
+		}
+	}
+}
+
+// inputRow is the input line's row as drawn, escapes included: under the
+// top of the last frame.
+func inputRow(a *App) string {
+	rows := strings.Split(a.View().Content, "\n")
+	for i := len(rows) - 2; i >= 0; i-- {
+		if strings.HasPrefix(ansi.Strip(rows[i]), "╭") {
+			return rows[i+1]
+		}
+	}
+	return ""
+}
+
+// sgrBefore is the last SGR sequence before text in a row: the style text
+// is drawn in.
+func sgrBefore(row, text string) string {
+	i := strings.Index(row, text)
+	if i < 0 {
+		return ""
+	}
+	j := strings.LastIndex(row[:i], "\x1b[")
+	if j < 0 {
+		return ""
+	}
+	return row[j:i]
+}
+
+// While a role's turn runs, a spinner turns before the prompt that names
+// it. One spinMsg at a time turns it, and the one that arrives after the
+// turn stopped or ended asks for no other; the next turn starts it again.
+func TestTheSpinnerTurnsWhileATurnRuns(t *testing.T) {
+	f := newFixture(t).running()
+	a := f.app(true, 120, 40)
+	shows := func(what, want string) {
+		t.Helper()
+		if got := strings.TrimLeft(ansi.Strip(inputRow(a)), "│ "); !strings.HasPrefix(got, want) {
+			t.Errorf("%s: the input shows %q, want it to start %q", what, got, want)
+		}
+	}
+	shows("the lead's turn", spinFrames[0]+" lead> ")
+	if !a.spinning {
+		t.Fatal("no spinMsg is on its way while the lead's turn runs")
+	}
+	for i := 1; i <= len(spinFrames); i++ {
+		if update(a, spinMsg{}) == nil || !a.spinning {
+			t.Fatalf("frame %d asked for no next frame", i)
+		}
+		shows(fmt.Sprintf("frame %d", i), spinFrames[i%len(spinFrames)]+" lead> ")
+	}
+	if update(a, tea.WindowSizeMsg{Width: 120, Height: 40}) != nil {
+		t.Error("a second spinMsg was asked for while one is on its way")
+	}
+
+	// Ctrl-C stops the turn.
+	press(a, "ctrl+c")
+	shows("the stopped turn", "lead (stopped)> ")
+	if update(a, spinMsg{}) != nil || a.spinning {
+		t.Error("the spinMsg after the stop asked for another")
+	}
+	// The loop goes on with a message, in a new turn.
+	f.log(harness.Event{Kind: flow.KindTurnEnd, Turn: 1, Role: profile.Lead, Text: "stopped: a person's message"})
+	f.log(harness.Event{Kind: flow.KindTurn, Turn: 2, Role: profile.Lead, Text: "Clarify: read the issue"})
+	f.st.Turn = &run.Turn{N: 2, Role: profile.Lead, Purpose: "Clarify: read the issue", Started: f.at}
+	f.save()
+	a.Update(changedMsg{})
+	if !a.spinning {
+		t.Error("the new turn asked for no spinMsg")
+	}
+	shows("the new turn", spinFrames[a.spinFrame]+" lead> ")
+
+	// The turn ends.
+	f.log(harness.Event{Kind: flow.KindTurnEnd, Turn: 2, Role: profile.Lead, Text: "finished"})
+	f.st.Turn.Finished = true
+	f.save()
+	a.Update(changedMsg{})
+	shows("after the turn", "kingpin> ")
+	if update(a, spinMsg{}) != nil || a.spinning {
+		t.Error("the spinMsg after the turn asked for another")
+	}
+
+	// Watched from another process, it turns while a loop runs the turn, and
+	// stops when that loop dies with the turn open.
+	g := newFixture(t).running()
+	lock, err := g.dir.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a = g.app(false, 120, 40)
+	shows("watched, while a loop runs the turn", spinFrames[0]+" lead> ")
+	lock.Release()
+	a.Update(tickMsg{})
+	shows("watched, after the loop died", "lead> ")
+}
+
+// The input line is dimmed while it does not have the keys, but its spinner
+// never is: it is drawn as the prompt is when the line has them.
+func TestTheSpinnerIsNeverDimmed(t *testing.T) {
+	a := newFixture(t).running().app(true, 120, 40)
+	peach, dim := sgrFg(colorPeach), sgrFg(colorOverlay1)
+	for _, c := range []struct {
+		name   string
+		keys   []string
+		prompt string
+	}{
+		{"without the keys", nil, dim},
+		{"with the keys", []string{"i"}, peach},
+	} {
+		press(a, c.keys...)
+		row := inputRow(a)
+		if s := sgrBefore(row, spinFrames[0]); !strings.Contains(s, peach) {
+			t.Errorf("%s: the spinner is drawn in %q, want peach:\n%q", c.name, s, row)
+		}
+		if s := sgrBefore(row, "lead> "); !strings.Contains(s, c.prompt) {
+			t.Errorf("%s: the prompt is drawn in %q, want %q:\n%q", c.name, s, c.prompt, row)
 		}
 	}
 }

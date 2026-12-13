@@ -18,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"github.com/blairham/tuikit/chrome"
 	"github.com/blairham/tuikit/theme"
@@ -70,6 +71,7 @@ type (
 	changedMsg  struct{}
 	tickMsg     struct{}
 	pollMsg     struct{}
+	spinMsg     struct{}
 	takeoverMsg struct {
 		ctx  context.Context
 		argv []string
@@ -130,6 +132,9 @@ type App struct {
 	choice  int            // the option an empty answer takes, by its index, or -1
 	drafts  map[int]string // what was typed for a question before Shift-Tab left it
 	page    *questionPage  // the question page, while a.detail is its detail
+
+	spinFrame int  // the input line's spinner's frame
+	spinning  bool // a spinMsg is on its way: the spinner turns
 
 	flash    string
 	flashLvl chrome.StatusBarLevel
@@ -213,6 +218,19 @@ func poll() tea.Cmd {
 	return tea.Tick(pollEvery, func(time.Time) tea.Msg { return pollMsg{} })
 }
 
+// spinEvery is how often the input line's spinner turns. Each frame draws the
+// whole screen again: on a run of 1,652 events that took 5.6ms at 120×40 and
+// 11ms at 250×70, so the 12 frames a second of a usual spinner would keep 7
+// to 13% of a core busy for as long as a turn runs.
+const spinEvery = 200 * time.Millisecond
+
+// spinFrames are the spinner's frames, each one cell wide.
+var spinFrames = spinner.MiniDot.Frames
+
+func spin() tea.Cmd {
+	return tea.Tick(spinEvery, func(time.Time) tea.Msg { return spinMsg{} })
+}
+
 func (a *App) waitChange() tea.Cmd {
 	ch, finished := a.changed, a.finished
 	return func() tea.Msg {
@@ -231,6 +249,12 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	a.syncPage()
 	a.syncInput()
 	a.layout()
+	if a.input.spin != "" && !a.spinning {
+		// One spinMsg at a time turns the spinner: the one that arrives
+		// after the turn has ended starts no other.
+		a.spinning = true
+		cmd = tea.Batch(cmd, spin())
+	}
 	return a, cmd
 }
 
@@ -250,6 +274,10 @@ func (a *App) update(msg tea.Msg) tea.Cmd {
 	case pollMsg:
 		a.pull()
 		return poll()
+	case spinMsg:
+		a.spinning = false
+		a.spinFrame = (a.spinFrame + 1) % len(spinFrames)
+		return nil
 	case tickMsg:
 		a.loadState()
 		if !a.flashEnd.IsZero() && a.now().After(a.flashEnd) {
@@ -983,9 +1011,10 @@ func (a *App) suggestInput(string) []string {
 	return s
 }
 
-// syncInput names what Enter on the input line does.
+// syncInput names what Enter on the input line does, and turns the spinner
+// before the prompt while the role it names works.
 func (a *App) syncInput() {
-	p := "kingpin> "
+	p, spin := "kingpin> ", ""
 	ph := "press i to message the lead"
 	if a.typing {
 		ph = "a message for the lead; @sidekick for the sidekick"
@@ -1021,8 +1050,12 @@ func (a *App) syncInput() {
 		ph = "a message continues the turn; Enter on an empty line continues it"
 	case a.running != "":
 		p = a.running + "> "
+		if a.turnRole() != "" {
+			spin = spinFrames[a.spinFrame]
+		}
 	}
 	a.input.setPrompt(p)
+	a.input.setSpin(spin)
 	a.input.in.Placeholder = ph
 }
 

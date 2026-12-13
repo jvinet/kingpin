@@ -236,7 +236,9 @@ sidekick's work on it, or round 2 to see that round's review and fix.
 - A line too long for the pane ends in `…`. In the events pane, `h` and `l` (or the
   arrow keys) scroll it sideways, `0` and `$` go to its start and its end, and `w`
   wraps every line instead.
-- `i` starts a message for the lead (`@sidekick …` for the sidekick).
+- `i` starts a message for the lead (`@sidekick …` for the sidekick). While a
+  role's turn runs, the input line's prompt names it, and a spinner turns before
+  it. The line is dimmed until `i` gives it the keys, but the spinner never is.
 - When the lead asks questions, they open on a page of their own, after the lead's
   reply that asked them, and the input line takes your answers one at a time. `↑`
   and `↓` move a bar over the options, which starts on the one the lead

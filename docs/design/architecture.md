@@ -1014,8 +1014,13 @@ From top to bottom:
   fix. The pane's title says what it shows, as in
   `events[24] › turn 3 · sidekick · brief 1`.
 - **The input line**, with readline keys and completion: a message for the lead,
-  `@sidekick …` for the sidekick, or an answer to the lead's question. A status
-  line and the breadcrumbs are under it.
+  `@sidekick …` for the sidekick, or an answer to the lead's question. Its prompt
+  says what Enter does, and while a role's turn runs it names that role, as in
+  `lead> `, with a spinner turning before it. The line is dimmed until `i` gives it
+  the keys; the spinner is not, because it is drawn peach, as the running turn is
+  in the timeline. It turns 5 times a second, not the usual 12: each frame draws
+  the whole screen again, which took 5.6ms at 120×40 on a run of 1,652 events. A
+  status line and the breadcrumbs are under it.
 
 **Grouping.** Every event carries the step the loop last entered, the round that
 step began in, and the brief the sidekick is working on (`Step`, `Round` and `Task`
