@@ -72,7 +72,9 @@ Non-goals for v1:
 
 - A native agent loop or a provider SDK layer. The harnesses already do this well,
   and Claude-plan models cannot use one (see [Constraints](#constraints)).
-- Merging. kingpin stops at a ready verdict; a person merges.
+- Merging on its own. kingpin stops at a ready verdict, and merges only when a
+  person asks it to, with `:merge` (see
+  [Merging after a ready verdict](#merging-after-a-ready-verdict)).
 - More than one worker running at a time in a run, and more than one sidekick.
 - Reaching a running turn without stopping it, and a lead that delegates from its
   own shell (see [Deferred](#deferred)).
@@ -823,7 +825,8 @@ reason, and `kingpin resume` goes on with it, with new limits or a message for t
 lead when it is given them. Leaving a run, with a second Ctrl-C, `:q` or a closed
 terminal, is such a stop: to abandon a run, cancel it. A run that ended ready is
 the one ended run that can go on: a person can reopen it to fix findings that rank
-below the gate (see the next section).
+below the gate (see the next section), until a person merges its PR (see
+[Merging after a ready verdict](#merging-after-a-ready-verdict)).
 
 ### Fixing findings below the gate after a ready verdict
 
@@ -907,6 +910,62 @@ the run meanwhile. Once the view's loop has returned on a run that only stopped,
 `:fix` names `:resume`, which goes on with it. `kingpin watch` runs no loop, so
 there `:fix` shows the `kingpin resume` command to run instead. The line console
 exits when its loop returns, so after `--plain`, the command is the way.
+
+### Merging after a ready verdict
+
+kingpin never merges on its own: a ready verdict ends the run, and the PR waits
+for a person. `:merge`, in the full-screen view of `ship`, `review` or `resume`,
+lets that person merge it without leaving kingpin, once the view's loop has
+returned on a ready verdict. It asks first, in a dialog whose focus starts on
+Cancel, so an Enter typed by reflex merges nothing:
+
+```
+Merge PR #9 into main? GitHub merges it only at def4567890, the commit round 2's review read.
+```
+
+kingpin merges nothing unless both of these hold:
+
+- The run ended on a ready verdict, and kingpin has not recorded a merge of its PR.
+- The PR is open, and its head is still the commit that the last review read.
+  kingpin merges only code that a review found ready. If someone pushed since,
+  `kingpin review <pr>` starts a new run on the PR as it is. The merge carries
+  that commit too (`gh pr merge --match-head-commit`), so GitHub refuses it if a
+  push lands between kingpin's check and the merge.
+
+The method is the person's own default on GitHub, the one its merge button offers
+them first (`viewerDefaultMergeMethod`), when the repository allows it, and
+otherwise the first that it allows of squash, merge and rebase. On 2026-12-13,
+magellan, trading, trader-tools and legate each allowed only squash. kingpin never
+passes `--admin` or `--auto`. So a base branch whose rules are not met, such as
+one that requires an approving review, refuses the merge, and the view shows
+GitHub's reason. A ship run's branch is deleted on GitHub with the merge, because
+kingpin made it. A review run's branch is the PR's, and stays, as it does at the
+run's end. gh runs with `--repo`, so it touches no local branch.
+
+kingpin then reads the PR back, and records what GitHub did, which is not always
+what gh said:
+
+- **Merged.** `run.json`'s `merged` holds the base branch, the merge commit and
+  the method. The run's reason becomes `merged: <url> into <base> by <method>, as
+  <commit>`, which the view's header, `kingpin status` and the report as the
+  process exits all show. The merge is an event, `MERGE` in the console, and a row
+  of its own in the view's timeline, under the round of the ready review. When gh
+  fails after GitHub merged, for example while it deletes the branch, the merge is
+  recorded and gh's error is a warning.
+- **Still open, though gh succeeded.** A merge queue or auto-merge holds the PR.
+  kingpin records only an info event, and `:merge` again records the merge once it
+  has landed.
+- **Merged already**, on GitHub's site: kingpin records the merge, with no method.
+
+A merged run stays ended: `:fix`, `kingpin resume --fix` and a second `:merge`
+refuse it without asking GitHub. The merge runs in the process that holds the
+run's lock, off the view's event loop, and neither `:merge` nor `:fix` starts
+while it is under way. A merge that has begun when the person leaves the view goes
+on, for up to a minute, and the process waits for it before it exits, so the run
+records what GitHub did. `kingpin watch` runs no loop, so there `:merge` shows the
+`gh pr merge` command to run, with the reviewed commit, and kingpin records
+nothing. The line console exits when its loop returns, so after `--plain`, that
+command is the way too.
 
 ### Watching and steering a run
 
@@ -1090,6 +1149,8 @@ commands: `round 2`, `turn 3`, `brief 1`, a step's name, `all`, `wrap`, `tools`,
 `usage`, `takeover [role]`, `continue`, `cancel`, which asks first, `fix
 [findings]` after a ready verdict (see
 [Fixing findings below the gate](#fixing-findings-below-the-gate-after-a-ready-verdict)),
+`merge` after a ready verdict (see
+[Merging after a ready verdict](#merging-after-a-ready-verdict)),
 `resume [rounds]` once the view's loop has returned on a run that has not ended
 (see [Restarting a run](#restarting-a-run)), and `q`. `takeover` needs a loop that
 runs: once the view's loop has returned, it says so, and sends no request that a
@@ -1472,7 +1533,9 @@ reopens the run to fix findings below the gate that a person picks (see
 [Fixing findings below the gate](#fixing-findings-below-the-gate-after-a-ready-verdict)).
 
 Agents commit, so they write the commit messages and fix what pre-commit hooks
-reject; kingpin pushes, opens the PR and posts the comments. It never merges.
+reject; kingpin pushes, opens the PR and posts the comments. It merges only when a
+person asks, with `:merge` in the view (see
+[Merging after a ready verdict](#merging-after-a-ready-verdict)).
 
 The worktree lives as long as the run. That departs from the org rule to remove a
 worktree once its PR is open, because the fix rounds still need it, at the same

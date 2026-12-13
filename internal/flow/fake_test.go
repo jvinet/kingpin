@@ -177,7 +177,24 @@ type fakeGH struct {
 	// checksFor gives the checks on a commit, given how long ago it was
 	// pushed; nil means none.
 	checksFor func(sha string, since time.Duration) []review.CheckRun
+	// method is MergeMethod's answer; "" is squash. methodErr fails it.
+	method    string
+	methodErr error
+	merges    []mergeCall
+	// onMerge, when set, is what GitHub does with a merge instead of
+	// merging: it may change the PR, and returns gh's error.
+	onMerge func(p *github.PR) error
 }
+
+// mergeCall is one call of Merge.
+type mergeCall struct {
+	n            int
+	method, head string
+	deleteBranch bool
+}
+
+// mergedAs is the commit the fake GitHub's merges make on the base branch.
+var mergedAs = sha("merge commit")
 
 func (g *fakeGH) Issue(_ context.Context, n int) (github.Issue, error) {
 	return github.Issue{Number: n, Title: "Do X", URL: g.issueURL}, nil
@@ -274,6 +291,45 @@ func (g *fakeGH) Checks(_ context.Context, n int) ([]review.CheckRun, error) {
 		return nil, nil
 	}
 	return g.checksFor(head, time.Since(at)), nil
+}
+
+func (g *fakeGH) MergeMethod(context.Context) (string, error) {
+	if g.methodErr != nil {
+		return "", g.methodErr
+	}
+	if g.method == "" {
+		return github.MethodSquash, nil
+	}
+	return g.method, nil
+}
+
+// Merge merges as GitHub does with --match-head-commit: only while the PR's
+// head on origin is head.
+func (g *fakeGH) Merge(_ context.Context, n int, method, head string, deleteBranch bool) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.merges = append(g.merges, mergeCall{n, method, head, deleteBranch})
+	for _, p := range g.prs {
+		if p.Number != n {
+			continue
+		}
+		if g.onMerge != nil {
+			return g.onMerge(p)
+		}
+		if live := g.livePR(p); live.HeadRefOid != head {
+			return fmt.Errorf("gh pr merge: Head branch was modified. Review and try the merge again")
+		}
+		p.State, p.MergeCommit = "MERGED", &github.Commit{Oid: mergedAs}
+		return nil
+	}
+	return fmt.Errorf("no PR %d", n)
+}
+
+// mergeCalls returns the calls of Merge so far.
+func (g *fakeGH) mergeCalls() []mergeCall {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]mergeCall(nil), g.merges...)
 }
 
 func (g *fakeGH) markers() map[string]int {

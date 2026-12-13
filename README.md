@@ -8,7 +8,8 @@ is a profile: a harness (`claude`, `pi` or `hax`), a model and an effort.
 
 `kingpin ship` takes an issue through a branch, a pull request, the PR's checks
 and review rounds, and stops when a review finds the PR ready to merge. It never
-merges. `kingpin review` takes an existing PR through the same rounds.
+merges on its own: `:merge` in the full-screen view merges the PR when you ask.
+`kingpin review` takes an existing PR through the same rounds.
 
 ## Install
 
@@ -253,12 +254,19 @@ sidekick's work on it, or round 2 to see that round's review and fix.
   `kingpin resume`.
 - `:` takes a command: `round 2`, `turn 3`, `brief 1`, `takeover`, which opens the
   lead's session in its own harness until you leave it, `cancel`, which ends the
-  run, `fix` and `resume`, below, and `q`.
+  run, `fix`, `merge` and `resume`, below, and `q`.
 - After a ready verdict, the view stays open. `:fix` with finding IDs from the
   last review (`:fix R2-F3 R2-F5`), a severity (`:fix low`) or nothing (every
   finding) reopens the run: type a message for the lead, or press Enter, and the
   lead fixes those findings, though they rank below `--block-on`. kingpin
   pushes, and a review of the fix follows. `esc` drops it.
+- `:merge`, after a ready verdict, asks, then merges the PR by your own default
+  method on GitHub (squash, on a repository that allows only squash), only while
+  its head is still the commit the last review read, and deletes the branch of a
+  `ship` run with it. It never bypasses the base branch's rules: a PR that still
+  needs an approving review is refused, with GitHub's reason. The run records the
+  merge, and `kingpin status` shows it. In `kingpin watch`, `:merge` gives the
+  `gh pr merge` command instead.
 - After a stop, the view stays open too, and its last line says how to go on.
   `:resume` goes on with the run in the same view, as `kingpin resume` does, and
   `:resume 5` sets `--max-rounds` to 5 first. A run that stopped at

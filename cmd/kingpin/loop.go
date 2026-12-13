@@ -213,6 +213,8 @@ func cmdResume(ctx context.Context, args []string) int {
 		lock.Release()
 		hint := ""
 		switch {
+		case st.Merged != nil:
+			// Its reason says it is merged: nothing goes on with it.
 		case st.Ready:
 			hint = fmt.Sprintf("; kingpin resume --run %s --fix <findings> reopens it, for its lead to fix findings of its last review", st.Handle())
 		case st.PR != nil:
@@ -416,8 +418,8 @@ func driveConsole(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Comman
 // driveView runs the run's loop in the foreground under the full-screen
 // view, which stays open when the loop returns, until the person leaves it.
 // After a ready verdict, :fix in the view reopens the run and runs a new loop
-// on it, and after a stop, :resume runs a new loop on the run, in this
-// process, which holds the run's lock throughout.
+// on it, and :merge merges its PR; after a stop, :resume runs a new loop on
+// the run. Each runs in this process, which holds the run's lock throughout.
 func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) int {
 	defer lock.Release()
 	loopCtx, stopLoop := context.WithCancel(context.Background())
@@ -437,6 +439,7 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) 
 		},
 		Fix:    fg.fix,
 		Resume: fg.resume,
+		Merge:  fg.merge,
 	})
 	deps := loopDeps(gh, n)
 	deps.Sink = ui.Sink
@@ -481,18 +484,18 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) 
 	viewErr := ui.Run(viewCtx)
 	// The person left, or the view failed: the loop stops, if it still runs.
 	stopLoop()
-	loop, err = fg.close()
+	st, err := fg.close()
 	notifyExit(n)
 	if viewErr != nil {
 		fmt.Fprintf(os.Stderr, "kingpin: the full-screen view failed: %v; --plain prints lines instead\n", viewErr)
 	}
-	st := loop.State()
 	return report(&st, err)
 }
 
 // foreground runs the loops of one view: the run's, and the loop of each fix
 // that a person starts with :fix after a ready verdict, and of each resume
-// that a person starts with :resume after a stop.
+// that a person starts with :resume after a stop. It also merges the PR when
+// a person asks with :merge, after a ready verdict.
 type foreground struct {
 	ctx  context.Context
 	dir  *run.Dir
@@ -505,6 +508,9 @@ type foreground struct {
 	err     error // what the last loop returned
 	running bool
 	closed  bool // the view has gone: no fix or resume starts a loop
+	// merged is the run as a merge recorded it, after the last loop
+	// returned: that loop's state does not know of the merge.
+	merged *run.State
 }
 
 // loopWatcher is told when each loop returns: the view.
@@ -592,9 +598,41 @@ func (f *foreground) resume(maxRounds int) (string, error) {
 	return said, nil
 }
 
-// close keeps a fix or a resume from starting another loop, waits for the
-// last loop to return, and returns it with what it returned.
-func (f *foreground) close() (*flow.Loop, error) {
+// mergeWait bounds a merge, which goes on when the person leaves the view
+// meanwhile: GitHub may have merged by then, and the run must record it.
+const mergeWait = time.Minute
+
+// merge merges the run's PR after a ready verdict, for a person who asked to
+// in the view, once the run's loop has returned. It says what it did. A merge
+// that has begun is not stopped when the person leaves the view: close waits
+// for it, so the run records what GitHub did.
+func (f *foreground) merge() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case f.closed, f.ctx.Err() != nil:
+		return "", errors.New("the view is closing")
+	case f.running:
+		return "", errors.New("the run's loop has not returned yet")
+	}
+	st, err := f.dir.Load()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(f.ctx), mergeWait)
+	defer cancel()
+	said, err := flow.Merge(ctx, f.dir, st, f.deps)
+	if st.Merged != nil {
+		f.merged = st
+	}
+	return said, err
+}
+
+// close keeps a fix, a resume or a merge from starting, waits for a merge
+// that has begun and for the last loop to return, and returns the run as it
+// came out, with what the last loop returned: as a merge recorded it, after
+// one, and otherwise as the last loop left it.
+func (f *foreground) close() (run.State, error) {
 	f.mu.Lock()
 	f.closed = true
 	l, done := f.loop, f.done
@@ -602,7 +640,10 @@ func (f *foreground) close() (*flow.Loop, error) {
 	<-done
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return l, f.err
+	if f.merged != nil {
+		return *f.merged, f.err
+	}
+	return l.State(), f.err
 }
 
 // report prints how the run came out and what each role used, and returns

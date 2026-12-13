@@ -91,3 +91,47 @@ func TestParseIssueRef(t *testing.T) {
 		}
 	}
 }
+
+// The merge method is GitHub's default for the person when the repository
+// allows it, and otherwise the first it allows of squash, merge and rebase.
+func TestMergeMethod(t *testing.T) {
+	const call = `"repo view o/r --json viewerDefaultMergeMethod,squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed")`
+	for _, c := range []struct {
+		repo, want, err string
+	}{
+		{repo: `{"viewerDefaultMergeMethod":"SQUASH","squashMergeAllowed":true}`, want: "squash"},
+		{repo: `{"viewerDefaultMergeMethod":"REBASE","squashMergeAllowed":true,"mergeCommitAllowed":true,"rebaseMergeAllowed":true}`, want: "rebase"},
+		{repo: `{"viewerDefaultMergeMethod":"MERGE","squashMergeAllowed":false,"mergeCommitAllowed":false,"rebaseMergeAllowed":true}`, want: "rebase"},
+		{repo: `{"viewerDefaultMergeMethod":"SQUASH"}`, err: "o/r allows no merge method"},
+	} {
+		fakeGH(t, call+"\n  echo '"+c.repo+"';;")
+		got, err := (&Client{Slug: "o/r"}).MergeMethod(context.Background())
+		if got != c.want || (c.err == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.err)) {
+			t.Errorf("%s: %q, %v; want %q, %q", c.repo, got, err, c.want, c.err)
+		}
+	}
+}
+
+// Merge merges only at the commit it is given, deletes the branch only
+// when asked, and never bypasses the base branch's rules.
+func TestMergeArgs(t *testing.T) {
+	log := fakeGH(t, `"pr merge 5 --repo o/r --squash --match-head-commit abc --delete-branch") ;;
+"pr merge 6 --repo o/r --rebase --match-head-commit def") ;;
+"pr merge 7 --repo o/r --squash --match-head-commit abc")
+  echo "X Pull request o/r#7 is not mergeable: the base branch policy prohibits the merge." >&2
+  exit 1;;`)
+	c := &Client{Slug: "o/r"}
+	ctx := context.Background()
+	if err := c.Merge(ctx, 5, MethodSquash, "abc", true); err != nil {
+		t.Error(err)
+	}
+	if err := c.Merge(ctx, 6, MethodRebase, "def", false); err != nil {
+		t.Error(err)
+	}
+	if err := c.Merge(ctx, 7, MethodSquash, "abc", false); err == nil || !strings.Contains(err.Error(), "the base branch policy prohibits the merge") {
+		t.Errorf("a refused merge: %v", err)
+	}
+	if b, _ := os.ReadFile(log); strings.Contains(string(b), "--admin") || strings.Contains(string(b), "--auto") {
+		t.Errorf("calls:\n%s", b)
+	}
+}

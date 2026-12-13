@@ -65,6 +65,7 @@ const (
 	KindStopped   = "stopped"  // the run stopped; resume goes on
 	KindEnded     = "ended"    // the run ended
 	KindReopened  = "reopened" // a person reopened a run that ended ready, to fix findings below the gate
+	KindMerged    = "merged"   // a person merged the PR of a run that ended ready
 )
 
 // GitHub is what the loop asks of GitHub. *github.Client implements it.
@@ -78,6 +79,8 @@ type GitHub interface {
 	Comments(ctx context.Context, n int) ([]github.Comment, error)
 	Comment(ctx context.Context, n int, body string) (github.Comment, error)
 	Checks(ctx context.Context, n int) ([]review.CheckRun, error)
+	MergeMethod(ctx context.Context) (string, error)
+	Merge(ctx context.Context, n int, method, head string, deleteBranch bool) error
 }
 
 // Git is what the loop does in the run's worktree. git.Repo implements it.

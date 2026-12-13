@@ -65,6 +65,16 @@ type PR struct {
 	URL    string `json:"url"`
 }
 
+// Merge is how a run's PR was merged.
+type Merge struct {
+	At     time.Time `json:"at"`
+	Base   string    `json:"base"`             // the branch it was merged into
+	Commit string    `json:"commit,omitempty"` // the commit the merge made on Base
+	// Method is how kingpin merged it: squash, merge or rebase. It is ""
+	// when the PR was merged before a person asked kingpin to.
+	Method string `json:"method,omitempty"`
+}
+
 // Turn is the turn in flight, or one that did not finish and has to be
 // continued. A turn that finished but was not yet acted on keeps its reply in
 // turns/<n>/reply.md, so a new loop acts on it instead of asking again.
@@ -210,6 +220,10 @@ type State struct {
 	// they count only in the fix of that round and in the next review's
 	// ledger.
 	Picked []string `json:"picked,omitempty"`
+	// Merged is the merge of the run's PR, once a person merged it with
+	// :merge in the view after a ready verdict, or :merge found it merged.
+	// The run has ended, and stays ended: nothing reopens it.
+	Merged *Merge `json:"merged,omitempty"`
 
 	Decisions []Decision               `json:"decisions,omitempty"`
 	Queued    map[string][]string      `json:"queued,omitempty"` // role -> messages for its next prompt

@@ -387,7 +387,7 @@ func (n *navPane) labelColor(r *row) color.Color {
 func (n *navPane) stretchColor(r *row) color.Color {
 	label := n.tl.stretchLabel(r)
 	switch {
-	case strings.HasSuffix(label, "ready-to-merge"):
+	case strings.HasSuffix(label, "ready-to-merge"), label == "merged":
 		return colorGreen
 	case strings.HasSuffix(label, "needs-work"), strings.HasPrefix(label, "asks "):
 		return colorYellow

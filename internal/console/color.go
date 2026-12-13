@@ -99,6 +99,7 @@ var kindStyle = map[string]Style{
 	flow.KindStopped:       StyleAlarm,
 	flow.KindEnded:         StyleBold,
 	flow.KindReopened:      StyleBold,
+	flow.KindMerged:        StyleBold,
 }
 
 // wordStyle colors an outcome by what it means: how a turn ended, a

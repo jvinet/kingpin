@@ -55,6 +55,10 @@ type Options struct {
 	// --max-rounds when that is above 0, and a new loop runs the run. It says
 	// what it did. Nil when the TUI runs no loop.
 	Resume func(maxRounds int) (string, error)
+	// Merge merges the PR of a run that ended ready, in the foreground, once
+	// its loop has returned, for a person who confirmed it. It says what it
+	// did. Nil when the TUI runs no loop.
+	Merge func() (string, error)
 }
 
 // Modes of the input line, as the line console has them.
@@ -100,6 +104,11 @@ type (
 		said string
 		err  error
 	}
+	// mergedMsg answers :merge.
+	mergedMsg struct {
+		said string
+		err  error
+	}
 )
 
 // App is the TUI's Bubble Tea model.
@@ -135,6 +144,7 @@ type App struct {
 	stopped string // the role a Ctrl-C stopped
 	pending *run.Pending
 	fixing  []string // the findings :fix picked, by their IDs, while the input line asks for a message
+	merging bool     // :merge asked GitHub to merge, and has not heard back
 	open    []int
 	answers []run.Answer
 	choice  int            // the option an empty answer takes, by its index, or -1
@@ -360,6 +370,16 @@ func (a *App) update(msg tea.Msg) tea.Cmd {
 		if !a.loopDone {
 			a.say(chrome.LevelInfo, true, "%s", oneLine(msg.said))
 		}
+		return nil
+	case mergedMsg:
+		a.merging = false
+		a.pull()
+		a.loadState()
+		if msg.err != nil {
+			a.say(chrome.LevelError, false, "merge: %v", msg.err)
+			return nil
+		}
+		a.say(chrome.LevelInfo, false, "%s :q quits.", oneLine(msg.said))
 		return nil
 	case tea.KeyPressMsg:
 		if a.tooSmall() {
@@ -947,6 +967,8 @@ func (a *App) runCommand(value string) (string, tea.Cmd) {
 		return a.fixCommand(f[1:])
 	case "resume":
 		return a.resumeCommand(f[1:])
+	case "merge":
+		return a.mergeCommand(f[1:])
 	case "continue":
 		if a.mode != modeStopped {
 			return "no turn is stopped", nil
@@ -984,7 +1006,7 @@ func (a *App) runCommand(value string) (string, tea.Cmd) {
 	case "usage":
 		a.toggleUsage()
 	default:
-		return fmt.Sprintf("unknown command %q (try round 2, turn 3, brief 1, all, tools, takeover, fix, resume, cancel, q)", f[0]), nil
+		return fmt.Sprintf("unknown command %q (try round 2, turn 3, brief 1, all, tools, takeover, fix, merge, resume, cancel, q)", f[0]), nil
 	}
 	return "", nil
 }
@@ -992,8 +1014,8 @@ func (a *App) runCommand(value string) (string, tea.Cmd) {
 // suggestCommands completes what is typed after the colon.
 func (a *App) suggestCommands(string) []string {
 	s := []string{"cancel", "help", "quit", "wrap", "tools", "usage", "all"}
-	if a.state.Status == run.Ended && a.state.Ready {
-		s = append(s, "fix")
+	if a.state.Status == run.Ended && a.state.Ready && a.state.Merged == nil {
+		s = append(s, "fix", "merge")
 	}
 	if a.state.Status != run.Ended && (a.loopDone || (!a.opts.Foreground && a.loopPID == 0)) {
 		s = append(s, a.resumeArgs())
@@ -1166,6 +1188,9 @@ func (a *App) takeoverCommand(role string) (string, tea.Cmd) {
 // after a ready verdict, and opens the input line for a message to the lead
 // with them. In a view that runs no loop, it gives the command that does.
 func (a *App) fixCommand(words []string) (string, tea.Cmd) {
+	if a.merging {
+		return "the merge is under way", nil
+	}
 	if a.loopDone && a.state.Status != run.Ended && a.opts.Resume != nil {
 		return fmt.Sprintf("run %s has not ended, so there is nothing to reopen: %s goes on with it", a.state.Handle(), a.resumeWord()), nil
 	}
@@ -1206,6 +1231,54 @@ func (a *App) startFix(message string) tea.Cmd {
 		said, err := fix(ids, message)
 		return loopStartedMsg{cmd: "fix", said: said, err: err}
 	}
+}
+
+// mergeCommand asks, then merges the PR of a run that ended ready, once the
+// view's loop has returned. A view that runs no loop gives the gh command
+// that does.
+func (a *App) mergeCommand(words []string) (string, tea.Cmd) {
+	st := a.state
+	switch {
+	case len(words) > 0:
+		return ":merge takes nothing: it merges by your own default method on GitHub", nil
+	case a.merging:
+		return "the merge is under way", nil
+	case st.Status != run.Ended && a.loopDone && a.opts.Resume != nil:
+		return fmt.Sprintf("run %s has not ended: a PR is merged once a review finds it ready, and %s goes on with the run", st.Handle(), a.resumeWord()), nil
+	}
+	if why := flow.CanMerge(st); why != "" {
+		return why, nil
+	}
+	if a.opts.Merge == nil {
+		return fmt.Sprintf("a merge needs the view that runs the run's loop: gh pr merge %s --match-head-commit %s", st.PR.URL, st.Reviewed), nil
+	}
+	if !a.loopDone {
+		return "the loop has not returned yet: try again in a moment", nil
+	}
+	a.ask(fmt.Sprintf("Merge PR #%d into %s? GitHub merges it only at %s, the commit round %d's review read.",
+		st.PR.Number, st.Base, shortSHA(st.Reviewed), st.Round), "Merge", a.startMerge)
+	return "", nil
+}
+
+// startMerge merges off the event loop: it asks GitHub, which takes a
+// moment.
+func (a *App) startMerge() (string, tea.Cmd) {
+	merge := a.opts.Merge
+	a.merging = true
+	a.say(chrome.LevelInfo, false, "Merging the PR…")
+	return "", func() tea.Msg {
+		said, err := merge()
+		return mergedMsg{said: said, err: err}
+	}
+}
+
+// shortSHA is a commit's ID cut to 10 characters, as kingpin's events give
+// it.
+func shortSHA(sha string) string {
+	if len(sha) > 10 {
+		return sha[:10]
+	}
+	return sha
 }
 
 // resumeCommand goes on with a run that has not ended, as kingpin resume
@@ -1320,8 +1393,17 @@ func (h *handover) Run() error {
 func (a *App) outcome() string {
 	st := a.state
 	switch {
-	case st.Status == run.Ended && st.Ready && a.opts.Fix != nil:
-		return st.Reason + ". :fix picks findings of the last review to fix, and :q quits."
+	case st.Status == run.Ended && st.Ready && st.Merged == nil && (a.opts.Merge != nil || a.opts.Fix != nil):
+		// The ways on come first, as after a stop: the reason is often
+		// longer than the screen is wide, and the header shows it too.
+		var ways []string
+		if a.opts.Merge != nil {
+			ways = append(ways, ":merge merges the PR")
+		}
+		if a.opts.Fix != nil {
+			ways = append(ways, ":fix picks findings of the last review to fix")
+		}
+		return fmt.Sprintf("The run ended ready. %s, and :q quits. %s.", strings.Join(ways, ", "), upperFirst(st.Reason))
 	case st.Status == run.Ended && st.Ready:
 		return st.Reason + ". :q quits."
 	case st.Status == run.Ended:

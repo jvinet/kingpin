@@ -111,7 +111,8 @@ var pages = map[string]page{
 			"neither, kingpin opens your editor on a template.\n\n" +
 			"kingpin creates a worktree and a branch, and runs the loop in the " +
 			"foreground: clarify, implement, open the PR, then checks, review and fixes " +
-			"until a review finds the PR ready. It never merges.",
+			"until a review finds the PR ready. It never merges on its own: :merge in " +
+			"the view merges the PR when you ask.",
 		groups: []group{
 			{title: "Issue and branch", flags: []string{"file", "base", "branch", "worktree"}},
 			rolesGroup,
@@ -132,7 +133,8 @@ var pages = map[string]page{
 		usage:   []string{"<pr> [flags]"},
 		about: "<pr> is a PR number or URL. kingpin creates a worktree on the PR's " +
 			"branch, and runs rounds of checks, review and fixes in the foreground until " +
-			"a review finds the PR ready. It never merges.",
+			"a review finds the PR ready. It never merges on its own: :merge in the " +
+			"view merges the PR when you ask.",
 		groups: []group{
 			{title: "Worktree", flags: []string{"worktree"}},
 			rolesGroup,

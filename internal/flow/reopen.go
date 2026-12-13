@@ -112,9 +112,12 @@ func ListFindings(fs []review.Finding) string {
 }
 
 // CanReopen says why `kingpin resume --fix` cannot reopen a run, or "" when
-// it can: only a run that ended on a ready verdict.
+// it can: only a run that ended on a ready verdict, while its PR is not
+// merged.
 func CanReopen(st *run.State) string {
 	switch {
+	case st.Merged != nil && st.PR != nil:
+		return fmt.Sprintf("run %s's PR is merged (%s), so there is nothing to reopen", st.Handle(), st.PR.URL)
 	case st.Status != run.Ended:
 		return fmt.Sprintf("run %s has not ended, so there is nothing to reopen: %s goes on with it, and its lead fixes what blocks", st.Handle(), ResumeCommand(st))
 	case !st.Ready:

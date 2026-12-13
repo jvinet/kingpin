@@ -42,6 +42,14 @@ type PR struct {
 	IsCrossRepository bool       `json:"isCrossRepository"`
 	ChangedFiles      int        `json:"changedFiles"`
 	Closing           []IssueRef `json:"closingIssuesReferences"`
+	// MergeCommit is the commit a merge made on the base branch, once the
+	// PR is merged.
+	MergeCommit *Commit `json:"mergeCommit"`
+}
+
+// Commit is a commit, as GitHub names it.
+type Commit struct {
+	Oid string `json:"oid"`
 }
 
 // IssueRef is an issue a PR closes.
@@ -125,7 +133,7 @@ func (c *Client) Issue(ctx context.Context, n int) (Issue, error) {
 	return is, err
 }
 
-const prFields = "number,url,title,body,state,headRefName,headRefOid,baseRefName,baseRefOid,isCrossRepository,changedFiles,closingIssuesReferences"
+const prFields = "number,url,title,body,state,headRefName,headRefOid,baseRefName,baseRefOid,isCrossRepository,changedFiles,closingIssuesReferences,mergeCommit"
 
 // PR reads a pull request.
 func (c *Client) PR(ctx context.Context, n int) (PR, error) {
@@ -190,6 +198,53 @@ func (c *Client) paginated(ctx context.Context, path string) ([]json.RawMessage,
 		out = append(out, p...)
 	}
 	return out, nil
+}
+
+// Merge methods, as gh pr merge takes them.
+const (
+	MethodSquash = "squash"
+	MethodMerge  = "merge"
+	MethodRebase = "rebase"
+)
+
+// MergeMethod is how the person running kingpin merges a PR in the
+// repository: GitHub's default for them, the method its merge button offers
+// first, when the repository allows it, and otherwise the first that it
+// allows of squash, merge and rebase.
+func (c *Client) MergeMethod(ctx context.Context) (string, error) {
+	var v struct {
+		Default string `json:"viewerDefaultMergeMethod"`
+		Squash  bool   `json:"squashMergeAllowed"`
+		Merge   bool   `json:"mergeCommitAllowed"`
+		Rebase  bool   `json:"rebaseMergeAllowed"`
+	}
+	if err := c.json(ctx, &v, "repo", "view", c.Slug, "--json", "viewerDefaultMergeMethod,squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed"); err != nil {
+		return "", err
+	}
+	allowed := map[string]bool{MethodSquash: v.Squash, MethodMerge: v.Merge, MethodRebase: v.Rebase}
+	if d := strings.ToLower(v.Default); allowed[d] {
+		return d, nil
+	}
+	for _, m := range []string{MethodSquash, MethodMerge, MethodRebase} {
+		if allowed[m] {
+			return m, nil
+		}
+	}
+	return "", fmt.Errorf("%s allows no merge method: neither squash, nor a merge commit, nor rebase", c.Slug)
+}
+
+// Merge merges a PR by method, only while its head is still head: GitHub
+// refuses the merge if anyone pushed since. deleteBranch also deletes the
+// PR's branch on GitHub; with --repo, gh touches no local branch. It never
+// bypasses the base branch's rules, and never waits for them: GitHub's
+// refusal is the error.
+func (c *Client) Merge(ctx context.Context, n int, method, head string, deleteBranch bool) error {
+	args := []string{"pr", "merge", strconv.Itoa(n), "--repo", c.Slug, "--" + method, "--match-head-commit", head}
+	if deleteBranch {
+		args = append(args, "--delete-branch")
+	}
+	_, err := gh(ctx, "", args...)
+	return err
 }
 
 // Files lists every file a PR changes. `gh pr view --json files` stops at 100

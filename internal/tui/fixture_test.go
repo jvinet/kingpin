@@ -43,7 +43,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	st := &run.State{
-		ID: d.ID, Code: "K7QX", Kind: run.KindShip, Created: t0,
+		ID: d.ID, Code: "K7QX", Kind: run.KindShip, Created: t0, Base: "main",
 		Issue:  &run.Issue{Number: 123, Title: "Fix the login", URL: "https://github.com/o/r/issues/123"},
 		Branch: "kingpin/123-fix-login", Worktree: "/work/r-123-fix-login",
 		Bindings: profile.Bindings{
@@ -133,9 +133,13 @@ func (f *fixture) shipRun() *fixture {
 	f.st.PR = &run.PR{Number: 9, URL: "https://github.com/o/r/pull/9"}
 	f.st.Status, f.st.Ready, f.st.Reason = run.Ended, true, "ready to merge: https://github.com/o/r/pull/9"
 	f.st.Step, f.st.Round = flow.StepReview, 2
+	f.st.Reviewed = reviewedSHA
 	f.save()
 	return f
 }
+
+// reviewedSHA is the commit the ready review of shipRun read.
+const reviewedSHA = "def4567890aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 // stoppedAtTheLimit logs a run whose first review needs work at
 // --max-rounds 1, and leaves it stopped after that review, as the loop does.

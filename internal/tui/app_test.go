@@ -757,6 +757,21 @@ func TestHelpKeysWork(t *testing.T) {
 				t.Errorf(":fix nit reopened the run for %v; loop done %v", got, a.loopDone)
 			}
 		},
+		"<:>merge": func(t *testing.T) {
+			f := newFixture(t).shipRun()
+			calls := 0
+			a := New(Options{Dir: f.dir, Foreground: true, Merge: func() (string, error) {
+				calls++
+				return "Merged it.", nil
+			}})
+			a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+			a.Update(loopDoneMsg{})
+			command(a, "merge")
+			drain(a, update(a, keyMsg("y")))
+			if calls != 1 {
+				t.Errorf(":merge, then yes: %d merges", calls)
+			}
+		},
 		"<:>resume": func(t *testing.T) {
 			f := newFixture(t).stoppedAtTheLimit()
 			var got []int

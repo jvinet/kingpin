@@ -1,0 +1,186 @@
+package tui
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/blairham/tuikit/chrome"
+
+	"github.com/pinpredict/kingpin/internal/flow"
+	"github.com/pinpredict/kingpin/internal/harness"
+	"github.com/pinpredict/kingpin/internal/run"
+)
+
+// mergeApp is the foreground view of a run that ended ready, before its loop
+// has returned, with :fix and :merge. Its Merge counts its calls, and
+// answers with err, or records the merge in run.json as flow.Merge does.
+func mergeApp(t *testing.T, err error) (*App, *fixture, *int) {
+	t.Helper()
+	f := newFixture(t).shipRun().lowFindings()
+	calls := 0
+	a := New(Options{Dir: f.dir, Foreground: true,
+		Fix: func([]string, string) (string, error) { return "Reopened the run.", nil },
+		Merge: func() (string, error) {
+			calls++
+			if err != nil {
+				return "", err
+			}
+			f.st.Merged = &run.Merge{At: t0, Base: "main", Commit: "1a2b3c4d5e6f", Method: "squash"}
+			f.st.Reason = "merged: https://github.com/o/r/pull/9 into main by squash, as 1a2b3c4d5e"
+			f.save()
+			return "Merged https://github.com/o/r/pull/9 into main by squash, as 1a2b3c4d5e.", nil
+		}})
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	return a, f, &calls
+}
+
+// mergeColon types :merge, and returns what the command bar says, and the
+// command the view answers with.
+func mergeColon(a *App, words string) (string, tea.Cmd) {
+	press(a, ":")
+	typeIn(a, strings.TrimSpace("merge "+words))
+	cmd := update(a, keyMsg("enter"))
+	msg := a.command.ErrMsg()
+	if a.command.Active() {
+		press(a, "esc")
+	}
+	return msg, cmd
+}
+
+// After a ready verdict, the view's last line names :merge first. :merge
+// waits for the loop to return, and asks before it merges: no and Enter,
+// on Cancel, merge nothing. Yes merges, off the event loop, and while the
+// merge is under way neither :merge nor :fix starts. Once the run records the
+// merge, the view says so, and offers neither again.
+func TestMergeAsksThenMerges(t *testing.T) {
+	a, _, calls := mergeApp(t, nil)
+	if msg, _ := mergeColon(a, ""); msg != "the loop has not returned yet: try again in a moment" {
+		t.Errorf(":merge while the loop runs: %q", msg)
+	}
+	a.Update(loopDoneMsg{})
+	if !strings.HasPrefix(a.flash, "The run ended ready. :merge merges the PR, :fix picks findings of the last review to fix, and :q quits. Ready to merge: ") {
+		t.Errorf("the flash when the loop returns ready: %q", a.flash)
+	}
+	shows(t, a, "The run ended ready. :merge merges the PR")
+	if s := a.suggestCommands(""); !slices.Contains(s, "merge") || !slices.Contains(s, "fix") {
+		t.Errorf("suggestions %v", s)
+	}
+	if msg, _ := mergeColon(a, "squash"); msg != ":merge takes nothing: it merges by your own default method on GitHub" {
+		t.Errorf(":merge squash: %q", msg)
+	}
+
+	// The dialog wraps the question in two lines, at 120 columns and at 80.
+	ask := []string{"Merge PR #9 into main? GitHub merges it only at def4567890, the", "commit round 2's review read."}
+	for _, key := range []string{"n", "esc", "enter"} {
+		if msg, _ := mergeColon(a, ""); msg != "" || !a.modal.Active() {
+			t.Fatalf(":merge: error %q, asks %v", msg, a.modal.Active())
+		}
+		for _, line := range ask {
+			shows(t, a, line)
+		}
+		drain(a, update(a, keyMsg(key)))
+		if *calls != 0 || a.modal.Active() || a.merging {
+			t.Fatalf("%s: %d merges, asks %v, merging %v", key, *calls, a.modal.Active(), a.merging)
+		}
+	}
+
+	mergeColon(a, "")
+	cmd := update(a, keyMsg("y"))
+	if cmd == nil || *calls != 0 || !a.merging || a.flash != "Merging the PR…" {
+		t.Fatalf("yes: command %v, %d merges, merging %v, flash %q", cmd != nil, *calls, a.merging, a.flash)
+	}
+	if msg, _ := mergeColon(a, ""); msg != "the merge is under way" {
+		t.Errorf(":merge during the merge: %q", msg)
+	}
+	if msg := colon(a, "fix"); msg != "the merge is under way" {
+		t.Errorf(":fix during the merge: %q", msg)
+	}
+	a.Update(cmd())
+	if *calls != 1 || a.merging || a.flashLvl != chrome.LevelInfo ||
+		a.flash != "Merged https://github.com/o/r/pull/9 into main by squash, as 1a2b3c4d5e. :q quits." {
+		t.Errorf("after the merge: %d merges, merging %v, flash %q", *calls, a.merging, a.flash)
+	}
+	shows(t, a, "ended: merged: ")
+	if msg, _ := mergeColon(a, ""); msg != "run K7QX's PR is merged: https://github.com/o/r/pull/9" {
+		t.Errorf(":merge after the merge: %q", msg)
+	}
+	if msg := colon(a, "fix"); msg != "run K7QX's PR is merged (https://github.com/o/r/pull/9), so there is nothing to reopen" {
+		t.Errorf(":fix after the merge: %q", msg)
+	}
+	if s := a.suggestCommands(""); slices.Contains(s, "merge") || slices.Contains(s, "fix") {
+		t.Errorf("suggestions after the merge: %v", s)
+	}
+}
+
+// A merge that fails says why, and :merge can ask again.
+func TestMergeThatFailsSaysWhy(t *testing.T) {
+	a, _, calls := mergeApp(t, errors.New("merging https://github.com/o/r/pull/9: the base branch policy prohibits the merge"))
+	a.Update(loopDoneMsg{})
+	mergeColon(a, "")
+	drain(a, update(a, keyMsg("y")))
+	if *calls != 1 || a.merging || a.flashLvl != chrome.LevelError ||
+		a.flash != "merge: merging https://github.com/o/r/pull/9: the base branch policy prohibits the merge" {
+		t.Errorf("%d merges, merging %v, flash %q", *calls, a.merging, a.flash)
+	}
+	if msg, _ := mergeColon(a, ""); msg != "" || !a.modal.Active() {
+		t.Errorf("a second :merge: %q, asks %v", msg, a.modal.Active())
+	}
+}
+
+// :merge merges only the PR of a run that ended ready, and a view that runs
+// no loop gives the gh command that does.
+func TestMergeRefuses(t *testing.T) {
+	merges := 0
+	merge := func() (string, error) { merges++; return "", nil }
+	view := func(o Options) *App {
+		a := New(o)
+		a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+		return a
+	}
+	f := newFixture(t).running()
+	a := view(Options{Dir: f.dir, Foreground: true, Merge: merge})
+	if msg, _ := mergeColon(a, ""); msg != "run K7QX has not ended: kingpin merges a PR only once a review finds it ready to merge" {
+		t.Errorf("a running run: %q", msg)
+	}
+	f = newFixture(t).stoppedAtTheLimit()
+	a = view(Options{Dir: f.dir, Foreground: true, Merge: merge, Resume: func(int) (string, error) { return "", nil }})
+	a.Update(loopDoneMsg{})
+	if msg, _ := mergeColon(a, ""); msg != "run K7QX has not ended: a PR is merged once a review finds it ready, and :resume 2 goes on with the run" {
+		t.Errorf("a stopped run: %q", msg)
+	}
+	f = newFixture(t).shipRun()
+	f.st.Ready, f.st.Reason = false, "canceled by a person"
+	f.save()
+	a = view(Options{Dir: f.dir, Foreground: true, Merge: merge})
+	a.Update(loopDoneMsg{})
+	if msg, _ := mergeColon(a, ""); !strings.Contains(msg, "ended without a ready verdict (canceled by a person)") {
+		t.Errorf("a canceled run: %q", msg)
+	}
+	if s := a.suggestCommands(""); slices.Contains(s, "merge") {
+		t.Errorf("suggestions on a canceled run: %v", s)
+	}
+	a = newFixture(t).shipRun().app(false, 120, 40)
+	if msg, _ := mergeColon(a, ""); msg != "a merge needs the view that runs the run's loop: gh pr merge https://github.com/o/r/pull/9 --match-head-commit "+reviewedSHA {
+		t.Errorf("watching: %q", msg)
+	}
+	if merges != 0 || a.modal.Active() {
+		t.Errorf("%d merges, asks %v", merges, a.modal.Active())
+	}
+}
+
+// A merge shows in the timeline under the ready review's round, in a row of
+// its own: the verdict's row still names the verdict.
+func TestTheTimelineShowsAMerge(t *testing.T) {
+	f := newFixture(t).shipRun()
+	f.log(harness.Event{Kind: flow.KindMerged, Text: "a person merged https://github.com/o/r/pull/9 into main by squash, as 1a2b3c4d5e"})
+	a := f.app(true, 120, 40)
+	lines := navText(a)
+	at := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "merged") })
+	verdict := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "verdict: ready-to-merge") })
+	if at < 0 || verdict < 0 || at < verdict {
+		t.Errorf("the timeline:\n%s", strings.Join(lines, "\n"))
+	}
+}

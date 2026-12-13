@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/pinpredict/kingpin/internal/review"
 	"github.com/pinpredict/kingpin/internal/status"
@@ -236,6 +237,8 @@ type ghPR struct {
 	Base   string `json:"base"`
 	Title  string `json:"title"`
 	Body   string `json:"body"`
+	// Merged is the commit a squash merge made on Base: the PR is merged.
+	Merged string `json:"merged,omitempty"`
 }
 
 type ghComment struct {
@@ -275,12 +278,57 @@ func originRev(ref string) string {
 }
 
 func prJSON(p *ghPR) map[string]any {
+	state, merge := "OPEN", any(nil)
+	if p.Merged != "" {
+		state, merge = "MERGED", map[string]string{"oid": p.Merged}
+	}
 	return map[string]any{
 		"number": p.Number, "url": fmt.Sprintf("https://github.com/o/r/pull/%d", p.Number),
-		"title": p.Title, "body": p.Body, "state": "OPEN",
+		"title": p.Title, "body": p.Body, "state": state,
 		"headRefName": p.Head, "headRefOid": originRev(p.Head), "baseRefName": p.Base, "baseRefOid": originRev(p.Base),
-		"isCrossRepository": false, "changedFiles": 1, "closingIssuesReferences": []any{},
+		"isCrossRepository": false, "changedFiles": 1, "closingIssuesReferences": []any{}, "mergeCommit": merge,
 	}
+}
+
+// fakeMerge squash-merges a PR on origin, as GitHub does with
+// --match-head-commit: only while the PR's head is that commit. With
+// $FAKE_MERGE_GATE set, it first writes merging in that directory, and waits
+// for a file named go there.
+func fakeMerge(st *ghState, args []string) int {
+	if gate := os.Getenv("FAKE_MERGE_GATE"); gate != "" {
+		_ = os.WriteFile(filepath.Join(gate, "merging"), nil, 0o600)
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(filepath.Join(gate, "go")); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				fmt.Fprintln(os.Stderr, "fake gh: no go in", gate)
+				return 1
+			}
+		}
+	}
+	p := st.pr(args[2])
+	head := originRev(p.Head)
+	if head != flagValue(args, "--match-head-commit") {
+		fmt.Fprintln(os.Stderr, "Head branch was modified. Review and try the merge again.")
+		return 1
+	}
+	git := func(a ...string) string {
+		out, err := exec.Command("git", append([]string{"--git-dir", os.Getenv("FAKE_ORIGIN")}, a...)...).Output()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fake gh: git %v: %v\n", a, err)
+			os.Exit(1)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	commit := git("commit-tree", head+"^{tree}", "-p", originRev(p.Base), "-m", fmt.Sprintf("%s (#%d)", p.Title, p.Number))
+	git("update-ref", "refs/heads/"+p.Base, commit)
+	if slices.Contains(args, "--delete-branch") {
+		git("update-ref", "-d", "refs/heads/"+p.Head)
+	}
+	p.Merged = commit
+	st.save()
+	return 0
 }
 
 func flagValue(args []string, name string) string {
@@ -305,7 +353,10 @@ func fakeGH(args []string) int {
 	sub := strings.Join(args[:min(2, len(args))], " ")
 	switch {
 	case sub == "repo view":
-		_ = out.Encode(map[string]any{"nameWithOwner": "o/r", "defaultBranchRef": map[string]any{"name": "main"}})
+		_ = out.Encode(map[string]any{"nameWithOwner": "o/r", "defaultBranchRef": map[string]any{"name": "main"},
+			"viewerDefaultMergeMethod": "SQUASH", "squashMergeAllowed": true})
+	case sub == "pr merge":
+		return fakeMerge(st, args)
 	case sub == "pr list":
 		list := []any{}
 		for _, p := range st.PRs {
