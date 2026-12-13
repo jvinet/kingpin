@@ -331,11 +331,7 @@ func (a *App) update(msg tea.Msg) tea.Cmd {
 		if a.leaving {
 			return tea.Quit
 		}
-		next := ":q quits."
-		if a.state.Status == run.Ended && a.state.Ready && a.opts.Fix != nil {
-			next = ":fix picks findings of the last review to fix, and :q quits."
-		}
-		a.say(chrome.LevelInfo, false, "%s %s", a.outcome(), next)
+		a.say(chrome.LevelInfo, false, "%s", a.outcome())
 		return nil
 	case fixStartedMsg:
 		if msg.err != nil {
@@ -1217,18 +1213,25 @@ func (h *handover) Run() error {
 	return cmd.Run()
 }
 
-// outcome says how the foreground loop ended.
+// outcome is the view's line as its loop returns: how the run ended, or
+// what goes on with it.
 func (a *App) outcome() string {
 	st := a.state
 	switch {
+	case st.Status == run.Ended && st.Ready && a.opts.Fix != nil:
+		return st.Reason + ". :fix picks findings of the last review to fix, and :q quits."
 	case st.Status == run.Ended && st.Ready:
-		return st.Reason + "."
+		return st.Reason + ". :q quits."
 	case st.Status == run.Ended:
-		return "The run ended: " + st.Reason + "."
+		return "The run ended: " + st.Reason + ". :q quits."
 	case a.loopErr != nil && !errors.Is(a.loopErr, context.Canceled):
-		return fmt.Sprintf("The loop failed: %v. kingpin resume goes on with the run.", a.loopErr)
+		// What goes on with the run comes before the error, which can be
+		// long: the screen's edge cuts the end of the line.
+		return fmt.Sprintf("The loop failed. %s goes on with the run, and :q quits. The error: %v.", flow.ResumeCommand(st), a.loopErr)
 	}
-	return fmt.Sprintf("The run stopped: %s. %s goes on with it.", st.Reason, flow.ResumeCommand(st))
+	// The reason is often longer than the screen is wide, and the header
+	// shows it too, so it comes last.
+	return fmt.Sprintf("The run stopped. %s goes on with it, and :q quits. Why: %s.", flow.ResumeCommand(st), st.Reason)
 }
 
 func numbers(idx []int) string {
