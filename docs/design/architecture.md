@@ -1019,8 +1019,12 @@ From top to bottom:
   `lead> `, with a spinner turning before it. The line is dimmed until `i` gives it
   the keys; the spinner is not, because it is drawn peach, as the running turn is
   in the timeline. It turns 5 times a second, not the usual 12: each frame draws
-  the whole screen again, which took 5.6ms at 120×40 on a run of 1,652 events. A
-  status line and the breadcrumbs are under it.
+  the whole screen again, which took 5.6ms at 120×40 on a run of 1,652 events.
+  Those frames are drawn whether anyone sees them or not, and cost about 4% of a
+  core, so the view asks the terminal to report its focus, which tmux reports
+  for its windows too. Out of focus, the spinner turns once a second, with the
+  clock's tick, which draws the screen anyway. A terminal that never reports
+  focus keeps it at 5. A status line and the breadcrumbs are under it.
 
 **Grouping.** Every event carries the step the loop last entered, the round that
 step began in, and the brief the sidekick is working on (`Step`, `Round` and `Task`

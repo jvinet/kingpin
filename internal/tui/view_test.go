@@ -346,6 +346,57 @@ func TestTheSpinnerTurnsWhileATurnRuns(t *testing.T) {
 	shows("watched, after the loop died", "lead> ")
 }
 
+// Out of focus, the spinner turns with the clock's tick, once a second, and
+// no spinMsg is asked for; back in focus, it turns at its own pace again. The
+// end of a takeover is back in focus: the person was in this terminal.
+func TestTheSpinnerSlowsOutOfFocus(t *testing.T) {
+	f := newFixture(t).running()
+	for _, size := range [][2]int{{0, 0}, {20, 10}, {120, 40}} {
+		a := New(Options{Dir: f.dir, Foreground: true})
+		a.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		if !a.View().ReportFocus {
+			t.Errorf("%dx%d: the screen does not ask the terminal to report its focus", size[0], size[1])
+		}
+	}
+	a := f.app(true, 120, 40)
+	shows := func(what string, frame int) {
+		t.Helper()
+		want := spinFrames[frame] + " lead> "
+		if got := strings.TrimLeft(ansi.Strip(inputRow(a)), "│ "); !strings.HasPrefix(got, want) {
+			t.Errorf("%s: the input shows %q, want it to start %q", what, got, want)
+		}
+	}
+	update(a, tickMsg{})
+	shows("in focus, after the clock's tick", 0)
+
+	update(a, tea.BlurMsg{})
+	if update(a, spinMsg{}) != nil || a.spinning {
+		t.Error("out of focus, the spinMsg on its way asked for another")
+	}
+	shows("out of focus, after the spinMsg on its way", 0)
+	for i := 1; i <= 2; i++ {
+		update(a, tickMsg{})
+		if a.spinning {
+			t.Errorf("out of focus, tick %d asked for a spinMsg", i)
+		}
+		shows(fmt.Sprintf("out of focus, after tick %d", i), i)
+	}
+
+	if update(a, tea.FocusMsg{}) == nil || !a.spinning {
+		t.Error("back in focus, no spinMsg was asked for")
+	}
+	if update(a, spinMsg{}) == nil {
+		t.Error("back in focus, a spinMsg asked for no other")
+	}
+	shows("back in focus, after a spinMsg", 3)
+
+	update(a, tea.BlurMsg{})
+	update(a, spinMsg{})
+	if update(a, takeoverDoneMsg{done: make(chan error, 1)}) == nil || !a.spinning {
+		t.Error("after a takeover, no spinMsg was asked for")
+	}
+}
+
 // The input line is dimmed while it does not have the keys, but its spinner
 // never is: it is drawn as the prompt is when the line has them.
 func TestTheSpinnerIsNeverDimmed(t *testing.T) {

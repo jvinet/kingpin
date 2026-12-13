@@ -135,6 +135,7 @@ type App struct {
 
 	spinFrame int  // the input line's spinner's frame
 	spinning  bool // a spinMsg is on its way: the spinner turns
+	blurred   bool // the terminal lost focus: the spinner turns with the clock
 
 	flash    string
 	flashLvl chrome.StatusBarLevel
@@ -221,7 +222,11 @@ func poll() tea.Cmd {
 // spinEvery is how often the input line's spinner turns. Each frame draws the
 // whole screen again: on a run of 1,652 events that took 5.6ms at 120×40 and
 // 11ms at 250×70, so the 12 frames a second of a usual spinner would keep 7
-// to 13% of a core busy for as long as a turn runs.
+// to 13% of a core busy for as long as a turn runs. Drawn whether anyone sees
+// it or not, these frames cost about 4% of a core, so while the terminal is
+// out of focus the spinner turns with the clock's tick instead, once a second:
+// that tick draws the screen anyway. A terminal that never says it lost focus
+// keeps it at this pace.
 const spinEvery = 200 * time.Millisecond
 
 // spinFrames are the spinner's frames, each one cell wide.
@@ -230,6 +235,9 @@ var spinFrames = spinner.MiniDot.Frames
 func spin() tea.Cmd {
 	return tea.Tick(spinEvery, func(time.Time) tea.Msg { return spinMsg{} })
 }
+
+// turnSpinner shows the spinner's next frame.
+func (a *App) turnSpinner() { a.spinFrame = (a.spinFrame + 1) % len(spinFrames) }
 
 func (a *App) waitChange() tea.Cmd {
 	ch, finished := a.changed, a.finished
@@ -249,9 +257,10 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	a.syncPage()
 	a.syncInput()
 	a.layout()
-	if a.input.spin != "" && !a.spinning {
+	if a.input.spin != "" && !a.spinning && !a.blurred {
 		// One spinMsg at a time turns the spinner: the one that arrives
-		// after the turn has ended starts no other.
+		// after the turn has ended, or the terminal lost focus, starts no
+		// other.
 		a.spinning = true
 		cmd = tea.Batch(cmd, spin())
 	}
@@ -276,10 +285,21 @@ func (a *App) update(msg tea.Msg) tea.Cmd {
 		return poll()
 	case spinMsg:
 		a.spinning = false
-		a.spinFrame = (a.spinFrame + 1) % len(spinFrames)
+		if !a.blurred {
+			a.turnSpinner()
+		}
+		return nil
+	case tea.FocusMsg:
+		a.blurred = false
+		return nil
+	case tea.BlurMsg:
+		a.blurred = true
 		return nil
 	case tickMsg:
 		a.loadState()
+		if a.blurred {
+			a.turnSpinner()
+		}
 		if !a.flashEnd.IsZero() && a.now().After(a.flashEnd) {
 			a.flash, a.flashEnd = "", time.Time{}
 		}
@@ -288,6 +308,9 @@ func (a *App) update(msg tea.Msg) tea.Cmd {
 		return a.takeover(msg)
 	case takeoverDoneMsg:
 		a.handing.Store(false)
+		// The person was in the session, in this terminal: a focus change
+		// meanwhile went to the harness.
+		a.blurred = false
 		msg.done <- msg.err
 		a.say(chrome.LevelInfo, true, "Back in kingpin.")
 		return nil

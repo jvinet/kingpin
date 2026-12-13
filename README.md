@@ -239,6 +239,8 @@ sidekick's work on it, or round 2 to see that round's review and fix.
 - `i` starts a message for the lead (`@sidekick …` for the sidekick). While a
   role's turn runs, the input line's prompt names it, and a spinner turns before
   it. The line is dimmed until `i` gives it the keys, but the spinner never is.
+  When the terminal, or its tmux window, is out of focus, the spinner slows to
+  once a second.
 - When the lead asks questions, they open on a page of their own, after the lead's
   reply that asked them, and the input line takes your answers one at a time. `↑`
   and `↓` move a bar over the options, which starts on the one the lead

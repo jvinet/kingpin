@@ -32,14 +32,10 @@ const (
 // View draws the screen.
 func (a *App) View() tea.View {
 	if a.width == 0 || a.height == 0 {
-		v := tea.NewView("Starting kingpin…")
-		v.AltScreen = true
-		return v
+		return screenView("Starting kingpin…")
 	}
 	if w, h := a.minSize(); a.width < w || a.height < h {
-		v := tea.NewView(a.tooSmallView(w, h))
-		v.AltScreen = true
-		return v
+		return screenView(a.tooSmallView(w, h))
 	}
 	frame := chrome.Frame{
 		Width: a.width, Height: a.height,
@@ -63,8 +59,16 @@ func (a *App) View() tea.View {
 		frame.Filter = a.filter.Input()
 	}
 	frame.StatusBar = statusRow(frame.StatusBar, max(a.width-4, 20))
-	v := tea.NewView(a.chrome.Render(frame))
+	return screenView(a.chrome.Render(frame))
+}
+
+// screenView fills the terminal with content, and asks the terminal to say
+// when it gains and loses focus: tmux says so when its window is switched
+// to and away from, too. Every screen asks, so the request is made once.
+func screenView(content string) tea.View {
+	v := tea.NewView(content)
 	v.AltScreen = true
+	v.ReportFocus = true
 	return v
 }
 
