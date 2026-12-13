@@ -416,7 +416,8 @@ func driveConsole(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Comman
 // driveView runs the run's loop in the foreground under the full-screen
 // view, which stays open when the loop returns, until the person leaves it.
 // After a ready verdict, :fix in the view reopens the run and runs a new loop
-// on it, in this process, which holds the run's lock throughout.
+// on it, and after a stop, :resume runs a new loop on the run, in this
+// process, which holds the run's lock throughout.
 func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) int {
 	defer lock.Release()
 	loopCtx, stopLoop := context.WithCancel(context.Background())
@@ -434,7 +435,8 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) 
 			}
 			return "Ending the run: the loop stops the running turn first.", nil
 		},
-		Fix: fg.fix,
+		Fix:    fg.fix,
+		Resume: fg.resume,
 	})
 	deps := loopDeps(gh, n)
 	deps.Sink = ui.Sink
@@ -488,21 +490,25 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) 
 	return report(&st, err)
 }
 
-// foreground runs the loops of one view: the run's, and after a ready
-// verdict, the loop of each fix that a person starts with :fix.
+// foreground runs the loops of one view: the run's, and the loop of each fix
+// that a person starts with :fix after a ready verdict, and of each resume
+// that a person starts with :resume after a stop.
 type foreground struct {
 	ctx  context.Context
 	dir  *run.Dir
 	deps flow.Deps
-	ui   *tui.App
+	ui   loopWatcher
 
 	mu      sync.Mutex
 	loop    *flow.Loop // the last loop started
 	done    chan struct{}
 	err     error // what the last loop returned
 	running bool
-	closed  bool // the view has gone: no fix starts a loop
+	closed  bool // the view has gone: no fix or resume starts a loop
 }
+
+// loopWatcher is told when each loop returns: the view.
+type loopWatcher interface{ LoopDone(err error) }
 
 // start runs a loop, and tells the view when it returns. f.mu is held.
 func (f *foreground) start(l *flow.Loop) {
@@ -551,8 +557,43 @@ func (f *foreground) fix(ids []string, message string) (string, error) {
 	return said, nil
 }
 
-// close keeps a fix from starting another loop, waits for the last loop to
-// return, and returns it with what it returned.
+// resume goes on with the run after its loop returned, as kingpin resume
+// does, and runs a new loop on it: with maxRounds as its --max-rounds when
+// that is above 0. It says what it did.
+func (f *foreground) resume(maxRounds int) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case f.closed, f.ctx.Err() != nil:
+		return "", errors.New("the view is closing")
+	case f.running:
+		return "", errors.New("the run's loop has not returned yet")
+	}
+	st, err := f.dir.Load()
+	if err != nil {
+		return "", err
+	}
+	if st.Status == run.Ended {
+		return "", fmt.Errorf("run %s has ended (%s), so nothing goes on with it", st.Handle(), st.Reason)
+	}
+	said := "Resumed the run."
+	if maxRounds > 0 && maxRounds != st.Limits.MaxRounds {
+		st.Limits = st.Limits.Override(profile.Limits{MaxRounds: maxRounds})
+		if err := f.dir.Save(st); err != nil {
+			return "", err
+		}
+		said = fmt.Sprintf("Resumed the run, at --max-rounds %d.", maxRounds)
+	}
+	l, err := flow.New(f.dir, f.deps)
+	if err != nil {
+		return "", fmt.Errorf("the run's loop did not start: %w; %s goes on with it", err, flow.ResumeCommand(st, "--run", st.Handle()))
+	}
+	f.start(l)
+	return said, nil
+}
+
+// close keeps a fix or a resume from starting another loop, waits for the
+// last loop to return, and returns it with what it returned.
 func (f *foreground) close() (*flow.Loop, error) {
 	f.mu.Lock()
 	f.closed = true

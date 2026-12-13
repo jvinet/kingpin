@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/pinpredict/kingpin/internal/github"
+	"github.com/pinpredict/kingpin/internal/profile"
 	"github.com/pinpredict/kingpin/internal/run"
 )
 
@@ -71,5 +74,99 @@ func TestCancelAfterTheRoundLimit(t *testing.T) {
 	}
 	if st.Status != run.Ended || st.ResumeRounds != 0 {
 		t.Errorf("after the cancel: %s, resume rounds %d", st.Status, st.ResumeRounds)
+	}
+}
+
+// loopReturns stands in for the view: it hears each loop return.
+type loopReturns chan error
+
+func (c loopReturns) LoopDone(err error) { c <- err }
+
+// :resume in the view goes on with a run that stopped at --max-rounds, in
+// the view's own process, which holds the run's lock: it raises the limit,
+// and a new loop has the lead fix the finding, pushes the fix, and a second
+// review finds the PR ready. A message typed in the view before the resume
+// waits in the inbox, and reaches the lead at the top of the fix.
+func TestTheViewResumesARunStoppedAtTheRoundLimit(t *testing.T) {
+	e := newEnv(t)
+	dir, st, code, out := shipToTheRoundLimit(t)
+	if code != 1 || st.Status != run.Stopped || st.ResumeRounds != 2 {
+		t.Fatalf("ship: exit %d, %s, resume rounds %d:\n%s", code, st.Status, st.ResumeRounds, out)
+	}
+	lock, err := dir.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	const message = "keep the line short"
+	if err := dir.Post(run.Message{Kind: run.MsgSteer, To: profile.Lead, Text: message}); err != nil {
+		t.Fatal(err)
+	}
+	returns := make(loopReturns, 1)
+	fg := &foreground{ctx: t.Context(), dir: dir, deps: loopDeps(&github.Client{Slug: st.Slug}, nil), ui: returns}
+	said, err := fg.resume(st.ResumeRounds)
+	if err != nil || said != "Resumed the run, at --max-rounds 2." {
+		t.Fatalf("resume: %q, %v", said, err)
+	}
+	if err := <-returns; err != nil {
+		t.Fatalf("the new loop returned %v", err)
+	}
+	if st, err = dir.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if st.Status != run.Ended || !st.Ready || st.Round != 2 || st.Limits.MaxRounds != 2 {
+		t.Fatalf("after the resume: %s, ready %v, round %d, --max-rounds %d: %s", st.Status, st.Ready, st.Round, st.Limits.MaxRounds, st.Reason)
+	}
+	if head := sh(t, e.primary, "git", "--git-dir", e.origin, "show", "--format=%s", "-s", st.Branch); head != "fix: end the line with a full stop" {
+		t.Errorf("origin's branch head: %q", head)
+	}
+	fixes := 0
+	for n := 1; n <= st.Turns; n++ {
+		prompt, err := os.ReadFile(filepath.Join(dir.TurnDir(n), "prompt.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(prompt), "## Step: fix the review's findings") {
+			fixes++
+			if !strings.Contains(string(prompt), message) {
+				t.Errorf("turn %d, the fix, lacks the message typed before the resume:\n%s", n, prompt)
+			}
+		}
+	}
+	if fixes != 1 {
+		t.Errorf("%d turns fixed findings, want 1", fixes)
+	}
+	if _, err := fg.resume(0); err == nil || !strings.Contains(err.Error(), "has ended (ready to merge") {
+		t.Errorf("a resume of the ended run: %v", err)
+	}
+}
+
+// The view's resume starts no loop while one runs, or once the view is
+// closing, and leaves the run as it was.
+func TestTheViewResumesOnlyWhenNoLoopRuns(t *testing.T) {
+	newEnv(t)
+	dir, _, _, _ := shipToTheRoundLimit(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	canceled, stop := context.WithCancel(t.Context())
+	stop()
+	defer cancel()
+	for name, c := range map[string]struct {
+		fg   *foreground
+		want string
+	}{
+		"a loop runs":       {&foreground{ctx: ctx, dir: dir, running: true}, "the run's loop has not returned yet"},
+		"the view has gone": {&foreground{ctx: ctx, dir: dir, closed: true}, "the view is closing"},
+		"the view leaves":   {&foreground{ctx: canceled, dir: dir}, "the view is closing"},
+	} {
+		if _, err := c.fg.resume(2); err == nil || err.Error() != c.want {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
+	}
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Status != run.Stopped || st.Limits.MaxRounds != 1 || st.ResumeRounds != 2 {
+		t.Errorf("a refused resume changed the run: %s, --max-rounds %d, resume rounds %d", st.Status, st.Limits.MaxRounds, st.ResumeRounds)
 	}
 }

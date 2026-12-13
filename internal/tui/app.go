@@ -50,6 +50,11 @@ type Options struct {
 	// message at the top of its turn, and a new loop runs the run. It says
 	// what it did. Nil when the TUI runs no loop.
 	Fix func(ids []string, message string) (string, error)
+	// Resume goes on with a run that has not ended, in the foreground, once
+	// its loop has returned, as kingpin resume does: with maxRounds as its
+	// --max-rounds when that is above 0, and a new loop runs the run. It says
+	// what it did. Nil when the TUI runs no loop.
+	Resume func(maxRounds int) (string, error)
 }
 
 // Modes of the input line, as the line console has them.
@@ -88,7 +93,10 @@ type (
 		said string
 		err  error
 	}
-	fixStartedMsg struct {
+	// loopStartedMsg answers :fix or :resume: a new loop runs the run, or
+	// none does, and err says why.
+	loopStartedMsg struct {
+		cmd  string
 		said string
 		err  error
 	}
@@ -333,17 +341,25 @@ func (a *App) update(msg tea.Msg) tea.Cmd {
 		}
 		a.say(chrome.LevelInfo, false, "%s", a.outcome())
 		return nil
-	case fixStartedMsg:
+	case loopStartedMsg:
 		if msg.err != nil {
-			a.say(chrome.LevelError, false, "fix: %v", msg.err)
+			// No loop started: the run is as the last loop left it.
+			a.loopDone = true
+			a.say(chrome.LevelError, false, "%s: %v", msg.cmd, msg.err)
+			if a.leaving {
+				return tea.Quit
+			}
 			return nil
 		}
 		// A new loop runs the run: its events arrive as the first loop's
-		// did, and it tells the view when it returns.
-		a.loopDone, a.loopErr = false, nil
+		// did, and it tells the view when it returns. A loop that stops at
+		// once can return before this message arrives, and then what it
+		// said as it returned stays.
 		a.pull()
 		a.loadState()
-		a.say(chrome.LevelInfo, true, "%s", oneLine(msg.said))
+		if !a.loopDone {
+			a.say(chrome.LevelInfo, true, "%s", oneLine(msg.said))
+		}
 		return nil
 	case tea.KeyPressMsg:
 		if a.tooSmall() {
@@ -929,6 +945,8 @@ func (a *App) runCommand(value string) (string, tea.Cmd) {
 		return a.takeoverCommand(arg)
 	case "fix":
 		return a.fixCommand(f[1:])
+	case "resume":
+		return a.resumeCommand(f[1:])
 	case "continue":
 		if a.mode != modeStopped {
 			return "no turn is stopped", nil
@@ -966,7 +984,7 @@ func (a *App) runCommand(value string) (string, tea.Cmd) {
 	case "usage":
 		a.toggleUsage()
 	default:
-		return fmt.Sprintf("unknown command %q (try round 2, turn 3, brief 1, all, tools, takeover, fix, cancel, q)", f[0]), nil
+		return fmt.Sprintf("unknown command %q (try round 2, turn 3, brief 1, all, tools, takeover, fix, resume, cancel, q)", f[0]), nil
 	}
 	return "", nil
 }
@@ -976,6 +994,9 @@ func (a *App) suggestCommands(string) []string {
 	s := []string{"cancel", "help", "quit", "wrap", "tools", "usage", "all"}
 	if a.state.Status == run.Ended && a.state.Ready {
 		s = append(s, "fix")
+	}
+	if a.state.Status != run.Ended && (a.loopDone || (!a.opts.Foreground && a.loopPID == 0)) {
+		s = append(s, a.resumeArgs())
 	}
 	if a.opts.Foreground {
 		s = append(s, "takeover lead")
@@ -1145,6 +1166,9 @@ func (a *App) takeoverCommand(role string) (string, tea.Cmd) {
 // after a ready verdict, and opens the input line for a message to the lead
 // with them. In a view that runs no loop, it gives the command that does.
 func (a *App) fixCommand(words []string) (string, tea.Cmd) {
+	if a.loopDone && a.state.Status != run.Ended && a.opts.Resume != nil {
+		return fmt.Sprintf("run %s has not ended, so there is nothing to reopen: %s goes on with it", a.state.Handle(), a.resumeWord()), nil
+	}
 	if why := flow.CanReopen(a.state); why != "" {
 		return why, nil
 	}
@@ -1169,17 +1193,95 @@ func (a *App) fixCommand(words []string) (string, tea.Cmd) {
 
 // startFix reopens the run with the findings :fix picked, off the event
 // loop: it reads the PR on GitHub and makes the worktree again, which takes a
-// moment.
+// moment. From now on the view counts a loop as running, as startResume
+// says.
 func (a *App) startFix(message string) tea.Cmd {
 	fix, ids := a.opts.Fix, a.fixing
 	a.mode, a.fixing = modeNormal, nil
 	a.typing = false
 	a.input.blur()
+	a.loopDone, a.loopErr = false, nil
 	a.say(chrome.LevelInfo, false, "Reopening the run…")
 	return func() tea.Msg {
 		said, err := fix(ids, message)
-		return fixStartedMsg{said: said, err: err}
+		return loopStartedMsg{cmd: "fix", said: said, err: err}
 	}
+}
+
+// resumeCommand goes on with a run that has not ended, as kingpin resume
+// does, once the view's loop has returned: a new loop runs the run, in this
+// process. A number is the run's new --max-rounds. With none, a run that
+// stopped at --max-rounds gets one more round, and any other keeps its
+// limit. A view that runs no loop gives the command that does.
+func (a *App) resumeCommand(words []string) (string, tea.Cmd) {
+	st := a.state
+	switch {
+	case st.Status == run.Ended && st.Ready:
+		return fmt.Sprintf("run %s has ended ready to merge: :fix picks findings of its last review to fix", st.Handle()), nil
+	case st.Status == run.Ended:
+		return fmt.Sprintf("run %s has ended (%s), so nothing goes on with it", st.Handle(), st.Reason), nil
+	case a.opts.Foreground && !a.loopDone:
+		return "the loop is running the run: :resume goes on with it once the loop has returned", nil
+	case !a.opts.Foreground && a.loopPID != 0:
+		return fmt.Sprintf("a loop runs the run (pid %d)", a.loopPID), nil
+	case len(words) > 1:
+		return ":resume takes one number: the run's new --max-rounds", nil
+	}
+	rounds := st.ResumeRounds
+	if len(words) == 1 {
+		n, err := strconv.Atoi(words[0])
+		switch {
+		case err != nil || n < 1:
+			return fmt.Sprintf(":resume takes the run's new --max-rounds, a number above 0, not %q", words[0]), nil
+		case n < st.ResumeRounds:
+			return fmt.Sprintf("round %d's review stopped the run at --max-rounds %d: :resume %d or more goes on",
+				st.Round, st.Limits.MaxRounds, st.ResumeRounds), nil
+		}
+		rounds = n
+	}
+	if a.opts.Resume == nil {
+		cmd := "kingpin resume --run " + st.Handle()
+		if rounds > 0 {
+			cmd += fmt.Sprintf(" --max-rounds %d", rounds)
+		}
+		return "a resume needs a loop to run it: " + cmd, nil
+	}
+	return "", a.startResume(rounds)
+}
+
+// startResume asks for a new loop on the run, off the event loop. From now
+// on the view counts a loop as running: one that stops at once can return
+// before the answer arrives, and its return must not be lost.
+func (a *App) startResume(rounds int) tea.Cmd {
+	resume := a.opts.Resume
+	a.loopDone, a.loopErr = false, nil
+	if rounds > 0 && rounds != a.state.Limits.MaxRounds {
+		a.say(chrome.LevelInfo, false, "Resuming the run at --max-rounds %d…", rounds)
+	} else {
+		a.say(chrome.LevelInfo, false, "Resuming the run…")
+	}
+	return func() tea.Msg {
+		said, err := resume(rounds)
+		return loopStartedMsg{cmd: "resume", said: said, err: err}
+	}
+}
+
+// resumeArgs is the view's resume command for the run: with the
+// --max-rounds that a run stopped at that limit needs.
+func (a *App) resumeArgs() string {
+	if n := a.state.ResumeRounds; n > 0 {
+		return fmt.Sprintf("resume %d", n)
+	}
+	return "resume"
+}
+
+// resumeWord is what goes on with the run once no loop runs it: :resume in a
+// view that can start a loop, and kingpin resume otherwise.
+func (a *App) resumeWord() string {
+	if a.opts.Resume == nil {
+		return flow.ResumeCommand(a.state)
+	}
+	return ":" + a.resumeArgs()
 }
 
 // takeover hands the terminal to a session until it exits.
@@ -1227,11 +1329,11 @@ func (a *App) outcome() string {
 	case a.loopErr != nil && !errors.Is(a.loopErr, context.Canceled):
 		// What goes on with the run comes before the error, which can be
 		// long: the screen's edge cuts the end of the line.
-		return fmt.Sprintf("The loop failed. %s goes on with the run, and :q quits. The error: %v.", flow.ResumeCommand(st), a.loopErr)
+		return fmt.Sprintf("The loop failed. %s goes on with the run, and :q quits. The error: %v.", a.resumeWord(), a.loopErr)
 	}
 	// The reason is often longer than the screen is wide, and the header
 	// shows it too, so it comes last.
-	return fmt.Sprintf("The run stopped. %s goes on with it, and :q quits. Why: %s.", flow.ResumeCommand(st), st.Reason)
+	return fmt.Sprintf("The run stopped. %s goes on with it, and :q quits. Why: %s.", a.resumeWord(), st.Reason)
 }
 
 func numbers(idx []int) string {

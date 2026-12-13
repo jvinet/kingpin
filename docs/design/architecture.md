@@ -786,6 +786,21 @@ and `kingpin resume` goes on from it, in the foreground, as `kingpin ship` does.
   back from GitHub compares equal to the one kingpin would send, and is not edited
   again.
 
+**In the view.** The view of `ship`, `review` or `resume` stays open when its loop
+returns on a run that has not ended, and its last line names the way on: `:resume`,
+or `:resume <n>` after a stop at `--max-rounds`, with the limit that stop needs.
+`:resume [rounds]` does what `kingpin resume` does, in the same process, which still
+holds the run's lock: it saves `rounds` as the run's `--max-rounds`, as the flag
+does, and starts a new loop on the run, which the view follows in the same timeline.
+With no number, a run that stopped at `--max-rounds` gets one more round, and any
+other run keeps its limit; a number under what the stop needs is refused, since the
+loop would read the same review and stop again. A message typed before `:resume`
+waits in `inbox/` and goes to the lead at the top of its next turn, as `--message`
+does. The view counts a loop as running from the moment it asks for one: a loop
+that stops at once can return before the view hears that it started, and its return
+stands. `kingpin watch` runs no loop, so there `:resume` shows the `kingpin resume`
+command to run, or names the loop that runs the run.
+
 On SIGHUP or SIGTERM, the loop stops the running turn before it exits, so a closed
 terminal leaves no worker running. A loop that is killed outright cannot do that,
 and the next loop stops the worker it left, as above.
@@ -888,9 +903,10 @@ In the view, `:fix` checks the findings, then opens the input line. A message fo
 the lead, or Enter on an empty line, reopens the run and starts a new loop in the
 same process. The view follows the new round in the same timeline. `esc` drops the
 fix. The view's process still holds the run's lock, so no other loop can start on
-the run meanwhile. `kingpin watch` runs no loop, so there `:fix` shows the
-`kingpin resume` command to run instead. The line console exits when its loop
-returns, so after `--plain`, the command is the way.
+the run meanwhile. Once the view's loop has returned on a run that only stopped,
+`:fix` names `:resume`, which goes on with it. `kingpin watch` runs no loop, so
+there `:fix` shows the `kingpin resume` command to run instead. The line console
+exits when its loop returns, so after `--plain`, the command is the way.
 
 ### Watching and steering a run
 
@@ -1074,9 +1090,11 @@ commands: `round 2`, `turn 3`, `brief 1`, a step's name, `all`, `wrap`, `tools`,
 `usage`, `takeover [role]`, `continue`, `cancel`, which asks first, `fix
 [findings]` after a ready verdict (see
 [Fixing findings below the gate](#fixing-findings-below-the-gate-after-a-ready-verdict)),
-and `q`. `takeover` needs a loop that runs: once the view's loop has returned, it
-says so, and sends no request that a later loop would read. `kingpin help` lists
-the keys on the page of each command that opens the view.
+`resume [rounds]` once the view's loop has returned on a run that has not ended
+(see [Restarting a run](#restarting-a-run)), and `q`. `takeover` needs a loop that
+runs: once the view's loop has returned, it says so, and sends no request that a
+later loop would read. `kingpin help` lists the keys on the page of each command
+that opens the view.
 
 **Long lines.** Unwrapped, a line too long for the events pane is cut, and a `…`
 takes its last cell. In the events pane, `h` and `l`, or the arrow keys, scroll the

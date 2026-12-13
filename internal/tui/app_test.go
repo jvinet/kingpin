@@ -757,6 +757,22 @@ func TestHelpKeysWork(t *testing.T) {
 				t.Errorf(":fix nit reopened the run for %v; loop done %v", got, a.loopDone)
 			}
 		},
+		"<:>resume": func(t *testing.T) {
+			f := newFixture(t).stoppedAtTheLimit()
+			var got []int
+			a := New(Options{Dir: f.dir, Foreground: true, Resume: func(maxRounds int) (string, error) {
+				got = append(got, maxRounds)
+				return "Resumed the run.", nil
+			}})
+			a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+			a.Update(loopDoneMsg{})
+			press(a, ":")
+			typeIn(a, "resume")
+			drain(a, update(a, keyMsg("enter")))
+			if !slices.Equal(got, []int{2}) || a.loopDone {
+				t.Errorf(":resume resumed the run at %v; loop done %v", got, a.loopDone)
+			}
+		},
 		"<@>": func(t *testing.T) {
 			a, f := newApp(t)
 			f.st.Status = run.Running
@@ -886,6 +902,25 @@ func TestHelpKeysWork(t *testing.T) {
 				continue
 			}
 			t.Run(name, check)
+		}
+	}
+}
+
+// The help shows every entry whole, in the foreground and in a watch: a cut
+// entry no longer says what its key does.
+func TestTheHelpShowsEveryEntryWhole(t *testing.T) {
+	for _, foreground := range []bool{true, false} {
+		for _, w := range []int{120, 100, 80} {
+			a := newFixture(t).shipRun().app(foreground, w, 40)
+			press(a, "?")
+			shown := strings.Join(screen(a), "\n")
+			for _, s := range helpPanel(foreground).Sections {
+				for _, e := range s.Entries {
+					if !strings.Contains(shown, e.Key) || !strings.Contains(shown, e.Desc) {
+						t.Errorf("foreground %v, %d columns: the help does not show %s %q whole", foreground, w, e.Key, e.Desc)
+					}
+				}
+			}
 		}
 	}
 }

@@ -253,12 +253,18 @@ sidekick's work on it, or round 2 to see that round's review and fix.
   `kingpin resume`.
 - `:` takes a command: `round 2`, `turn 3`, `brief 1`, `takeover`, which opens the
   lead's session in its own harness until you leave it, `cancel`, which ends the
-  run, `fix`, below, and `q`.
+  run, `fix` and `resume`, below, and `q`.
 - After a ready verdict, the view stays open. `:fix` with finding IDs from the
   last review (`:fix R2-F3 R2-F5`), a severity (`:fix low`) or nothing (every
   finding) reopens the run: type a message for the lead, or press Enter, and the
   lead fixes those findings, though they rank below `--block-on`. kingpin
   pushes, and a review of the fix follows. `esc` drops it.
+- After a stop, the view stays open too, and its last line says how to go on.
+  `:resume` goes on with the run in the same view, as `kingpin resume` does, and
+  `:resume 5` sets `--max-rounds` to 5 first. A run that stopped at
+  `--max-rounds` needs a higher limit: there `:resume` alone gives it one more
+  round, and a limit that would stop it again is refused. A message typed before
+  `:resume` reaches the lead at the top of its next turn, as `--message` does.
 
 `--plain` prints one line per event and reads lines at a prompt instead, as
 kingpin does off a terminal: there `/takeover` and `/cancel` do what `:takeover`
