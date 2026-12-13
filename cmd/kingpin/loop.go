@@ -575,9 +575,9 @@ func report(st *run.State, err error) int {
 	case st.Status == run.Ended:
 		fmt.Printf("kingpin: the run ended: %s\n", st.Reason)
 	case err != nil && !errors.Is(err, context.Canceled):
-		fmt.Printf("kingpin: the loop failed: %v\nkingpin resume --run %s goes on with the run.\n", err, st.Handle())
+		fmt.Printf("kingpin: the loop failed: %v\n%s goes on with the run.\n", err, flow.ResumeCommand(st, "--run", st.Handle()))
 	default:
-		fmt.Printf("kingpin: the run stopped: %s\nkingpin resume --run %s goes on with it.\n", st.Reason, st.Handle())
+		fmt.Printf("kingpin: the run stopped: %s\n%s goes on with it.\n", st.Reason, flow.ResumeCommand(st, "--run", st.Handle()))
 	}
 	paint := console.Plain
 	if styled(isTerminal(os.Stdout), os.Getenv) {

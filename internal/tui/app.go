@@ -1228,7 +1228,7 @@ func (a *App) outcome() string {
 	case a.loopErr != nil && !errors.Is(a.loopErr, context.Canceled):
 		return fmt.Sprintf("The loop failed: %v. kingpin resume goes on with the run.", a.loopErr)
 	}
-	return fmt.Sprintf("The run stopped: %s. kingpin resume goes on with it.", st.Reason)
+	return fmt.Sprintf("The run stopped: %s. %s goes on with it.", st.Reason, flow.ResumeCommand(st))
 }
 
 func numbers(idx []int) string {

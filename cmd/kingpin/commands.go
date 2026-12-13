@@ -242,7 +242,7 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter, wi
 	switch {
 	case st.Status == run.Ended:
 	case pid == 0:
-		fmt.Fprintf(w, "\n%s\n", paint(fmt.Sprintf("No loop is running: kingpin resume --run %s goes on.", st.Handle()), console.StyleYellow))
+		fmt.Fprintf(w, "\n%s\n", paint(fmt.Sprintf("No loop is running: %s goes on.", flow.ResumeCommand(st, "--run", st.Handle())), console.StyleYellow))
 	}
 	fmt.Fprintf(w, "\n%s\n", paint("Open a session only while that role has no turn running: two processes would write to one session.", console.StyleDim))
 }
@@ -546,7 +546,7 @@ func cancelRun(ctx context.Context, dir *run.Dir, warn io.Writer) (said string, 
 		}
 	}
 	reason := "canceled by a person"
-	st.Status, st.Reason, st.Ended, st.Waiting = run.Ended, reason, time.Now(), nil
+	st.Status, st.Reason, st.Ended, st.Waiting, st.ResumeRounds = run.Ended, reason, time.Now(), nil, 0
 	if err := dir.Save(st); err != nil {
 		return "", false, err
 	}

@@ -137,6 +137,25 @@ func (f *fixture) shipRun() *fixture {
 	return f
 }
 
+// stoppedAtTheLimit logs a run whose first review needs work at
+// --max-rounds 1, and leaves it stopped after that review, as the loop does.
+func (f *fixture) stoppedAtTheLimit() *fixture {
+	f.step = flow.StepSetup
+	f.log(harness.Event{Kind: flow.KindLoop, Text: "loop started at step setup, round 0"})
+	f.in(flow.StepImplement, 0).turn(1, profile.Lead, "Implement: do the work", "Done.", "done", time.Minute)
+	f.in(flow.StepPublish, 0).log(harness.Event{Kind: flow.KindPR, Text: "https://github.com/o/r/pull/9"})
+	f.in(flow.StepReview, 1).turn(2, profile.Reviewer, "review round 1 of https://github.com/o/r/pull/9", "One finding.", "reviewed", 4*time.Minute)
+	f.log(harness.Event{Kind: flow.KindVerdict, Text: "round 1: needs-work (1 finding blocking; checks: 3 pass)"})
+	reason := "round 1 is needs-work, and --max-rounds is 1: no fix starts that no review would check"
+	f.log(harness.Event{Kind: flow.KindStopped, Text: reason + " (kingpin resume --max-rounds 2 goes on)"})
+	f.st.PR = &run.PR{Number: 9, URL: "https://github.com/o/r/pull/9"}
+	f.st.Status, f.st.Reason, f.st.ResumeRounds = run.Stopped, reason, 2
+	f.st.Step, f.st.Round, f.st.Limits.MaxRounds = flow.StepReview, 1, 1
+	f.st.RoundReviewed, f.st.Verdict = true, "needs-work"
+	f.save()
+	return f
+}
+
 // lowFindings gives the ready round 2 of shipRun two findings below the
 // gate, as the loop writes a review's findings.
 func (f *fixture) lowFindings() *fixture {

@@ -97,9 +97,15 @@ func fakeReply(role, prompt string) (string, error) {
 			return "", err
 		}
 		rev := review.Reviewed{Status: "reviewed", Findings: []review.Finding{}, Untested: []review.Untested{}}
-		if m := reviewRound.FindStringSubmatch(prompt); m != nil && m[1] == "1" && os.Getenv("FAKE_LOW") != "" {
-			// $FAKE_LOW: round 1 finds one low, which does not block.
-			rev.Findings = []review.Finding{{Severity: "low", Path: "feature.txt", Line: 1, What: "the line has no full stop"}}
+		if m := reviewRound.FindStringSubmatch(prompt); m != nil && m[1] == "1" {
+			// $FAKE_LOW: round 1 finds one low, which does not block at the
+			// default --block-on. $FAKE_MED: one med, which does.
+			for _, sev := range []string{"low", "med"} {
+				if os.Getenv("FAKE_"+strings.ToUpper(sev)) != "" {
+					rev.Findings = []review.Finding{{Severity: sev, Path: "feature.txt", Line: 1, What: "the line has no full stop",
+						Trigger: "read feature.txt", Consequence: "the sentence never ends"}}
+				}
+			}
 		}
 		for _, f := range strings.Fields(files) {
 			c := review.Coverage{Path: f}

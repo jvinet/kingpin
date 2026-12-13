@@ -161,6 +161,12 @@ type State struct {
 	Reason string    `json:"reason,omitempty"` // why it stopped or ended
 	Ended  time.Time `json:"ended_at,omitempty"`
 	Ready  bool      `json:"ready,omitempty"` // it ended on a ready verdict
+	// ResumeRounds, when the run stopped at --max-rounds, is the least
+	// --max-rounds that lets a resume go on: one past the round whose review
+	// stopped it. Under it, the resumed loop reads that review again and
+	// stops at once. A loop clears it as it starts, and a cancel as it ends
+	// the run.
+	ResumeRounds int `json:"resume_rounds,omitempty"`
 
 	// Where the loop is.
 	Step       string             `json:"step"`

@@ -1046,32 +1046,79 @@ func TestCorrectionThenStop(t *testing.T) {
 }
 
 // --max-rounds stops after that round's review, without starting a fix that
-// no review would check; a resume with a higher limit goes on to the fix.
+// no review would check, and the stop names the --max-rounds that goes on: a
+// plain resume reads the same review and stops again, and a resume with the
+// named limit goes on to the fix.
 func TestMaxRounds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
 		w.gh.checksFor = passing
 		d := w.newRun(func(st *run.State) { st.Limits.MaxRounds = 1 })
+		const reason = "round 1 is needs-work, and --max-rounds is 1: no fix starts that no review would check"
+		stops := 0
+		stoppedAtTheLimit := func(st *run.State) {
+			t.Helper()
+			stops++
+			if st.Status != run.Stopped || st.Reason != reason || st.ResumeRounds != 2 {
+				t.Fatalf("%s, resume rounds %d: %s", st.Status, st.ResumeRounds, st.Reason)
+			}
+			if got, want := ResumeCommand(st, "--run", st.Handle()), "kingpin resume --run r-1 --max-rounds 2"; got != want {
+				t.Errorf("the command that goes on is %q, want %q", got, want)
+			}
+			evs := eventsOf(t, d, KindStopped)
+			if len(evs) != stops {
+				t.Fatalf("%d stop events, want %d", len(evs), stops)
+			}
+			if got, want := evs[stops-1].Text, reason+" (kingpin resume --max-rounds 2 goes on)"; got != want {
+				t.Errorf("the stop's event is %q, want %q", got, want)
+			}
+			if got := CanReopen(st); !strings.Contains(got, ": kingpin resume --max-rounds 2 goes on with it,") {
+				t.Errorf("a fix is refused with %q", got)
+			}
+			if w.repo.shas()[len(w.repo.shas())-1] != sha("feat: implement X")[:10] {
+				t.Error("a fix started past --max-rounds")
+			}
+			if m := w.gh.markers(); m["round=1 kind=review"] != 1 || len(m) != 1 {
+				t.Errorf("comments %v", m)
+			}
+		}
+		stoppedAtTheLimit(mustLoop(t, w, d))
+		// A plain resume reads round 1's review again, and stops again.
 		st := mustLoop(t, w, d)
-		if st.Status != run.Stopped || !strings.Contains(st.Reason, "--max-rounds is 1") {
-			t.Fatalf("%s: %s", st.Status, st.Reason)
-		}
-		if w.repo.shas()[len(w.repo.shas())-1] != sha("feat: implement X")[:10] {
-			t.Error("a fix started past --max-rounds")
-		}
-		if m := w.gh.markers(); m["round=1 kind=review"] != 1 || len(m) != 1 {
-			t.Errorf("comments %v", m)
-		}
-		st.Limits.MaxRounds = 3
+		stoppedAtTheLimit(st)
+
+		st.Limits.MaxRounds = st.ResumeRounds
 		if err := d.Save(st); err != nil {
 			t.Fatal(err)
 		}
 		st = mustLoop(t, w, d)
-		if st.Status != run.Ended || st.Round != 2 {
-			t.Fatalf("after resume: %s %q round %d", st.Status, st.Reason, st.Round)
+		if st.Status != run.Ended || st.Round != 2 || st.ResumeRounds != 0 {
+			t.Fatalf("after resume: %s %q round %d, resume rounds %d", st.Status, st.Reason, st.Round, st.ResumeRounds)
 		}
 		if m := w.gh.markers(); m["round=1 kind=review"] != 1 {
 			t.Errorf("round 1's review was posted again: %v", m)
+		}
+	})
+}
+
+// Only the stop at --max-rounds names a --max-rounds to resume with. Checks
+// still pending after a clean review in the last round stop the run too, and
+// a plain resume waits for them again.
+func TestOnlyTheRoundLimitNamesRounds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = func(string, time.Duration) []review.CheckRun {
+			return []review.CheckRun{{Name: "slow", Bucket: review.BucketPending}}
+		}
+		w.agent.findings = map[int][]review.Finding{1: nil}
+		d := w.newRun(func(st *run.State) { st.Limits.MaxRounds = 1 })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "still pending") || st.ResumeRounds != 0 {
+			t.Fatalf("%s, resume rounds %d: %s", st.Status, st.ResumeRounds, st.Reason)
+		}
+		evs := eventsOf(t, d, KindStopped)
+		if got := evs[len(evs)-1].Text; !strings.HasSuffix(got, " (kingpin resume goes on)") {
+			t.Errorf("the stop's event is %q", got)
 		}
 	})
 }

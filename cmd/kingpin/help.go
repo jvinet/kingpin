@@ -150,7 +150,9 @@ var pages = map[string]page{
 	"resume": {
 		summary: "Go on with a stopped run, in the foreground",
 		usage:   []string{"[flags]"},
-		about: "Picks the run up where it stopped, or where its loop exited.\n\n" +
+		about: "Picks the run up where it stopped, or where its loop exited. A run " +
+			"that stopped at --max-rounds goes on only with a higher --max-rounds: " +
+			"with the same one, it reads the same review and stops again.\n\n" +
 			"After a ready verdict, --fix reopens the run, and its lead fixes findings " +
 			"of the last review that rank below the gate: <findings> is a list of " +
 			"finding IDs, such as R2-F3, and severities, such as low or nit, or all. " +

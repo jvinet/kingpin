@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -218,11 +219,27 @@ func (l *Loop) State() run.State {
 }
 
 // Stop is a stop condition: the run stops and `kingpin resume` goes on.
-type Stop struct{ Reason string }
+// Rounds, for a stop at --max-rounds, is the least --max-rounds that lets a
+// resume go on: a resume under it reads the same review and stops again.
+type Stop struct {
+	Reason string
+	Rounds int
+}
 
 func (s *Stop) Error() string { return s.Reason }
 
 func stopf(format string, a ...any) error { return &Stop{Reason: fmt.Sprintf(format, a...)} }
+
+// ResumeCommand is the command that goes on with a run that no loop runs:
+// kingpin resume, then args, such as --run and the run's code, then the
+// --max-rounds the run needs, if it stopped at that limit.
+func ResumeCommand(st *run.State, args ...string) string {
+	w := append([]string{"kingpin", "resume"}, args...)
+	if st.ResumeRounds > 0 {
+		w = append(w, "--max-rounds", strconv.Itoa(st.ResumeRounds))
+	}
+	return strings.Join(w, " ")
+}
 
 // End ends the run: a ready verdict or a cancel.
 type End struct {
@@ -245,7 +262,7 @@ func (l *Loop) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	l.mu.Lock()
-	l.st.Status, l.st.Reason = run.Running, ""
+	l.st.Status, l.st.Reason, l.st.ResumeRounds = run.Running, "", 0
 	if l.st.Waiting != nil {
 		l.st.Status = run.Waiting
 	}
@@ -333,10 +350,10 @@ func (l *Loop) finish(ctx context.Context, err error) error {
 		stop = &Stop{Reason: err.Error()}
 	}
 	l.mu.Lock()
-	l.st.Status, l.st.Reason = run.Stopped, stop.Reason
+	l.st.Status, l.st.Reason, l.st.ResumeRounds = run.Stopped, stop.Reason, stop.Rounds
 	_ = l.saveLocked()
 	l.mu.Unlock()
-	l.event(harness.Event{Kind: KindStopped, Text: stop.Reason + " (kingpin resume goes on)"})
+	l.event(harness.Event{Kind: KindStopped, Text: fmt.Sprintf("%s (%s goes on)", stop.Reason, ResumeCommand(l.st))})
 	l.notify(notify.Notice{Event: notify.Stopped, Reason: stop.Reason})
 	return nil
 }

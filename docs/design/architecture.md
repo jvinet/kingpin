@@ -1434,7 +1434,12 @@ A round is one review. The loop stops:
 
 - on a ready verdict;
 - at `--max-rounds` (default 3), after that round's review: it does not start a fix
-  that no review would check, which is where ship_issue.py stops too;
+  that no review would check, which is where ship_issue.py stops too. A resume
+  under the same limit would read that review again and stop at once, so the stop
+  records the `--max-rounds` that goes on, one past its round (`resume_rounds` in
+  `run.json`), and every line that says how to go on names it: the stop's event,
+  the line printed as the loop returns, the view's, `kingpin status`, and the
+  refusal of a fix. A loop clears it as it starts, and a cancel as it ends the run;
 - on a fix that pushed nothing, unless it fixed a finding in the PR's description;
 - on a reply that fails validation twice;
 - on a check still failing after `--max-check-fixes` fixes in a row (default 2);

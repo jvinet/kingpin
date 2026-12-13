@@ -1145,7 +1145,10 @@ func (l *Loop) decide(ctx context.Context, rev *review.Reviewed, v review.Verdic
 		return stopf("%s still pending on %s after --checks-wait %s, after a review with no blocking finding",
 			plural(len(v.Pending), "check", "checks"), short(l.st.Reviewed), l.st.Limits.ChecksWait)
 	case l.st.Round >= l.st.Limits.MaxRounds:
-		return stopf("round %d is needs-work, and --max-rounds is %d: no fix starts that no review would check", l.st.Round, l.st.Limits.MaxRounds)
+		return &Stop{
+			Reason: fmt.Sprintf("round %d is needs-work, and --max-rounds is %d: no fix starts that no review would check", l.st.Round, l.st.Limits.MaxRounds),
+			Rounds: l.st.Round + 1,
+		}
 	}
 	if len(v.Blocking) == 0 {
 		// Only failing checks: a check fix, and the next round reviews it.

@@ -116,7 +116,7 @@ func ListFindings(fs []review.Finding) string {
 func CanReopen(st *run.State) string {
 	switch {
 	case st.Status != run.Ended:
-		return fmt.Sprintf("run %s has not ended, so there is nothing to reopen: kingpin resume goes on with it, and its lead fixes what blocks", st.Handle())
+		return fmt.Sprintf("run %s has not ended, so there is nothing to reopen: %s goes on with it, and its lead fixes what blocks", st.Handle(), ResumeCommand(st))
 	case !st.Ready:
 		return fmt.Sprintf("run %s ended without a ready verdict (%s): a fix reopens only a run that a review found ready to merge", st.Handle(), st.Reason)
 	}
