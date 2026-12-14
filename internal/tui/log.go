@@ -2,6 +2,7 @@ package tui
 
 import (
 	"image/color"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -47,6 +48,67 @@ type logPane struct {
 	height    int // inside the frame, the header line included
 	// The selection: every event, or a group's, or a row's.
 	sel func() []int
+	// queued are the messages that wait in inbox/ for a loop to read them,
+	// each as the steer event the view shows for it (flow.SteerQueued).
+	// While the selection is the run's live end (live), they are listed
+	// after its events, as the rows whose IDs are -1, -2, and so on. Once
+	// a loop reads one, the loop's own event takes its place.
+	queued []harness.Event
+	live   func() bool
+}
+
+// event is the event a row shows, by the row's ID: one of the timeline's,
+// or a queued message.
+func (p *logPane) event(id int) harness.Event {
+	if id < 0 {
+		return p.queued[-1-id]
+	}
+	return p.tl.events[id]
+}
+
+// queuedRows counts the rows at the end that are queued messages.
+func (p *logPane) queuedRows() int {
+	n := 0
+	for i := len(p.rows) - 1; i >= 0 && p.rows[i] < 0; i-- {
+		n++
+	}
+	return n
+}
+
+// appendQueued lists the queued messages that pass the filter after the
+// events, while the selection is the run's live end.
+func (p *logPane) appendQueued() {
+	if p.live != nil && !p.live() {
+		return
+	}
+	for k := range p.queued {
+		if p.passes(-1 - k) {
+			p.rows = append(p.rows, -1-k)
+		}
+	}
+}
+
+// queue lists evs as the queued messages, in place of the ones it listed,
+// and again when the selection has stopped or started being the run's live
+// end. A cursor on the last row stays on the last row.
+func (p *logPane) queue(evs []harness.Event) {
+	p.queued = evs
+	if p.sel == nil {
+		return // show lists them
+	}
+	n := len(p.rows) - p.queuedRows()
+	was := slices.Clone(p.rows[n:])
+	following := p.cursor >= len(p.rows)-1
+	p.rows = p.rows[:n]
+	p.appendQueued()
+	if slices.Equal(was, p.rows[n:]) {
+		return
+	}
+	if following {
+		p.cursor = max(len(p.rows)-1, 0)
+	}
+	p.cursor = min(p.cursor, max(len(p.rows)-1, 0))
+	p.reveal()
 }
 
 // show selects what the log lists, puts the cursor on its last row, and
@@ -76,7 +138,8 @@ func (p *logPane) setTools(hide bool) {
 
 // relist lists the rows again after what passes has changed. The cursor
 // stays on the event it was on when that one still passes, and otherwise
-// moves to the next one that does, or to the last row.
+// moves to the next one that does, or to the last row. A cursor on a queued
+// message moves to the last row.
 func (p *logPane) relist() {
 	at := -1
 	if p.cursor < len(p.rows) {
@@ -85,7 +148,7 @@ func (p *logPane) relist() {
 	p.rebuild()
 	p.cursor = max(len(p.rows)-1, 0)
 	for i, ev := range p.rows {
-		if ev >= at {
+		if at >= 0 && (ev < 0 || ev >= at) {
 			p.cursor = i
 			break
 		}
@@ -104,13 +167,14 @@ func (p *logPane) rebuild() {
 			p.rows = append(p.rows, i)
 		}
 	}
+	p.appendQueued()
 	p.cursor = min(p.cursor, max(len(p.rows)-1, 0))
 }
 
-// passes says whether event i has something to show, is not a hidden tool
+// passes says whether row ID i has something to show, is not a hidden tool
 // call or result, and passes the filter.
 func (p *logPane) passes(i int) bool {
-	e := p.tl.events[i]
+	e := p.event(i)
 	if p.hideTools && (e.Kind == harness.KindToolCall || e.Kind == harness.KindToolResult) {
 		return false
 	}
@@ -126,23 +190,26 @@ func (p *logPane) passes(i int) bool {
 }
 
 // added takes event i, just added to the timeline: when the selection holds
-// it and it passes the filter, it gets a row, and a cursor on the last row
-// moves to it.
+// it and it passes the filter, it gets a row, after the events and before
+// the queued messages. A cursor on the last event's row, or on a queued
+// message, moves to the last row.
 func (p *logPane) added(i int, inSelection bool) {
 	if !inSelection || !p.passes(i) {
 		return
 	}
-	following := p.cursor >= len(p.rows)-1
-	p.rows = append(p.rows, i)
+	n := len(p.rows) - p.queuedRows()
+	following := p.cursor >= n-1
+	p.rows = slices.Insert(p.rows, n, i)
 	if following {
 		p.cursor = len(p.rows) - 1
 		p.reveal()
 	}
 }
 
-// current is the event under the cursor, or -1.
+// current is the event under the cursor, or -1, as on a queued message,
+// which is no event yet.
 func (p *logPane) current() int {
-	if p.cursor < len(p.rows) {
+	if p.cursor < len(p.rows) && p.rows[p.cursor] >= 0 {
 		return p.rows[p.cursor]
 	}
 	return -1
@@ -190,17 +257,17 @@ func (p *logPane) span(from, to int) int {
 
 // lineCount is how many lines row i takes.
 func (p *logPane) lineCount(i int) int {
-	if !p.wrap && p.tl.events[p.rows[i]].Kind != flow.KindQuestions {
+	if !p.wrap && p.event(p.rows[i]).Kind != flow.KindQuestions {
 		return 1
 	}
 	text, tail := p.text(p.rows[i], console.Plain)
 	return len(p.split(text, tail, 0))
 }
 
-// text is the text of event ev's row, painted by paint, and the tail that
+// text is the text of row ID ev's row, painted by paint, and the tail that
 // ends the row: with the tool calls hidden, how many follow the event.
 func (p *logPane) text(ev int, paint console.Painter) (text, tail string) {
-	text, _ = console.Text(clean(p.tl.events[ev]), paint)
+	text, _ = console.Text(clean(p.event(ev)), paint)
 	if n := p.tl.calls[ev]; n > 0 && p.hideTools {
 		tail = paint(toolCount(n), console.StyleDim)
 	}
@@ -299,7 +366,7 @@ func (p *logPane) overflow() int {
 // other. A person's row is on a background of its own, so that what a person
 // said stands out among the workers' rows.
 func (p *logPane) lines(i int, cursor, focused bool, x int) []string {
-	e := clean(p.tl.events[p.rows[i]])
+	e := clean(p.event(p.rows[i]))
 	who := console.Who(e)
 	bg := colorBase
 	switch {

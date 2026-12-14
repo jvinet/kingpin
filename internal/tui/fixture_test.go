@@ -325,11 +325,12 @@ func screen(a *App) []string {
 	return strings.Split(ansi.Strip(a.View().Content), "\n")
 }
 
-// logTexts are the messages of the events the log lists, as plain text.
+// logTexts are the messages of the events the log lists, as plain text: a
+// queued message's too.
 func logTexts(a *App) []string {
 	var out []string
 	for _, i := range a.log.rows {
-		e := a.tl.events[i]
+		e := a.log.event(i)
 		text := e.Text
 		if e.Kind == harness.KindToolCall {
 			text = e.Tool + ": " + e.Text

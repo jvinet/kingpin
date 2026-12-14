@@ -158,6 +158,9 @@ type App struct {
 	flash    string
 	flashLvl chrome.StatusBarLevel
 	flashEnd time.Time // when the flash goes; zero: when another replaces it
+	// queuedNote is the sticky flash that said a message is queued until
+	// the run goes on: it goes once no message waits in inbox/.
+	queuedNote string
 
 	width, height int
 	leaving       bool // the loop is stopping, and the TUI ends when it has
@@ -194,7 +197,7 @@ func New(opts Options) *App {
 		finished: make(chan struct{}),
 	}
 	a.nav = newNav(a.tl, &a.st, func() time.Time { return a.now() })
-	a.log = &logPane{tl: a.tl, st: &a.st}
+	a.log = &logPane{tl: a.tl, st: &a.st, live: a.live}
 	a.command = chrome.NewCommandBar(t, chrome.CommandBarOpts{SuggestFn: a.suggestCommands})
 	a.input.suggest = a.suggestInput
 	a.loadState()
@@ -204,6 +207,9 @@ func New(opts Options) *App {
 	}
 	a.nav.rebuild()
 	a.log.show(a.nav.selection())
+	// Again, now that the events are read: one the loop logged for a
+	// message it has not removed yet takes the message's place.
+	a.syncQueued()
 	if a.loopPID == 0 && !opts.Foreground {
 		// No loop runs a turn, or waits on a stopped one.
 		a.running, a.mode = "", modeNormal
@@ -498,7 +504,8 @@ func (a *App) checkQuestions(live bool) {
 	a.say(chrome.LevelWarn, false, "The lead asks %s: press i to answer them. :takeover lead talks it through.", numbers(a.open))
 }
 
-// loadState reads run.json, and whether a loop runs the run.
+// loadState reads run.json, whether a loop runs the run, and the messages
+// that wait in inbox/.
 func (a *App) loadState() {
 	if st, err := a.dir.Load(); err == nil {
 		a.state = st
@@ -506,6 +513,77 @@ func (a *App) loadState() {
 		a.state = &run.State{ID: a.dir.ID}
 	}
 	a.loopPID = a.dir.LoopPID()
+	a.syncQueued()
+}
+
+// live reports whether the timeline's selection is the run's live end: the
+// selection that holds the last event, which the events a loop logs next
+// join.
+func (a *App) live() bool {
+	n := len(a.tl.events)
+	return n == 0 || a.nav.holds(n-1)
+}
+
+// syncQueued lists the messages that wait in inbox/ for a loop to read
+// them, after the events. A note that said a message is queued goes once
+// none is.
+func (a *App) syncQueued() {
+	ms, err := a.dir.Inbox()
+	if err != nil {
+		return // the next read tries again
+	}
+	q := a.queuedEvents(ms)
+	a.log.queue(q)
+	if len(q) == 0 && a.queuedNote != "" {
+		if a.flash == a.queuedNote {
+			a.flash = ""
+		}
+		a.queuedNote = ""
+	}
+}
+
+// queuedEvents are the steer events the view shows for the messages in ms,
+// oldest first. A message for the reviewer, or for a sidekick the run does
+// not have, is left out, since the loop drops it. So is one whose event the
+// loop has logged: it logs the event just before it removes the message.
+func (a *App) queuedEvents(ms []run.Message) []harness.Event {
+	var out []harness.Event
+	used := map[int]bool{} // the events that stand for a message
+	for _, m := range ms {
+		if m.Kind != run.MsgSteer {
+			continue
+		}
+		to := m.To
+		if to == "" {
+			to = profile.Lead
+		}
+		switch {
+		case to == profile.Reviewer, to == profile.Sidekick && a.state.Bindings.Sidekick == nil:
+			continue
+		case a.logged(to, m, used):
+			continue
+		}
+		out = append(out, harness.Event{Kind: flow.KindSteer, Role: to, Tool: flow.SteerQueued, Text: m.Text, Time: m.Time})
+	}
+	return out
+}
+
+// logged reports whether the loop has logged the event of message m, for
+// role to: a steer event with its text, since it was sent, that stands for
+// no other message in used. It adds the one it finds to used, so that one
+// event never stands for two messages with the same words.
+func (a *App) logged(to string, m run.Message, used map[int]bool) bool {
+	for i := len(a.tl.events) - 1; i >= 0; i-- {
+		e := a.tl.events[i]
+		if e.Time.Before(m.Time) {
+			return false
+		}
+		if e.Kind == flow.KindSteer && e.Role == to && e.Text == m.Text && !used[i] {
+			used[i] = true
+			return true
+		}
+	}
+	return false
 }
 
 // say flashes a line in the status bar: for a while, or, sticky, until
@@ -822,8 +900,12 @@ func (a *App) submit(text string) {
 		return
 	}
 	switch {
-	case a.loopPID == 0 && !a.opts.Foreground:
-		a.say(chrome.LevelInfo, true, "→ %s: no loop runs the run; the message waits for kingpin resume, at the top of its next turn", to)
+	case (a.loopPID == 0 && !a.opts.Foreground) || (a.opts.Foreground && a.loopDone):
+		// No loop reads inbox/ until the run goes on, so the note stays
+		// for as long as the message waits there.
+		a.queuedNote = fmt.Sprintf("→ %s: queued, since no loop runs the run. %s goes on with it, and the message goes at the top of the %s's next turn.",
+			to, a.resumeWord(), to)
+		a.say(chrome.LevelInfo, false, "%s", a.queuedNote)
 	case a.running == to:
 		a.say(chrome.LevelInfo, true, "→ %s: its turn stops, and goes on with your message", to)
 	default:
@@ -851,13 +933,15 @@ func (a *App) continueStopped(text string) {
 	}
 }
 
-// post leaves a message for the loop in inbox/, and wakes it.
+// post leaves a message for the loop in inbox/, wakes it, and lists a
+// message for a role among the events, as queued.
 func (a *App) post(m run.Message) bool {
 	if err := a.dir.Post(m); err != nil {
 		a.say(chrome.LevelError, true, "kingpin: %v", err)
 		return false
 	}
 	a.nudge()
+	a.syncQueued()
 	return true
 }
 
@@ -1328,15 +1412,43 @@ func (a *App) resumeCommand(words []string) (string, tea.Cmd) {
 func (a *App) startResume(rounds int) tea.Cmd {
 	resume := a.opts.Resume
 	a.loopDone, a.loopErr = false, nil
+	said := "Resuming the run"
 	if rounds > 0 && rounds != a.state.Limits.MaxRounds {
-		a.say(chrome.LevelInfo, false, "Resuming the run at --max-rounds %d…", rounds)
-	} else {
-		a.say(chrome.LevelInfo, false, "Resuming the run…")
+		said += fmt.Sprintf(" at --max-rounds %d", rounds)
 	}
+	a.syncQueued()
+	if c := a.carried(); c != "" {
+		said += ", with " + c
+	}
+	a.say(chrome.LevelInfo, false, "%s…", said)
 	return func() tea.Msg {
 		said, err := resume(rounds)
 		return loopStartedMsg{cmd: "resume", said: said, err: err}
 	}
+}
+
+// carried says which messages a new loop puts in the workers' next prompts:
+// the ones queued in inbox/, and the ones an earlier loop read and kept for a
+// turn that had not come. It is "" when there are none.
+func (a *App) carried() string {
+	n := map[string]int{}
+	for _, e := range a.log.queued {
+		n[e.Role]++
+	}
+	for role, ms := range a.state.Queued {
+		n[role] += len(ms)
+	}
+	var parts []string
+	for _, role := range roles {
+		switch {
+		case n[role] == 0:
+		case len(parts) == 0:
+			parts = append(parts, fmt.Sprintf("%s for the %s", plural(n[role], "message", "messages"), role))
+		default:
+			parts = append(parts, fmt.Sprintf("%d for the %s", n[role], role))
+		}
+	}
+	return strings.Join(parts, " and ")
 }
 
 // resumeArgs is the view's resume command for the run: with the

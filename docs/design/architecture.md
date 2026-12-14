@@ -798,9 +798,11 @@ With no number, a run that stopped at `--max-rounds` gets one more round, and an
 other run keeps its limit; a number under what the stop needs is refused, since the
 loop would read the same review and stop again. A message typed before `:resume`
 waits in `inbox/` and goes to the lead at the top of its next turn, as `--message`
-does. The view counts a loop as running from the moment it asks for one: a loop
-that stops at once can return before the view hears that it started, and its return
-stands. `kingpin watch` runs no loop, so there `:resume` shows the `kingpin resume`
+does; the events list it as queued until then, and `:resume` says what it carries,
+as in `Resuming the run, with 1 message for the lead…`, counting the messages that
+an earlier loop read and kept for a turn that had not come. The view counts a loop
+as running from the moment it asks for one: a loop that stops at once can return
+before the view hears that it started, and its return stands. `kingpin watch` runs no loop, so there `:resume` shows the `kingpin resume`
 command to run, or names the loop that runs the run.
 
 On SIGHUP or SIGTERM, the loop stops the running turn before it exits, so a closed
@@ -1034,7 +1036,8 @@ Steering:
   person does in a harness's own interface by interrupting and typing. If it is
   not, the message waits and goes at the top of that role's next prompt. The
   console says which of the two happened, and its prompt names the role whose turn
-  is running.
+  is running. The view lists the message among the events at once, as queued,
+  until a loop reads it (see [The full-screen view](#the-full-screen-view)).
 - **Ctrl-C** stops the running turn and asks what to do next: type a message, which
   continues that session; press Enter, which continues it with only the note that
   it was stopped; or take it over or cancel the run (`:takeover` and `:cancel` in
@@ -1099,7 +1102,8 @@ From top to bottom:
   turn on it; selecting round 2 shows its checks, its review, its verdict and its
   fix. The pane's title says what it shows, as in
   `events[24] › turn 3 · sidekick · brief 1`. A person's rows are pink, on a
-  background of their own.
+  background of their own, and a message shows there as soon as it is sent (see
+  **Queued messages**, below).
 - **The input line**, with readline keys and completion: a message for the lead,
   `@sidekick …` for the sidekick, or an answer to the lead's question. Its prompt
   says what Enter does, and while a role's turn runs it names that role, as in
@@ -1232,6 +1236,25 @@ the script that python, psql, sqlite3 or a shell is given in a here-document or 
 it, so what the source shows is what the program reads. Text that does not parse is
 not colored. In code, a tab goes to the next stop of 4; in Markdown's prose, as in
 the events pane, it is a space.
+
+**Queued messages.** A message waits in `inbox/` until a loop reads it: about once
+a second while a loop runs, except that one for a role whose turn is not the one
+running waits until that turn ends; and while no loop runs, as after the view's loop
+has returned on a stopped run, until the run goes on. Until 2026-12-14 nothing showed
+it meanwhile but an 8-second line in the status bar, which `:resume` replaced at
+once: on a stopped magellan run that day, the person could not tell that the
+message had gone in until the resumed loop logged it. Now the view reads `inbox/`
+with `run.json`, at every clock tick and every new event, and lists each message for
+the lead or the sidekick after the events, as queued (`queued for the lead: …`),
+under All and under the selection that holds the run's last event, where the
+loop's events go next. A message for the reviewer, or for a sidekick the run does
+not have, is not listed, since the loop drops it. Once a loop reads the message, its
+own event takes the row's place. The loop logs that event just before it removes
+the message, so a message that has an event with its words since it was sent is not
+listed, and one event stands for one message. While no loop runs, the note the view
+shows as a message is sent stays until the message has been read, and says what goes
+on with the run. The events pane's title counts events, not queued messages, and
+Enter opens nothing on a queued row, which is no event yet.
 
 **Reading the run.** The foreground view runs in the loop's process. The loop
 writes each event to `events.jsonl` first, then tells the view, which reads the

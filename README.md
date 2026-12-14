@@ -237,8 +237,9 @@ sidekick's work on it, or round 2 to see that round's review and fix.
 - A line too long for the pane ends in `…`. In the events pane, `h` and `l` (or the
   arrow keys) scroll it sideways, `0` and `$` go to its start and its end, and `w`
   wraps every line instead.
-- `i` starts a message for the lead (`@sidekick …` for the sidekick). A
-  person's rows are pink, under `person`, so that what you said stands out. While a
+- `i` starts a message for the lead (`@sidekick …` for the sidekick). It shows
+  among the events at once, as queued, until a loop reads it, and a person's
+  rows are pink, under `person`, so that what you said stands out. While a
   role's turn runs, the input line's prompt names it, and a spinner turns before
   it. The line is dimmed until `i` gives it the keys, but the spinner never is.
   When the terminal, or its tmux window, is out of focus, the spinner slows to

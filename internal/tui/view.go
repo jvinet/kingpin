@@ -246,7 +246,7 @@ func (a *App) navTitle() string { return a.title("timeline", -1) }
 // logTitle counts the events listed, as Hangman titles its list, and names
 // the selection they are from and the filter they pass.
 func (a *App) logTitle() string {
-	s := a.title("events", len(a.log.rows))
+	s := a.title("events", len(a.log.rows)-a.log.queuedRows())
 	if scope := a.scope(); scope != "" {
 		s += a.t.On(colorOverlay1).Render(" › ") + a.t.On(colorBlue).Bold(true).Render(scope)
 	}
