@@ -31,6 +31,9 @@ const (
 	StyleStep  // bold green: a step, and a ready verdict
 	StyleAsk   // bold yellow: the run needs a person, or more work
 	StyleAlarm // bold red: an error, or a stopped run
+	// StylePerson is what a person said to a worker: bold here, where the 16
+	// colors have none to spare, and in a color of its own in the view.
+	StylePerson
 )
 
 // Painter paints a piece of a line in a style.
@@ -52,6 +55,7 @@ var ansiCode = map[Style]string{
 	StyleStep:    "1;32",
 	StyleAsk:     "1;33",
 	StyleAlarm:   "1;31",
+	StylePerson:  "1",
 }
 
 // ANSI paints in the terminal's 16 colors, and resets the style after each
@@ -64,15 +68,23 @@ func ANSI(text string, s Style) string {
 	return "\033[" + ansiCode[s] + "m" + text + "\033[0m"
 }
 
-// RoleStyle is the color of a role's name: each role has its own.
+// RoleStyle is the color of a role's name, or of kingpin's or a person's:
+// each has its own.
 func RoleStyle(role string) Style { return roleStyle[role] }
 
-// KindStyle is the style of an event kind's tag.
-func KindStyle(kind string) Style { return kindStyle[kind] }
+// TagStyle is the style of the tag that says what kind of event e is.
+func TagStyle(e harness.Event) Style {
+	if ByPerson(e) {
+		return StylePerson
+	}
+	return kindStyle[e.Kind]
+}
 
-// roleStyle colors the role column: each role has its own color.
+// roleStyle colors the role column: each role has its own color, and so do
+// kingpin and a person.
 var roleStyle = map[string]Style{
 	"kingpin":        StyleBlue,
+	Person:           StylePerson,
 	profile.Lead:     StyleCyan,
 	profile.Sidekick: StyleMagenta,
 	profile.Reviewer: StyleYellow,
@@ -135,7 +147,9 @@ type span struct {
 // step, a turn and how it ended, a round or a brief, the tool a worker
 // calls, who does a piece of the plan, a verdict and the checks' counts. A
 // tool's output and usage are dimmed whole. A worker's own words are never
-// marked, so a step's name or a number in what it says stays plain.
+// marked, so a step's name or a number in what it says stays plain. A
+// person's are painted whole in the person's style, and no word in them is
+// marked either: what a person said stands out from what the workers say.
 func marks(e harness.Event, text string) []span {
 	var s []span
 	add := func(re *regexp.Regexp, group int, style func(string) Style) {
@@ -185,6 +199,18 @@ func marks(e harness.Event, text string) []span {
 		add(checkCount, 0, byLastWord)
 	case flow.KindChecks:
 		add(checkCount, 0, byLastWord)
+	case flow.KindSteer:
+		// kingpin's note on what the message did, then the person's words.
+		// A note cut short has no words after it.
+		if note, _, ok := strings.Cut(text, ": "); ok {
+			s = append(s, span{0, len(note) + 1, StyleDim}, span{len(note) + 2, len(text), StylePerson})
+		} else {
+			s = append(s, span{0, len(text), StyleDim})
+		}
+	case flow.KindAnswers:
+		if ByPerson(e) {
+			s = append(s, span{0, len(text), StylePerson})
+		}
 	}
 	sort.SliceStable(s, func(i, j int) bool { return s[i].start < s[j].start })
 	return s

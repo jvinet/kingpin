@@ -9,6 +9,7 @@ import (
 
 	"github.com/pinpredict/kingpin/internal/flow"
 	"github.com/pinpredict/kingpin/internal/harness"
+	"github.com/pinpredict/kingpin/internal/profile"
 )
 
 // Render formats an event as one line, tagged with its role; width bounds
@@ -31,7 +32,7 @@ func RenderWith(e harness.Event, width int, p Painter) string {
 	if !ok {
 		return ""
 	}
-	head := paintHead(e.Kind, clock, who, label, p)
+	head := paintHead(e, clock, who, label, p)
 	if e.Kind == flow.KindQuestions {
 		// The set's lines, under "the lead asks:", wrapped to the measure.
 		lines := strings.Split(text, "\n")
@@ -43,7 +44,7 @@ func RenderWith(e harness.Event, width int, p Painter) string {
 	}
 	room := maxText
 	if width > 0 {
-		room = max(width-len([]rune(paintHead(e.Kind, clock, who, label, Plain))), 20)
+		room = max(width-len([]rune(paintHead(e, clock, who, label, Plain))), 20)
 	}
 	if r := []rune(text); len(r) > room {
 		text = string(r[:room-1]) + "…"
@@ -68,10 +69,7 @@ func columns(e harness.Event) (clock, who, label, text string, ok bool) {
 	if e.Kind == harness.KindDone && strings.TrimSpace(e.Text) == "" {
 		return "", "", "", "", false // the turn's end says it
 	}
-	who = e.Role
-	if who == "" {
-		who = "kingpin"
-	}
+	who = Who(e)
 	clock, label, text = e.Time.Local().Format("15:04:05"), Tag(e), e.Text
 	switch e.Kind {
 	case flow.KindQuestions:
@@ -92,15 +90,61 @@ func columns(e harness.Event) (clock, who, label, text string, ok bool) {
 			text = e.Tool + ": " + text
 		}
 	case flow.KindSteer:
-		text = fmt.Sprintf("a person's message (%s): %s", e.Tool, text)
+		text = steerNote(e) + ": " + text
 	}
 	return clock, who, label, oneLine(text), true
 }
 
+// Person is who an event is from when a person said it to a worker: a
+// message, or the answers to the lead's questions.
+const Person = "person"
+
+// ByPerson reports whether a person said what e carries to a worker: a
+// message, or answers to the lead's questions that a person gave. kingpin
+// answers a set itself in an unattended run, and an answers event logged
+// before it said who answered is not counted as a person's.
+func ByPerson(e harness.Event) bool {
+	return e.Kind == flow.KindSteer || (e.Kind == flow.KindAnswers && e.Tool == flow.AnsweredByPerson)
+}
+
+// Who is who an event is from, as its role column shows it: a role, kingpin,
+// or a person.
+func Who(e harness.Event) string {
+	switch {
+	case ByPerson(e):
+		return Person
+	case e.Role == "":
+		return "kingpin"
+	}
+	return e.Role
+}
+
+// steerNote is kingpin's note on a person's message, before its words: whom
+// it is for, and what it did.
+func steerNote(e harness.Event) string {
+	role := e.Role
+	if role == "" {
+		role = profile.Lead
+	}
+	switch e.Tool {
+	case flow.SteerStopped:
+		return "stopped the " + role + "'s turn"
+	case flow.SteerContinues:
+		return "continues the " + role + "'s turn"
+	case flow.SteerWaits:
+		return "for the " + role + "'s next turn"
+	case flow.SteerQueued:
+		return "queued for the " + role
+	case "":
+		return "for the " + role
+	}
+	return fmt.Sprintf("for the %s (%s)", role, e.Tool)
+}
+
 // paintHead paints the columns before an event's text, each padded to its
 // width.
-func paintHead(kind, clock, who, label string, p Painter) string {
-	return p(clock, StyleDim) + " " + pad(p(who, roleStyle[who]), who, 8) + " " + pad(p(label, kindStyle[kind]), label, 7) + " "
+func paintHead(e harness.Event, clock, who, label string, p Painter) string {
+	return p(clock, StyleDim) + " " + pad(p(who, roleStyle[who]), who, 8) + " " + pad(p(label, TagStyle(e)), label, 7) + " "
 }
 
 // setIndent is how far a question set's lines are indented, under "the

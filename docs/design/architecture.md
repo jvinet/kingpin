@@ -994,6 +994,17 @@ Watching:
   progress (a step, a turn and how it ended, who does a piece of the plan, a round,
   a verdict, the checks' counts), but not when `$NO_COLOR` is set
   or `$TERM` is `dumb`. `--role` limits them to one role's events.
+- **A person's rows stand out.** A message, and the answers to the lead's questions
+  when a person gave them, are what a person said to a worker. Their role column
+  says `person`, and their tag and the person's words are in a style of their own:
+  bold in a terminal's 16 colors, which have none to spare, and pink in
+  [the full-screen view](#the-full-screen-view), on a background of their own. A
+  message's words come after kingpin's note, dim, on whom it was for and what it
+  did: `for the lead's next turn`, `stopped the lead's turn`, `continues the
+  lead's turn`. A worker's words are never marked, and no word inside a person's
+  is: they are painted whole. In an unattended run, kingpin answers a set of
+  questions itself when every question in it is cheap to undo, so its answers
+  event says who answered (`Tool`), and only a person's are shown as a person's.
 - `kingpin status` prints a snapshot of each run: the role bindings, the step and
   round, the last event, whether a loop is running, and for a stopped run the
   reason. The list puts the newest run first, by when each was created, with its
@@ -1087,7 +1098,8 @@ From top to bottom:
   what the timeline's cursor is on. Selecting brief 1 shows only the sidekick's
   turn on it; selecting round 2 shows its checks, its review, its verdict and its
   fix. The pane's title says what it shows, as in
-  `events[24] › turn 3 · sidekick · brief 1`.
+  `events[24] › turn 3 · sidekick · brief 1`. A person's rows are pink, on a
+  background of their own.
 - **The input line**, with readline keys and completion: a message for the lead,
   `@sidekick …` for the sidekick, or an answer to the lead's question. Its prompt
   says what Enter does, and while a role's turn runs it names that role, as in

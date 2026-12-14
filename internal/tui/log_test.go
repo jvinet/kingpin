@@ -514,3 +514,38 @@ func messages(t *testing.T, a *App) []string {
 	}
 	return out
 }
+
+// A person's row is drawn on a background of its own, and who says it is a
+// person, in the person's color; the cursor's row keeps the cursor's colors.
+func TestAPersonsRowStandsOut(t *testing.T) {
+	f := newFixture(t).running()
+	f.log(harness.Event{Kind: flow.KindSteer, Role: profile.Lead, Tool: flow.SteerStopped, Text: "use the fixture"})
+	f.log(harness.Event{Kind: harness.KindText, Turn: 1, Role: profile.Lead, Text: "Using it."})
+	a := f.app(true, 120, 40)
+	tint := sgrBg(colorPersonBg)
+	var person, worker string
+	for _, l := range strings.Split(a.log.view(false), "\n") {
+		switch {
+		case strings.Contains(ansi.Strip(l), "use the fixture"):
+			person = l
+		case strings.Contains(ansi.Strip(l), "Using it."):
+			worker = l
+		}
+	}
+	if !strings.Contains(person, tint) || !strings.Contains(person, sgrFg(colorPink)) {
+		t.Errorf("the person's row is not on its background, or not pink:\n%q", person)
+	}
+	if strings.Contains(worker, tint) {
+		t.Errorf("the worker's row is on the person's background:\n%q", worker)
+	}
+	// On the cursor's row, the cursor's colors win.
+	press(a, "tab", "k")
+	if i := a.log.current(); i < 0 || a.tl.events[i].Kind != flow.KindSteer {
+		t.Fatalf("the cursor is not on the person's row")
+	}
+	for _, l := range strings.Split(a.log.view(false), "\n") {
+		if strings.Contains(ansi.Strip(l), "use the fixture") && strings.Contains(l, tint) {
+			t.Errorf("the cursor's row is on the person's background:\n%q", l)
+		}
+	}
+}

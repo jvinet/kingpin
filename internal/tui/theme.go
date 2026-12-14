@@ -38,6 +38,11 @@ var (
 	colorGreen    = lipgloss.Color("#A6E3A1")
 	colorPink     = lipgloss.Color("#F5C2E7")
 	colorFrame    = lipgloss.Color("#6C7086") // the frame of a pane that does not have focus
+	// colorPersonBg is the background of a person's row in the events pane:
+	// the base with an eighth of pink in it, which a person's words are in.
+	// It is darker than the cursor's gray, so the cursor's row still reads
+	// as the cursor's.
+	colorPersonBg = lipgloss.Color("#393245")
 
 	// mdterm's own colors for Markdown, which Catppuccin has no match for.
 	colorSurface0     = lipgloss.Color("#313244") // the rule before a heading
@@ -107,14 +112,16 @@ var paletteColor = map[console.Style]color.Color{
 	console.StyleStep:    colorGreen,
 	console.StyleAsk:     colorYellow,
 	console.StyleAlarm:   colorRed,
+	console.StylePerson:  colorPink,
 }
 
 // bold are the console's styles that are bold.
 var bold = map[console.Style]bool{
-	console.StyleBold:  true,
-	console.StyleStep:  true,
-	console.StyleAsk:   true,
-	console.StyleAlarm: true,
+	console.StyleBold:   true,
+	console.StyleStep:   true,
+	console.StyleAsk:    true,
+	console.StyleAlarm:  true,
+	console.StylePerson: true,
 }
 
 type styles struct {

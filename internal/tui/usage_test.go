@@ -175,3 +175,9 @@ func TestTheUsagePanelGivesWayToTheTimeline(t *testing.T) {
 		t.Errorf(":usage: the panel shows %q, the timeline has %d rows", usagePanel(a), a.nav.height)
 	}
 }
+
+// sgrBg is a color's SGR parameters as a background.
+func sgrBg(c color.Color) string {
+	r, g, b, _ := c.RGBA()
+	return fmt.Sprintf("48;2;%d;%d;%d", r>>8, g>>8, b>>8)
+}

@@ -112,10 +112,7 @@ func (d *detail) scrollTo(line int) {
 func eventDetail(st *styles, d *run.Dir, e harness.Event) *detail {
 	raw := e
 	e = clean(e)
-	who := e.Role
-	if who == "" {
-		who = "kingpin"
-	}
+	who := console.Who(e)
 	var head []string
 	head = append(head, e.Time.Local().Format("2006-01-02 15:04:05"), who, console.Tag(e))
 	if e.Turn > 0 {

@@ -43,7 +43,8 @@ func samples() []harness.Event {
 		{Kind: flow.KindStopped, Text: "max rounds reached (kingpin resume goes on)"},
 		{Kind: harness.KindError, Role: profile.Lead, Text: "429 rate limited"},
 		{Kind: flow.KindEnded, Text: "ready"},
-		{Kind: flow.KindSteer, Role: profile.Lead, Tool: "waits for its next turn", Text: "use the fixture"},
+		{Kind: flow.KindSteer, Role: profile.Lead, Tool: flow.SteerWaits, Text: "use the fixture"},
+		{Kind: flow.KindAnswers, Role: profile.Lead, Tool: flow.AnsweredByPerson, Text: "question set 2 answered"},
 		{Kind: flow.KindQuestions, Role: profile.Lead, Text: "1. Which?\n   A. a\n   B. b"},
 		{Kind: flow.KindTakeover, Role: profile.Lead, Text: "back from the takeover"},
 	}
@@ -218,19 +219,79 @@ func TestMarks(t *testing.T) {
 	}
 }
 
-// A worker's words, and a person's, are never marked, even where they hold
-// the words that kingpin's own lines mark.
+// A worker's words are never marked, even where they hold the words that
+// kingpin's own lines mark. A person's are painted whole in the person's
+// style, with no word in them marked either.
 func TestTheirWordsAreNotMarked(t *testing.T) {
 	text := "turn 2: Clarify: at step fix, round 3, brief 4, 3 pass, needs-work, finished"
 	for _, e := range []harness.Event{
 		{Kind: harness.KindText, Role: profile.Lead, Text: text},
-		{Kind: flow.KindSteer, Role: profile.Lead, Tool: "waits for its next turn", Text: text},
 		{Kind: harness.KindError, Role: profile.Sidekick, Text: text},
 		{Kind: flow.KindPlan, Role: profile.Lead, Text: "sidekick: " + text},
 	} {
 		e.Time = at
 		if line := Render(e, 0, true); !strings.HasSuffix(line, text) {
 			t.Errorf("%s: %q", e.Kind, line)
+		}
+	}
+	e := harness.Event{Time: at, Kind: flow.KindSteer, Role: profile.Lead, Tool: flow.SteerWaits, Text: text}
+	if line := Render(e, 0, true); !strings.HasSuffix(line, ANSI(text, StylePerson)) {
+		t.Errorf("a person's words: %q", line)
+	}
+}
+
+// A person's rows stand out among the workers': the role column says
+// person, and the tag and the person's words are in the person's style,
+// after kingpin's note, dim, on whom a message was for and what it did.
+// Answers are a person's only when a person gave them: kingpin answers a
+// set itself in an unattended run, and an event logged before the answers
+// said who gave them is left as it was.
+func TestAPersonsRowsStandOut(t *testing.T) {
+	steer := func(tool string) harness.Event {
+		return harness.Event{Time: at, Kind: flow.KindSteer, Role: profile.Sidekick, Tool: tool, Text: "use the  fixture"}
+	}
+	answers := func(by string) harness.Event {
+		return harness.Event{Time: at, Kind: flow.KindAnswers, Role: profile.Lead, Tool: by, Text: "question set 2 answered"}
+	}
+	person := codes(StylePerson)
+	for _, c := range []struct {
+		e     harness.Event
+		plain string
+		note  string // kingpin's note, dim, or ""
+		words string // what is in the person's style after the tag
+	}{
+		{steer(flow.SteerWaits), "12:54:53 person   steer   for the sidekick's next turn: use the fixture", "for the sidekick's next turn:", "use the fixture"},
+		{steer(flow.SteerStopped), "12:54:53 person   steer   stopped the sidekick's turn: use the fixture", "stopped the sidekick's turn:", "use the fixture"},
+		{steer(flow.SteerContinues), "12:54:53 person   steer   continues the sidekick's turn: use the fixture", "continues the sidekick's turn:", "use the fixture"},
+		{steer(flow.SteerQueued), "12:54:53 person   steer   queued for the sidekick: use the fixture", "queued for the sidekick:", "use the fixture"},
+		{steer("a word from a later kingpin"), "12:54:53 person   steer   for the sidekick (a word from a later kingpin): use the fixture", "for the sidekick (a word from a later kingpin):", "use the fixture"},
+		{answers(flow.AnsweredByPerson), "12:54:53 person   answers question set 2 answered", "", "question set 2 answered"},
+	} {
+		line := Render(c.e, 0, true)
+		if got := Render(c.e, 0, false); got != c.plain {
+			t.Errorf("%s %q: the line is\n%q, want\n%q", c.e.Kind, c.e.Tool, got, c.plain)
+		}
+		for _, w := range []struct{ word, what string }{{Person, "who"}, {Tag(c.e), "the tag"}, {c.words, "the words"}} {
+			if got := styleOf(line, w.word); !slices.Equal(got, person) {
+				t.Errorf("%s %q: %s, %q, is styled %v, want the person's %v:\n%q", c.e.Kind, c.e.Tool, w.what, w.word, got, person, line)
+			}
+		}
+		if c.note != "" {
+			if got := styleOf(line, c.note); !slices.Equal(got, codes(StyleDim)) {
+				t.Errorf("%s %q: the note %q is styled %v, want dim:\n%q", c.e.Kind, c.e.Tool, c.note, got, line)
+			}
+		}
+	}
+	// A note cut short by the width has no words after it: it is dim to
+	// its end.
+	if line := Render(steer(flow.SteerWaits), 40, true); !strings.HasSuffix(line, ANSI("for the sidekick's …", StyleDim)) {
+		t.Errorf("a note cut short: %q", line)
+	}
+	for _, by := range []string{flow.AnsweredByKingpin, ""} {
+		e := answers(by)
+		if line := Render(e, 0, true); ByPerson(e) || styleOf(line, Person) != nil || styleOf(line, profile.Lead) == nil ||
+			!strings.HasSuffix(line, "question set 2 answered") {
+			t.Errorf("answers by %q are shown as a person's: %q", by, line)
 		}
 	}
 }

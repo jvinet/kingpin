@@ -122,11 +122,7 @@ func (p *logPane) passes(i int) bool {
 	if p.filter.Empty() {
 		return true
 	}
-	who := e.Role
-	if who == "" {
-		who = "kingpin"
-	}
-	return p.filter.MatchesAny(e.Time.Local().Format("15:04:05"), who, console.Tag(e), text)
+	return p.filter.MatchesAny(e.Time.Local().Format("15:04:05"), console.Who(e), console.Tag(e), text)
 }
 
 // added takes event i, just added to the timeline: when the selection holds
@@ -300,16 +296,17 @@ func (p *logPane) overflow() int {
 
 // lines draws row i, each line exactly the pane's width. The cursor's row is
 // a bar of its role's color in the pane that has the keys, and gray in the
-// other.
+// other. A person's row is on a background of its own, so that what a person
+// said stands out among the workers' rows.
 func (p *logPane) lines(i int, cursor, focused bool, x int) []string {
 	e := clean(p.tl.events[p.rows[i]])
-	who := e.Role
-	if who == "" {
-		who = "kingpin"
-	}
+	who := console.Who(e)
 	bg := colorBase
-	if cursor {
+	switch {
+	case cursor:
 		bg = colorSurface1
+	case console.ByPerson(e):
+		bg = colorPersonBg
 	}
 	paint := p.st.painter(bg)
 	if cursor && focused {
@@ -321,7 +318,7 @@ func (p *logPane) lines(i int, cursor, focused bool, x int) []string {
 	tag := console.Tag(e)
 	head := paint(e.Time.Local().Format("15:04:05"), console.StyleDim) + paint(" ", console.StyleNone) +
 		pad(paint(who, console.RoleStyle(who)), who, roleWidth, paint) +
-		pad(paint(tag, console.KindStyle(e.Kind)), tag, tagWidth, paint)
+		pad(paint(tag, console.TagStyle(e)), tag, tagWidth, paint)
 	body := p.split(text, tail, x)
 	out := make([]string, len(body))
 	indent := paint(strings.Repeat(" ", headWidth), console.StyleNone)
