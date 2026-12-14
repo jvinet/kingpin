@@ -51,8 +51,8 @@ const (
 	KindPlan      = "plan"      // one piece of the lead's plan, and who does it
 	KindRejected  = "rejected"  // a reply's status was rejected
 	KindQuestions = "questions" // the run waits on a person's answers
-	KindAnswers   = "answers"   // the answers arrived
-	KindSteer     = "steer"     // a person's message: Tool says whether it stopped a turn or waits
+	KindAnswers   = "answers"   // the answers arrived: Tool says who answered (Answered*)
+	KindSteer     = "steer"     // a person's message: Tool says what it did (Steer*)
 	KindPaused    = "paused"    // a turn was stopped on Ctrl-C; the loop waits for what next
 	KindTakeover  = "takeover"  // the terminal went to a role's session
 	KindPush      = "push"
@@ -66,6 +66,25 @@ const (
 	KindEnded     = "ended"    // the run ended
 	KindReopened  = "reopened" // a person reopened a run that ended ready, to fix findings below the gate
 	KindMerged    = "merged"   // a person merged the PR of a run that ended ready
+)
+
+// What a person's message did, in its steer event's Tool.
+const (
+	SteerStopped   = "stopped the turn"        // it stopped the role's running turn, which goes on with it
+	SteerContinues = "continues the turn"      // it continues a turn that a Ctrl-C stopped
+	SteerWaits     = "waits for its next turn" // it goes at the top of the role's next prompt
+	// SteerQueued is the view's own, for a message that waits in inbox/ for
+	// a loop to read it: no loop runs the run, or the message is for a role
+	// whose turn is not the one running. No loop logs it.
+	SteerQueued = "queued"
+)
+
+// Who answered a question set, in its answers event's Tool. In an unattended
+// run, kingpin answers a set itself when the lead marked every question in it
+// cheap to undo. An event logged before the Tool said so has neither.
+const (
+	AnsweredByPerson  = "a person"
+	AnsweredByKingpin = "kingpin"
 )
 
 // GitHub is what the loop asks of GitHub. *github.Client implements it.

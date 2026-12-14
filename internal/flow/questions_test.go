@@ -74,6 +74,11 @@ func TestLoadQuestions(t *testing.T) {
 			if e.Kind == KindAnswers || e.Kind == KindQuestions {
 				sets = append(sets, e.Questions)
 			}
+			// No person answered: the view must not show the set's
+			// answers as a person's.
+			if e.Kind == KindAnswers && e.Tool != AnsweredByKingpin {
+				t.Errorf("the answers event says %q answered, want %q", e.Tool, AnsweredByKingpin)
+			}
 		}
 		// Unattended, the one question is cheap: it is answered at once,
 		// and never shown.
@@ -122,7 +127,7 @@ func TestLoadQuestions(t *testing.T) {
 }
 
 // The questions event of a set that waits names the set, as its answers
-// event does.
+// event does, and the answers event says a person answered.
 func TestQuestionsEventsNameTheSet(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
@@ -144,6 +149,9 @@ func TestQuestionsEventsNameTheSet(t *testing.T) {
 			if e.Kind == KindAnswers || e.Kind == KindQuestions {
 				if e.Questions != n || e.Role != profile.Lead {
 					t.Errorf("%s event: set %d, role %q; want set %d, the lead", e.Kind, e.Questions, e.Role, n)
+				}
+				if e.Kind == KindAnswers && e.Tool != AnsweredByPerson {
+					t.Errorf("the answers event says %q answered, want %q", e.Tool, AnsweredByPerson)
 				}
 				got = append(got, e.Kind)
 			}

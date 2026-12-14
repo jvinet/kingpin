@@ -132,7 +132,7 @@ func (l *Loop) runTurns(ctx context.Context, role, purpose, prompt string, corre
 		case run.MsgCancel:
 			return "", errCancel
 		case run.MsgSteer:
-			l.event(harness.Event{Kind: KindSteer, Role: role, Tool: "stopped the turn", Text: sc.msg.Text})
+			l.event(harness.Event{Kind: KindSteer, Role: role, Tool: SteerStopped, Text: sc.msg.Text})
 			if role == profile.Sidekick && l.st.Task != nil {
 				l.st.Task.Steered = append(l.st.Task.Steered, sc.msg.Text)
 				if err := l.save(); err != nil {
@@ -435,7 +435,7 @@ func (l *Loop) drainInbox(ctx context.Context) error {
 				if err != nil {
 					return err
 				}
-				l.event(harness.Event{Kind: KindSteer, Role: to, Tool: "waits for its next turn", Text: m.Text})
+				l.event(harness.Event{Kind: KindSteer, Role: to, Tool: SteerWaits, Text: m.Text})
 			}
 		case run.MsgAnswers:
 			if l.st.Waiting != nil && m.Questions == l.st.Waiting.N {
@@ -494,7 +494,7 @@ func (l *Loop) pause(ctx context.Context, role, purpose string) (string, error) 
 				return "", errCancel
 			case m.Kind == run.MsgSteer && target(m) == role && role != profile.Reviewer:
 				_ = l.Dir.Consume(m)
-				l.event(harness.Event{Kind: KindSteer, Role: role, Tool: "continues the turn", Text: m.Text})
+				l.event(harness.Event{Kind: KindSteer, Role: role, Tool: SteerContinues, Text: m.Text})
 				return steeredPrompt(m.Text, purpose), nil
 			case m.Kind == run.MsgContinue:
 				_ = l.Dir.Consume(m)

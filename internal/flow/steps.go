@@ -205,7 +205,12 @@ func (l *Loop) answered(ctx context.Context, p *run.Pending, answers []run.Answe
 	if err := l.save(); err != nil {
 		return err
 	}
-	l.event(harness.Event{Kind: KindAnswers, Role: profile.Lead, Text: fmt.Sprintf("question set %d answered", p.N), Questions: p.N})
+	by := AnsweredByPerson
+	if len(answers) == 0 {
+		// Every question was one kingpin answers itself.
+		by = AnsweredByKingpin
+	}
+	l.event(harness.Event{Kind: KindAnswers, Role: profile.Lead, Tool: by, Text: fmt.Sprintf("question set %d answered", p.N), Questions: p.N})
 	l.syncDecisions(ctx)
 	return nil
 }
