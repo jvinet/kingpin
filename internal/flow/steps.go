@@ -645,6 +645,17 @@ func (l *Loop) push(ctx context.Context, head string) error {
 // lead before any review.
 func (l *Loop) checks(ctx context.Context) error {
 	l.enter(StepChecks)
+	// GitHub runs no pull_request workflow on a pull request that conflicts
+	// with its base branch, so its checks would never come: the merge that
+	// resolves the conflict is the next commit, and its checks run then.
+	base, err := l.conflict(ctx, l.sleep)
+	if err != nil {
+		return err
+	}
+	if base != "" {
+		l.event(harness.Event{Kind: KindChecks, Text: l.conflictNote(base) + ", before its checks"})
+		return l.toCheckFix(ctx, nil, base)
+	}
 	checks, err := l.waitChecks(ctx)
 	if err != nil {
 		return err
@@ -656,17 +667,26 @@ func (l *Loop) checks(ctx context.Context) error {
 		}
 	}
 	if len(failing) > 0 {
-		return l.toCheckFix(ctx, failing)
+		return l.toCheckFix(ctx, failing, "")
 	}
 	l.st.CheckFixes = 0
 	l.st.Step = StepReview
 	return l.save()
 }
 
-func (l *Loop) toCheckFix(ctx context.Context, failing []review.CheckRun) error {
+// toCheckFix starts a check fix: of the failing checks, and of the conflict
+// with the base branch at commit conflict, when that is not "".
+func (l *Loop) toCheckFix(ctx context.Context, failing []review.CheckRun, conflict string) error {
 	if l.st.CheckFixes >= l.st.Limits.MaxCheckFixes {
-		return stopf("%s still failing on %s after %s in a row (--max-check-fixes %d)",
-			plural(len(failing), "check", "checks"), short(l.st.Pushed), plural(l.st.CheckFixes, "fix", "fixes"), l.st.Limits.MaxCheckFixes)
+		what := plural(len(failing), "check", "checks") + " still failing"
+		switch {
+		case conflict != "" && len(failing) > 0:
+			what += fmt.Sprintf(", and a conflict with %s,", l.st.Base)
+		case conflict != "":
+			what = "the pull request still conflicts with " + l.st.Base
+		}
+		return stopf("%s on %s after %s in a row (--max-check-fixes %d)",
+			what, short(l.st.Pushed), plural(l.st.CheckFixes, "fix", "fixes"), l.st.Limits.MaxCheckFixes)
 	}
 	head, err := l.git().Head(ctx)
 	if err != nil {
@@ -674,7 +694,7 @@ func (l *Loop) toCheckFix(ctx context.Context, failing []review.CheckRun) error 
 	}
 	l.st.CheckFixes++
 	l.st.CheckFixSeq++
-	l.st.Failing, l.st.FixBase = failing, head
+	l.st.Failing, l.st.Conflict, l.st.FixBase = failing, conflict, head
 	l.st.Step = StepCheckFix
 	l.st.LeadInput = l.withSet(l.checkFixPrompt())
 	return l.save()
@@ -796,22 +816,32 @@ func names(checks []review.CheckRun) []string {
 	return out
 }
 
-// fixedCheck checks a fixed status for items, the failing checks and the
-// findings a fix is for. findings are the findings among them.
-func (l *Loop) fixedCheck(ctx context.Context, items, findings []string) func(status.Reply) []string {
+// fixedCheck checks a fixed status for items, the failing checks, findings
+// and the conflict that a fix is for. describable are the items among them
+// that can be fixed in the description alone: the findings.
+func (l *Loop) fixedCheck(ctx context.Context, items, describable []string) func(status.Reply) []string {
 	return func(r status.Reply) []string {
 		fs, p := status.CheckFixed(r, items, l.commits(ctx))
-		return append(p, l.checkDescription(fs, findings)...)
+		p = append(p, l.checkConflict(ctx, fs, items)...)
+		return append(p, l.checkDescription(fs, describable)...)
 	}
 }
 
 func (l *Loop) checkFix(ctx context.Context) error {
 	l.enter(StepCheckFix)
 	items := names(l.st.Failing)
+	purpose := "fix the failing checks (" + strings.Join(items, ", ") + ")"
+	if l.st.Conflict != "" {
+		items = append(items, ItemConflict)
+		purpose = fmt.Sprintf("merge %s in to resolve the conflict (%s)", l.baseRef(), ItemConflict)
+		if len(l.st.Failing) > 0 {
+			purpose = fmt.Sprintf("fix the failing checks and the conflict with %s (%s)", l.st.Base, strings.Join(items, ", "))
+		}
+	}
 	r, err := l.leadLoop(ctx, leadStep{
 		step:     StepCheckFix,
 		terminal: status.Fixed,
-		purpose:  "fix the failing checks (" + strings.Join(items, ", ") + "), and end with fixed",
+		purpose:  purpose + ", and end with fixed",
 		check:    l.fixedCheck(ctx, items, nil),
 	})
 	if err != nil {
@@ -821,9 +851,13 @@ func (l *Loop) checkFix(ctx context.Context) error {
 	if ok, err := l.requireClean(ctx, status.Fixed); !ok {
 		return err
 	}
-	title := fmt.Sprintf("kingpin: check fix %d, before round %d's review", l.st.CheckFixSeq, l.st.Round)
+	when := "before"
 	if l.st.RoundReviewed {
-		title = fmt.Sprintf("kingpin: check fix %d, after round %d's review", l.st.CheckFixSeq, l.st.Round)
+		when = "after"
+	}
+	title := fmt.Sprintf("kingpin: check fix %d, %s round %d's review", l.st.CheckFixSeq, when, l.st.Round)
+	if l.st.Conflict != "" {
+		title = fmt.Sprintf("kingpin: check fix %d, a merge of %s, %s round %d's review", l.st.CheckFixSeq, l.st.Base, when, l.st.Round)
 	}
 	return l.pushFix(ctx, fs, items, review.KindCheckFix, title, func() {
 		if l.st.RoundReviewed {
@@ -851,10 +885,15 @@ func (l *Loop) fix(ctx context.Context) error {
 		items = append(items, f.ID)
 	}
 	items = append(items, names(l.st.Failing)...)
+	purpose := fmt.Sprintf("fix round %d's findings (%s), and end with fixed", l.st.Round, strings.Join(items, ", "))
+	if l.st.Conflict != "" {
+		items = append(items, ItemConflict)
+		purpose = fmt.Sprintf("fix what round %d left (%s), and end with fixed", l.st.Round, strings.Join(items, ", "))
+	}
 	r, err := l.leadLoop(ctx, leadStep{
 		step:     StepFix,
 		terminal: status.Fixed,
-		purpose:  fmt.Sprintf("fix round %d's findings (%s), and end with fixed", l.st.Round, strings.Join(items, ", ")),
+		purpose:  purpose,
 		check:    l.fixedCheck(ctx, items, findings),
 	})
 	if err != nil {
@@ -865,8 +904,11 @@ func (l *Loop) fix(ctx context.Context) error {
 		return err
 	}
 	title := fmt.Sprintf("kingpin: fixes for round %d's review", l.st.Round)
-	if len(picked) > 0 {
+	switch {
+	case len(picked) > 0:
 		title = fmt.Sprintf("kingpin: fixes for the findings a person picked from round %d's review", l.st.Round)
+	case l.st.Conflict != "" && len(rev.Blocking(l.st.Limits.BlockOn)) == 0:
+		title = fmt.Sprintf("kingpin: a merge of %s after round %d's review", l.st.Base, l.st.Round)
 	}
 	return l.pushFix(ctx, fs, items, review.KindFix, title, func() {
 		l.st.Round++
@@ -921,7 +963,9 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 	}
 	if !pushed && !inDescription && l.st.RoundReviewed && l.st.Verdict == readyLabel {
 		// A fix of findings a person picked after a ready verdict, which
-		// the lead rejected: the code is as the ready review read it.
+		// the lead rejected: the code is as the ready review read it. A
+		// conflict cannot come here: its entry needs a commit that merges
+		// the base branch in.
 		l.st.Turn, l.st.CleanAsked, l.st.LeadInput, l.st.FixBase = nil, false, "", ""
 		if err := l.save(); err != nil {
 			return err
@@ -938,7 +982,7 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 		return stopf("the lead's fix made no commit, so nothing was pushed (%s rejected); a person settles it", plural(len(items), "item", "items"))
 	}
 	advance()
-	l.st.Failing, l.st.FixBase = nil, ""
+	l.st.Failing, l.st.FixBase, l.st.Conflict = nil, "", ""
 	l.st.Turn, l.st.LeadInput, l.st.CleanAsked = nil, "", false
 	l.st.Step = StepChecks
 	if err := l.save(); err != nil {
@@ -982,6 +1026,9 @@ func (l *Loop) review(ctx context.Context) error {
 		// A resumed run whose checks have moved since its review was posted.
 		body := fmt.Sprintf("%s\n## kingpin: round %d's verdict is now %s\n\nChecks on `%s`: %s\n",
 			review.Marker(l.st.ID, round, "verdict"), round, v.Label(), short(l.st.Reviewed), checksSummary(checks))
+		if v.Conflict != "" {
+			body += fmt.Sprintf("\nThe pull request conflicts with %s at `%s`.\n", l.st.Base, short(v.Conflict))
+		}
 		if err := l.postOnce(ctx, round, "verdict", body); err != nil {
 			return err
 		}
@@ -990,7 +1037,11 @@ func (l *Loop) review(ctx context.Context) error {
 			return err
 		}
 	}
-	l.event(harness.Event{Kind: KindVerdict, Text: fmt.Sprintf("round %d: %s (%s blocking; checks: %s)", round, v.Label(), plural(len(v.Blocking), "finding", "findings"), checksSummary(checks))})
+	text := fmt.Sprintf("round %d: %s (%s blocking; checks: %s", round, v.Label(), plural(len(v.Blocking), "finding", "findings"), checksSummary(checks))
+	if v.Conflict != "" {
+		text += fmt.Sprintf("; conflicts with %s at %s", l.st.Base, short(v.Conflict))
+	}
+	l.event(harness.Event{Kind: KindVerdict, Text: text + ")"})
 	return l.decide(ctx, rev, v)
 }
 
@@ -1138,7 +1189,13 @@ func (l *Loop) verdict(ctx context.Context, rev *review.Reviewed) ([]review.Chec
 		}
 		v = review.Decide(rev, checks, l.st.Limits.BlockOn)
 	}
-	return checks, v, l.saveChecks(checks)
+	// The base branch can move while the review runs, and a pull request
+	// that no longer merges is not ready, whatever the review found.
+	base, err := l.conflict(ctx, l.sleep)
+	if err != nil {
+		return nil, review.Verdict{}, err
+	}
+	return checks, v.WithConflict(base), l.saveChecks(checks)
 }
 
 // decide says what follows a round's review.
@@ -1146,7 +1203,7 @@ func (l *Loop) decide(ctx context.Context, rev *review.Reviewed, v review.Verdic
 	switch {
 	case v.Ready:
 		return &End{Ready: true, Reason: fmt.Sprintf("ready to merge: %s, round %d%s", l.prURL(), l.st.Round, l.briefs())}
-	case len(v.Blocking) == 0 && len(v.Failing) == 0:
+	case len(v.Blocking) == 0 && len(v.Failing) == 0 && v.Conflict == "":
 		return stopf("%s still pending on %s after --checks-wait %s, after a review with no blocking finding",
 			plural(len(v.Pending), "check", "checks"), short(l.st.Reviewed), l.st.Limits.ChecksWait)
 	case l.st.Round >= l.st.Limits.MaxRounds:
@@ -1156,10 +1213,11 @@ func (l *Loop) decide(ctx context.Context, rev *review.Reviewed, v review.Verdic
 		}
 	}
 	if len(v.Blocking) == 0 {
-		// Only failing checks: a check fix, and the next round reviews it.
-		return l.toCheckFix(ctx, v.Failing)
+		// Only failing checks, or a conflict: a check fix, and the next
+		// round reviews it.
+		return l.toCheckFix(ctx, v.Failing, v.Conflict)
 	}
-	l.st.Failing, l.st.FixBase = v.Failing, l.st.Reviewed
+	l.st.Failing, l.st.Conflict, l.st.FixBase = v.Failing, v.Conflict, l.st.Reviewed
 	l.st.Step, l.st.LeadInput = StepFix, l.withSet(l.fixPrompt(rev, v))
 	return l.save()
 }

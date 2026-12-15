@@ -545,6 +545,14 @@ func checkList(checks []review.CheckRun) string {
 
 func (l *Loop) checkFixPrompt() string {
 	var b strings.Builder
+	if len(l.st.Failing) == 0 {
+		// Only the conflict: GitHub ran no checks on the pull request.
+		fmt.Fprintf(&b, "## Step: merge %s in\n\n%s\n\n"+
+			"Then end your turn with `fixed`, with one entry: `%s`.\n\n",
+			l.baseRef(), l.conflictBlock(), ItemConflict)
+		b.WriteString(l.fixedShape(StepCheckFix) + "\n\n" + l.fixAlso())
+		return b.String()
+	}
 	fmt.Fprintf(&b, "## Step: fix failing checks\n\n"+
 		"These checks fail on %s, the commit kingpin pushed to %s:\n\n%s\n\n",
 		short(l.st.Pushed), l.prURL(), checkList(l.st.Failing))
@@ -556,9 +564,15 @@ func (l *Loop) checkFixPrompt() string {
 	b.WriteString(", and commit. A failure can be unrelated to this change, such as a\n" +
 		"flaky test or an outage: then reject it, with your evidence.\n\n" +
 		"Make the narrowest change that fixes each failure. Do not restructure, rename,\n" +
-		"extend or improve anything else.\n\n" +
-		"Then end your turn with `fixed`: one entry for each failing check, by its name.\n\n" +
-		l.fixedShape(StepCheckFix) + "\n\n" + l.fixAlso())
+		"extend or improve anything else.\n\n")
+	if l.st.Conflict != "" {
+		b.WriteString(l.conflictBlock() + "\n\n" +
+			"Then end your turn with `fixed`: one entry for each failing check, by its name,\n" +
+			"and one for `" + ItemConflict + "`.\n\n")
+	} else {
+		b.WriteString("Then end your turn with `fixed`: one entry for each failing check, by its name.\n\n")
+	}
+	b.WriteString(l.fixedShape(StepCheckFix) + "\n\n" + l.fixAlso())
 	return b.String()
 }
 
@@ -590,9 +604,17 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	var b strings.Builder
 	blockOn := l.st.Limits.BlockOn
 	picked := l.pickedIn(rev)
-	fmt.Fprintf(&b, "## Step: fix the review's findings (round %d)\n\n"+
+	// A person who picked findings decided what this fix is for.
+	decided := len(picked) > 0
+	title := "fix the review's findings"
+	switch {
+	case len(v.Blocking) > 0 || len(picked) > 0:
+	case l.st.Conflict != "":
+		title = "merge " + l.baseRef() + " in"
+	}
+	fmt.Fprintf(&b, "## Step: %s (round %d)\n\n"+
 		"The reviewer reviewed %s in a fresh session and posted its review on %s.\n",
-		l.st.Round, short(l.st.Reviewed), l.prURL())
+		title, l.st.Round, short(l.st.Reviewed), l.prURL())
 	if len(v.Blocking) > 0 {
 		fmt.Fprintf(&b, "These findings rank %s (--block-on %s), so they block the merge:\n\n",
 			review.GateNames(blockOn), blockOn)
@@ -613,6 +635,9 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	if len(v.Failing) > 0 {
 		b.WriteString("\nThese checks fail on that commit:\n\n" + checkList(v.Failing) + "\n")
 	}
+	if l.st.Conflict != "" {
+		b.WriteString("\n" + l.conflictBlock() + "\n")
+	}
 	var below []review.Finding
 	for _, f := range rev.Findings {
 		if !review.Blocks(f.Severity, blockOn) && !slices.Contains(picked, f) {
@@ -620,7 +645,7 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 		}
 	}
 	if len(below) > 0 {
-		if len(picked) > 0 {
+		if decided {
 			b.WriteString("\nThe person left these findings as they are. Do not fix them:\n\n")
 		} else {
 			b.WriteString("\nThese findings rank below the gate:\n\n")
@@ -631,8 +656,8 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	}
 	// The untested paths that are findings are above. The lead gets the rest
 	// too, so that one fix can close every gap the review saw; but not in a
-	// fix of findings a person picked, who decided what the fix is for.
-	if rest := rev.NoFinding(); len(rest) > 0 && len(picked) == 0 {
+	// fix that a person decided the scope of.
+	if rest := rev.NoFinding(); len(rest) > 0 && !decided {
 		b.WriteString("\nThe reviewer lists these code paths as untested, and says why each is not a\n" +
 			"finding. They need no entry in your status. The next reviewer starts fresh and\n" +
 			"may not accept a reason: a test for such a path settles it.\n\n")
@@ -640,24 +665,48 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 			fmt.Fprintf(&b, "- `%s`: %s. Not a finding: %s\n", u.Where(), oneLine(u.What), oneLine(u.Why))
 		}
 	}
-	rules := review.FixRules(l.baseRef(), blockOn)
-	if len(picked) > 0 {
+	var rules string
+	switch {
+	case len(picked) > 0:
 		rules = review.PickedFixRules(l.baseRef())
+	case len(v.Blocking) > 0:
+		rules = review.FixRules(l.baseRef(), blockOn)
 	}
-	b.WriteString("\n" + rules + "\n\n")
+	if rules != "" {
+		b.WriteString("\n" + rules + "\n")
+	}
+	var entries []string
 	switch {
 	case len(picked) > 0 && len(v.Blocking) > 0:
-		b.WriteString("Then end your turn with `fixed`: one entry for each blocking finding, and for\neach finding the person picked, by its ID")
+		entries = append(entries, "one entry for each blocking finding, and for\neach finding the person picked, by its ID")
 	case len(picked) > 0:
-		b.WriteString("Then end your turn with `fixed`: one entry for each finding the person picked,\nby its ID")
-	default:
-		b.WriteString("Then end your turn with `fixed`: one entry for each blocking finding, by its ID")
+		entries = append(entries, "one entry for each finding the person picked,\nby its ID")
+	case len(v.Blocking) > 0:
+		entries = append(entries, "one entry for each blocking finding, by its ID")
 	}
 	if len(v.Failing) > 0 {
-		b.WriteString(", and\none for each failing check, by its name")
+		entries = append(entries, "one for each failing check, by its name")
 	}
-	b.WriteString(".\n\n" + l.fixedShape(StepFix) + "\n\n" + l.fixAlso())
+	if l.st.Conflict != "" {
+		entries = append(entries, "one for `"+ItemConflict+"`")
+	}
+	if len(entries) > 0 && !strings.HasPrefix(entries[0], "one entry") {
+		entries[0] = "one entry" + strings.TrimPrefix(entries[0], "one")
+	}
+	b.WriteString("\nThen end your turn with `fixed`: " + joinEntries(entries) +
+		".\n\n" + l.fixedShape(StepFix) + "\n\n" + l.fixAlso())
 	return b.String()
+}
+
+// joinEntries joins what a fixed status must hold, as a sentence.
+func joinEntries(e []string) string {
+	switch len(e) {
+	case 0:
+		return ""
+	case 1:
+		return e[0]
+	}
+	return strings.Join(e[:len(e)-1], ", ") + ", and\n" + e[len(e)-1]
 }
 
 func (l *Loop) prURL() string {

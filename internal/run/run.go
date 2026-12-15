@@ -220,6 +220,10 @@ type State struct {
 	// they count only in the fix of that round and in the next review's
 	// ledger.
 	Picked []string `json:"picked,omitempty"`
+	// Conflict is the commit of the base branch that the PR conflicts with,
+	// as kingpin fetched it from origin, while the fix that merges it in is
+	// still to be pushed. The lead answers for it as the item "conflict".
+	Conflict string `json:"conflict,omitempty"`
 	// Merged is the merge of the run's PR, once a person merged it with
 	// :merge in the view after a ready verdict, or :merge found it merged.
 	// The run has ended, and stays ended: nothing reopens it.

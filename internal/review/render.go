@@ -130,6 +130,9 @@ func RenderReview(in Input) string {
 	if n := len(in.Verdict.Pending); n > 0 {
 		why = append(why, fmt.Sprintf("%d check(s) still pending", n))
 	}
+	if in.Verdict.Conflict != "" {
+		why = append(why, fmt.Sprintf("it conflicts with its base branch at `%s`", short(in.Verdict.Conflict)))
+	}
 	if len(why) > 0 {
 		b.WriteString(": " + strings.Join(why, "; "))
 	}

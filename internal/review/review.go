@@ -362,13 +362,26 @@ func (c CheckRun) Failed() bool { return c.Bucket == BucketFail || c.Bucket == B
 func (c CheckRun) Pending() bool { return c.Bucket == BucketPending }
 
 // Verdict is the round's outcome, computed by kingpin, never taken from the
-// reviewer: ready when no finding is at or above the gate and every check on
-// the reviewed commit has passed or been skipped.
+// reviewer: ready when no finding is at or above the gate, every check on
+// the reviewed commit has passed or been skipped, and the pull request merges
+// cleanly into its base branch.
 type Verdict struct {
 	Ready    bool
 	Blocking []Finding
 	Failing  []CheckRun
 	Pending  []CheckRun
+	// Conflict is the commit of the base branch that the pull request
+	// conflicts with, or "".
+	Conflict string
+}
+
+// WithConflict is the verdict on a pull request that conflicts with its base
+// branch at commit base: not ready, whatever its findings and checks.
+func (v Verdict) WithConflict(base string) Verdict {
+	if base != "" {
+		v.Conflict, v.Ready = base, false
+	}
+	return v
 }
 
 // Decide computes the verdict.

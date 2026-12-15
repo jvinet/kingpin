@@ -111,6 +111,12 @@ type Git interface {
 	Log(ctx context.Context, from, to string) ([]git.Commit, error)
 	Push(ctx context.Context, branch string) error
 	Unpushed(ctx context.Context, branch, base string) (int, error)
+	// Fetch fetches a branch from origin into origin/<branch>.
+	Fetch(ctx context.Context, branch string) error
+	// Resolve returns the commit a ref names.
+	Resolve(ctx context.Context, ref string) (string, error)
+	// IsAncestor reports whether a is in b's history.
+	IsAncestor(ctx context.Context, a, b string) (bool, error)
 }
 
 // Deps is what a loop runs against. Tests replace every field.

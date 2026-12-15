@@ -41,6 +41,13 @@ type fakeRepo struct {
 	pushedAt map[string]time.Time
 	pushes   int  // pushes that moved the remote
 	deleted  bool // the local branch was deleted
+	// origin is where origin's base branch is, "" while it is at base; a
+	// fetch brings it into fetched, which origin/main then names.
+	origin, fetched string
+	fetches         int
+	// merges are the commits that merge the base branch in: commit -> the
+	// base commit it merged.
+	merges map[string]string
 }
 
 func newFakeRepo(branch string) *fakeRepo {
@@ -52,6 +59,84 @@ func (r *fakeRepo) headLocked() string {
 		return r.commits[n-1].SHA
 	}
 	return r.base
+}
+
+// originLocked is the commit origin's base branch is at.
+func (r *fakeRepo) originLocked() string {
+	if r.origin != "" {
+		return r.origin
+	}
+	return r.base
+}
+
+func (r *fakeRepo) Fetch(_ context.Context, branch string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if branch == "main" {
+		r.fetched = r.originLocked()
+		r.fetches++
+	}
+	return nil
+}
+
+func (r *fakeRepo) Resolve(_ context.Context, ref string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ref == "origin/main" {
+		if r.fetched != "" {
+			return r.fetched, nil
+		}
+		return r.base, nil
+	}
+	for _, c := range r.commits {
+		if c.SHA == ref {
+			return c.SHA, nil
+		}
+	}
+	return "", fmt.Errorf("unknown revision %s", ref)
+}
+
+// IsAncestor answers for b HEAD or a commit of the branch: a is in its
+// history when it is base, one of the branch's commits up to b, or a base
+// commit one of those merged in.
+func (r *fakeRepo) IsAncestor(_ context.Context, a, b string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if b == "HEAD" {
+		b = r.headLocked()
+	}
+	return r.holdsLocked(b, a), nil
+}
+
+// holdsLocked reports whether commit at's history holds commit a.
+func (r *fakeRepo) holdsLocked(at, a string) bool {
+	if a == r.base || a == at {
+		return true
+	}
+	for _, c := range r.commits {
+		if c.SHA == a || r.merges[c.SHA] == a {
+			return true
+		}
+		if c.SHA == at {
+			break
+		}
+	}
+	return false
+}
+
+// mergeOrigin commits a merge of the fetched base branch, once.
+func (r *fakeRepo) mergeOrigin() string {
+	r.mu.Lock()
+	at := r.fetched
+	r.mu.Unlock()
+	c := r.commit("Merge origin/main at " + at[:10])
+	r.mu.Lock()
+	if r.merges == nil {
+		r.merges = map[string]string{}
+	}
+	r.merges[c] = at
+	r.mu.Unlock()
+	return c
 }
 
 func (r *fakeRepo) Head(context.Context) (string, error) {
@@ -184,6 +269,15 @@ type fakeGH struct {
 	// onMerge, when set, is what GitHub does with a merge instead of
 	// merging: it may change the PR, and returns gh's error.
 	onMerge func(p *github.PR) error
+	// conflict: the PR conflicts with origin's base branch until its head
+	// holds a merge of it.
+	conflict bool
+	// unknown is how many reads of a PR answer UNKNOWN for whether it
+	// merges, before the answer.
+	unknown int
+	reads   int // reads of a PR
+	// onRead, when set, changes what a read of a PR answers.
+	onRead func(c *github.PR)
 }
 
 // mergeCall is one call of Merge.
@@ -202,9 +296,23 @@ func (g *fakeGH) Issue(_ context.Context, n int) (github.Issue, error) {
 
 func (g *fakeGH) livePR(p *github.PR) github.PR {
 	c := *p
+	g.reads++
 	g.repo.mu.Lock()
 	c.HeadRefOid = g.repo.remote[c.HeadRefName]
+	origin := g.repo.originLocked()
+	switch {
+	case g.unknown > 0:
+		g.unknown--
+		c.Mergeable = github.Unknown
+	case g.conflict && !g.repo.holdsLocked(c.HeadRefOid, origin):
+		c.Mergeable = github.Conflicting
+	default:
+		c.Mergeable = github.Mergeable
+	}
 	g.repo.mu.Unlock()
+	if g.onRead != nil {
+		g.onRead(&c)
+	}
 	if g.issueURL != "" && strings.Contains(c.Body, "Closes "+g.issueURL) {
 		c.Closing = []github.IssueRef{{Number: 1, URL: g.issueURL}}
 	}
@@ -683,7 +791,9 @@ func (sc *script) noteStep(prompt string) {
 	if m := purposeRE.FindStringSubmatch(prompt); m != nil {
 		text = m[1] + "\n" + prompt
 	}
-	for _, s := range []string{"Step: Clarify", "Clarify:", "Step: Implement", "Implement:", "Step: fix the review's findings", "findings (", "Step: fix failing checks", "failing checks ("} {
+	for _, s := range []string{"Step: Clarify", "Clarify:", "Step: Implement", "Implement:", "Step: fix the review's findings", "findings (",
+		"Step: merge origin/main in", "fix what round", "merge origin/main in to resolve",
+		"Step: fix failing checks", "failing checks (", "the failing checks and the conflict"} {
 		if strings.Contains(text, s) {
 			sc.step = s
 			return
@@ -734,7 +844,7 @@ func (sc *script) lead(prompt string) string {
 		return reply("Done.", status.DoneStatus{Status: "done", Title: "feat: X", Summary: "Makes X work.",
 			Requirements: []status.Requirement{{Requirement: "X works", Commits: cs, Test: "TestX"}},
 			CodePaths:    new(3), Untested: []status.Untested{}})
-	case "Step: fix the review's findings", "findings (":
+	case "Step: fix the review's findings", "findings (", "Step: merge origin/main in", "fix what round", "merge origin/main in to resolve":
 		if r := roundRE.FindStringSubmatch(text); r != nil {
 			sc.fixRound = r[1]
 		}
@@ -761,7 +871,7 @@ func (sc *script) lead(prompt string) string {
 			}
 			ids = idRE.FindAllString(picked, -1)
 		}
-		if m := purposeRE.FindStringSubmatch(prompt); m != nil && strings.Contains(m[1], "findings (") {
+		if m := purposeRE.FindStringSubmatch(prompt); m != nil && (strings.Contains(m[1], "findings (") || strings.Contains(m[1], " left (")) {
 			ids = idRE.FindAllString(m[1], -1)
 		}
 		for _, id := range ids {
@@ -776,12 +886,13 @@ func (sc *script) lead(prompt string) string {
 				fixes = append(fixes, status.Fix{Item: m[1], Commit: c[:10]})
 			}
 		}
+		fixes = append(fixes, sc.extras(text)...)
 		fs := status.FixedStatus{Status: "fixed", Fixes: fixes}
 		if sc.describe {
 			fs.Summary = "Makes X work, and round " + sc.fixRound + "'s fix."
 		}
 		return reply("Fixed.", fs)
-	case "Step: fix failing checks", "failing checks (":
+	case "Step: fix failing checks", "failing checks (", "the failing checks and the conflict":
 		c := sc.w.repo.commit(fmt.Sprintf("fix: checks %d", len(sc.w.repo.shas())))
 		var fixes []status.Fix
 		names := map[string]bool{}
@@ -795,12 +906,24 @@ func (sc *script) lead(prompt string) string {
 				}
 			}
 		}
+		delete(names, ItemConflict)
 		for n := range names {
 			fixes = append(fixes, status.Fix{Item: n, Commit: c[:10]})
 		}
+		fixes = append(fixes, sc.extras(text)...)
 		return reply("Fixed the build.", status.FixedStatus{Status: "fixed", Fixes: fixes})
 	}
 	panic("the fake lead cannot tell its step from: " + prompt)
+}
+
+// extras answers for a conflict with the base branch, when a fix's prompt,
+// or its purpose, names it, with a merge of origin/main.
+func (sc *script) extras(text string) []status.Fix {
+	var fixes []status.Fix
+	if strings.Contains(text, "kingpin has fetched") || strings.Contains(text, "("+ItemConflict+")") || strings.Contains(text, ", "+ItemConflict+")") {
+		fixes = append(fixes, status.Fix{Item: ItemConflict, Commit: sc.w.repo.mergeOrigin()[:10]})
+	}
+	return fixes
 }
 
 func (sc *script) reviewer(prompt string) string {

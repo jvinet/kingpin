@@ -45,7 +45,18 @@ type PR struct {
 	// MergeCommit is the commit a merge made on the base branch, once the
 	// PR is merged.
 	MergeCommit *Commit `json:"mergeCommit"`
+	// Mergeable is whether the PR merges cleanly into its base branch:
+	// MERGEABLE, CONFLICTING, or UNKNOWN while GitHub works it out after a
+	// push to either branch.
+	Mergeable string `json:"mergeable"`
 }
+
+// GitHub's answers in a PR's mergeable field.
+const (
+	Mergeable   = "MERGEABLE"
+	Conflicting = "CONFLICTING"
+	Unknown     = "UNKNOWN"
+)
 
 // Commit is a commit, as GitHub names it.
 type Commit struct {
@@ -133,7 +144,7 @@ func (c *Client) Issue(ctx context.Context, n int) (Issue, error) {
 	return is, err
 }
 
-const prFields = "number,url,title,body,state,headRefName,headRefOid,baseRefName,baseRefOid,isCrossRepository,changedFiles,closingIssuesReferences,mergeCommit"
+const prFields = "number,url,title,body,state,headRefName,headRefOid,baseRefName,baseRefOid,isCrossRepository,changedFiles,closingIssuesReferences,mergeCommit,mergeable"
 
 // PR reads a pull request.
 func (c *Client) PR(ctx context.Context, n int) (PR, error) {

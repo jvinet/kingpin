@@ -500,7 +500,7 @@ lead's hand-off to the sidekick looks like this:
 | lead | `keep` | why the lead keeps the piece kingpin asked it to brief, and optionally which pieces it keeps (`pieces`) | logs the decision at once, and asks for the next piece's brief ([Delegation](#delegation)) |
 | lead | `ready` | its decisions, and with a sidekick bound, who does each piece of the plan (`work`), in the order of the work: the sidekick, or the lead, which says why it keeps the piece. The reply's text is the plan | logs who does each piece ([Delegation](#delegation)), and starts Implement |
 | lead | `done` | a PR title, a summary, the requirement map, its decisions, and what its Paths pass found: the number of code paths, and each untested one with the lead's reason | shows what the Paths pass found, and publishes ([What done means](#what-done-means)) |
-| lead | `fixed` | a map from each failing check or finding to the commit that fixes it, to the PR's description when its fix is there, or to the reason for rejecting it; and when the description changes, its corrected summary and requirement map | pushes, corrects the description, and posts the map ([Correcting the description](#correcting-the-description)) |
+| lead | `fixed` | a map from each failing check or finding, and from a conflict with the base branch, to the commit that fixes it, to the PR's description when its fix is there, or to the reason for rejecting it; and when the description changes, its corrected summary and requirement map | pushes, corrects the description, and posts the map ([Correcting the description](#correcting-the-description)) |
 | sidekick | `done`, `blocked` or `failed` | its commits, what it verified and how, its question when blocked | gives the reply to the lead as the report |
 | reviewer | `reviewed` | the findings with their severities, the coverage table, the `claims checked` and `code paths` counts, and every untested path, as a finding or with the reason it is not one | validates them, posts the review, computes the verdict |
 
@@ -912,6 +912,36 @@ the run meanwhile. Once the view's loop has returned on a run that only stopped,
 `:fix` names `:resume`, which goes on with it. `kingpin watch` runs no loop, so
 there `:fix` shows the `kingpin resume` command to run instead. The line console
 exits when its loop returns, so after `--plain`, the command is the way.
+
+### A conflict with the base branch
+
+GitHub runs no `pull_request` workflow on a PR that conflicts with its base branch,
+and cannot merge it. So kingpin asks GitHub whether the PR merges cleanly (the PR's
+`mergeable`: `MERGEABLE`, `CONFLICTING` or `UNKNOWN`) at two points:
+
+- before it waits for a push's checks, which would never come;
+- as it computes a verdict: a PR that conflicts is not ready, whatever its findings
+  and checks, and the review comment says so.
+
+GitHub works the answer out in the background after a push to either branch, and
+answers `UNKNOWN` meanwhile. For a moment after a push, it still answers for the
+head before. So kingpin takes an answer only for the head it pushed, asks again
+every 5s, and after `--checks-settle` with no answer goes on as though the PR
+merges cleanly, with a warning.
+
+A conflict goes to the lead: in a check fix, before the review or after a review
+with no blocking finding, and in the fix, with any blocking findings. kingpin
+fetches the base branch first and gives the lead the commit `origin/<base>` is at.
+GitHub's own `baseRefOid` cannot name it: on 2026-12-15 magellan PR 1533 conflicted
+with main at `344232cb3`, and its `baseRefOid` was `85de2b6c5`, a commit of main
+from hours before. The lead merges `origin/<base>` in, and never rebases, because
+kingpin never force-pushes. It settles each conflict so that both sides' changes
+still do what they did, runs the tests the merge touches, and answers for the item
+`conflict` with the merge commit. When settling a conflict needs a person's
+decision, it ends its turn with `questions`. kingpin checks that the commit's
+history holds the base branch's commit that it fetched, and sends back an answer
+that does not, or that rejects the item. A conflict still there after
+`--max-check-fixes` fixes in a row stops the run, as a failing check does.
 
 ### Merging after a ready verdict
 
@@ -1516,23 +1546,26 @@ no stream holds a compaction event.
 5. **Checks.** GitHub registers a push's checks a few seconds after the push
    (measured on 6 pushes to magellan, 2026-12-02 to 2026-12-04: the first check
    suite appeared 0 to 2 s after the push, and the first check run started 3 to
-   10 s after it). So after every push kingpin first waits until the PR's head is
-   the pushed commit and a check is listed for it, or until `--checks-settle`
-   (default 60s) has passed with none. It then waits until no check is pending, for
-   at most `--checks-wait` (default 30m). gh 2.106.0's `gh pr checks --json` puts
-   each check in one bucket: `pass`, `fail`, `pending`, `skipping` or `cancel`;
-   kingpin counts `cancel` as a failure. If a check fails, the lead gets turns with
-   the failing checks' names and links instead of a review. It fixes them or
-   delegates the fixes, and ends with `fixed`. kingpin pushes, posts the map as a
-   comment, and waits again. A PR with no checks goes on to review, and so does one
-   whose checks are still pending at the bound.
+   10 s after it). So after every push kingpin first asks GitHub whether the PR
+   conflicts with its base branch, which sends the lead to merge the base in (see
+   [A conflict with the base branch](#a-conflict-with-the-base-branch)). It then
+   waits until the PR's head is the pushed commit and a check is listed for it, or
+   until `--checks-settle` (default 60s) has passed with none, and then until no
+   check is pending, for at most `--checks-wait` (default 30m). gh 2.106.0's
+   `gh pr checks --json` puts each check in one bucket: `pass`, `fail`, `pending`,
+   `skipping` or `cancel`; kingpin counts `cancel` as a failure. If a check fails,
+   the lead gets turns with the failing checks' names and links instead of a
+   review. It fixes them or delegates the fixes, and ends with `fixed`. kingpin
+   pushes, posts the map as a comment, and waits again. A PR with no checks goes on
+   to review, and so does one whose checks are still pending at the bound.
 6. **Review.** One reviewer turn, in a fresh session, under the
    [review contract](#the-review-contract). The reviewer works in the worktree,
    where the code under review is checked out; kingpin checks afterwards that the
    branch and the worktree are as they were, and stops the run if they are not.
    kingpin validates the findings, posts them as the round's review comment, and
    computes the verdict itself. The verdict is ready when no finding is at or above
-   `--block-on` and every check on the reviewed commit has passed or been skipped.
+   `--block-on`, every check on the reviewed commit has passed or been skipped, and
+   the PR does not conflict with its base branch.
    With no such finding but checks still pending, kingpin waits for them as in
    step 5 before it decides.
 7. **Fix.** If any finding is at or above `--block-on`: lead turns with those
@@ -1556,7 +1589,8 @@ A round is one review. The loop stops:
   refusal of a fix. A loop clears it as it starts, and a cancel as it ends the run;
 - on a fix that pushed nothing, unless it fixed a finding in the PR's description;
 - on a reply that fails validation twice;
-- on a check still failing after `--max-check-fixes` fixes in a row (default 2);
+- on a check still failing, or a conflict with the base branch still there, after
+  `--max-check-fixes` fixes in a row (default 2);
 - on checks still pending at the bound after a review with no blocking finding;
 - after `--max-tasks` delegations.
 

@@ -155,9 +155,9 @@ the set a run used.
 |---|---|---|
 | `max_rounds` | `3` | Stop after this many reviews without a ready verdict. |
 | `block_on` | `med` | The lowest severity of finding that blocks a ready verdict: `high`, `med` or `low`. |
-| `max_check_fixes` | `2` | Stop when a check still fails after this many fixes in a row. |
+| `max_check_fixes` | `2` | Stop when a check still fails, or the PR still conflicts with its base branch, after this many fixes in a row. |
 | `max_tasks` | `20` | Stop after this many delegations to the sidekick. |
-| `checks_settle` | `60s` | After a push, how long to wait for a first check. If none appears, the PR counts as having no checks. |
+| `checks_settle` | `60s` | After a push, how long to wait for a first check, and for GitHub to say whether the PR conflicts with its base branch. If no check appears, the PR counts as having no checks; if GitHub does not say, as merging cleanly. |
 | `checks_wait` | `30m` | How long to wait for pending checks. |
 
 A limit that is left out, or set to 0, takes its default. Durations are written
