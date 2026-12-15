@@ -58,12 +58,12 @@ Delegation keeps frontier context and spend on planning and review while the
 sidekick absorbs the bulk of implementation:
 
 ```
-kingpin: ready to merge: https://github.com/pinpredict/magellan/pull/1445, round 2; 3 briefs to the sidekick
+kingpin: ready to merge: https://github.com/acme/payments/pull/418, round 2; 2 briefs to the sidekick
               in     out    cost
-lead       75.3M  291.2k  $44.49
-sidekick   27.0M  149.7k   $0.17
-reviewer   35.5M  154.1k  $20.95
-total     137.8M  595.0k  $65.61
+lead       21.4M   84.2k  $11.84
+sidekick   14.8M   96.5k   $0.09
+reviewer   11.2M   42.1k   $6.49
+total      47.4M  222.8k  $18.42
 ```
 
 ## Quick start
