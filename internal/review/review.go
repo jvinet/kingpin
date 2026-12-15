@@ -229,7 +229,7 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 			p("findings[%d]: no path", n)
 		}
 		if strings.TrimSpace(f.What) == "" {
-			p("findings[%d]: no description of what is wrong", n)
+			p(`findings[%d]: no "what": say in "what" what is wrong`, n)
 		}
 		if (f.Severity == "high" || f.Severity == "med") && (strings.TrimSpace(f.Trigger) == "" || strings.TrimSpace(f.Consequence) == "") {
 			p("findings[%d] (%s): name the trigger and the consequence; drop a finding you cannot trigger", n, f.Severity)
@@ -285,7 +285,7 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 			p("untested_paths[%d]: no path", n)
 		}
 		if strings.TrimSpace(u.What) == "" {
-			p("untested_paths[%d]: no description of the code path", n)
+			p(`untested_paths[%d]: no "what": name the code path in "what", such as "the branch for an empty list"`, n)
 		}
 		switch {
 		case u.Finding >= 1 && u.Finding <= len(now):

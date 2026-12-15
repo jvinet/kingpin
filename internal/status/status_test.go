@@ -107,12 +107,17 @@ func TestCheckDoneReportsThePathsPass(t *testing.T) {
 		{name: "an untested path with no reason", paths: `,"code_paths":4,"untested_paths":[{"path":"a.go","what":"the guard","why":" "}]`,
 			want: []string{`untested_paths[1]: no reason: say in "why" why this path has no test, or give it one first`}},
 		{name: "an untested path that names nothing", paths: `,"code_paths":4,"untested_paths":[{"path":"a.go","what":"the guard","why":"y"},{"why":"y"}]`,
-			want: []string{"untested_paths[2]: no path", "untested_paths[2]: no description of the code path"}},
+			want: []string{"untested_paths[2]: no path", `untested_paths[2]: no "what": name the code path in "what", such as "the branch for an empty list"`}},
+		{name: "the code path in a field kingpin does not read", paths: `,"code_paths":4,"untested_paths":[{"path":"a.go","description":"the guard","why":"y"}]`,
+			want: []string{
+				`untested_paths[1]: no "what": name the code path in "what", such as "the branch for an empty list"`,
+				`untested_paths[1]: kingpin does not read "description"; it reads "path", "line", "what" and "why"`,
+			}},
 		{name: "a list of the wrong shape", paths: `,"code_paths":"four","untested_paths":["a.go"]`,
 			want: []string{
 				`code_paths: a string, where kingpin reads a whole number`,
 				`untested_paths[1]: a string, where kingpin reads an object: {"path": "...", "line": 1, "what": "...", "why": "..."}`,
-				"untested_paths[1]: no path", "untested_paths[1]: no description of the code path",
+				"untested_paths[1]: no path", `untested_paths[1]: no "what": name the code path in "what", such as "the branch for an empty list"`,
 				`untested_paths[1]: no reason: say in "why" why this path has no test, or give it one first`,
 			}},
 	} {

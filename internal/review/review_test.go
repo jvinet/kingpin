@@ -73,6 +73,7 @@ func TestCheckTheUntestedPaths(t *testing.T) {
 		return `{"status":"reviewed","findings":[` + findings + `],"coverage":[{"path":"a.go","findings":` + n + `}],"claims_checked":1,"claims_wrong":0,"code_paths":2` + untested + `}`
 	}
 	const low = `{"severity":"low","path":"a.go","what":"x"}`
+	const noWhat = `untested_paths[1]: no "what": name the code path in "what", such as "the branch for an empty list"`
 	for _, c := range []struct {
 		name, findings, untested string
 		want                     []string
@@ -91,7 +92,12 @@ func TestCheckTheUntestedPaths(t *testing.T) {
 		{name: "a finding counted from below 1", findings: low, untested: `,"untested_paths":[{"path":"a.go","what":"the else branch","finding":-1,"why":"y"}]`,
 			want: []string{`untested_paths[1]: "finding" is -1, and findings has 1: give the finding's number in findings, counting from 1`}},
 		{name: "no path and no description", untested: `,"untested_paths":[{"why":"y"}]`,
-			want: []string{"untested_paths[1]: no path", "untested_paths[1]: no description of the code path"}},
+			want: []string{"untested_paths[1]: no path", noWhat}},
+		// Run HX3N, 2026-12-15: a reviewer told only "no description of the
+		// code path" guessed "description", and the run stopped on the
+		// second rejection. The first message names the field.
+		{name: "the code path in a field kingpin does not read", untested: `,"untested_paths":[{"path":"a.go","description":"the else branch","why":"y"}]`,
+			want: []string{noWhat, `untested_paths[1]: kingpin does not read "description"; it reads "path", "line", "what", "finding" and "why"`}},
 	} {
 		rev, problems, warnings := Check(reply(t, "", review(c.findings, c.untested)), ctx)
 		if !slices.Equal(problems, c.want) || len(warnings) != 0 {
@@ -124,6 +130,7 @@ func TestCheckRejects(t *testing.T) {
 		"no claims":      {`{"status":"reviewed","findings":[],"coverage":[{"path":"a.go"},{"path":"b.go"}],"code_paths":1}`, "no claims_checked"},
 		"no paths":       {`{"status":"reviewed","findings":[],"coverage":[{"path":"a.go"},{"path":"b.go"}],"claims_checked":1}`, "no code_paths"},
 		"bad severity":   {`{"status":"reviewed","findings":[{"severity":"critical","path":"a.go","what":"x"}],"coverage":[{"path":"a.go"},{"path":"b.go"}],"claims_checked":1,"code_paths":1}`, `severity "critical"`},
+		"no what":        {`{"status":"reviewed","findings":[{"severity":"low","path":"a.go","description":"x"}],"coverage":[{"path":"a.go"},{"path":"b.go"}],"claims_checked":1,"code_paths":1}`, `findings[1]: no "what": say in "what" what is wrong`},
 		"no trigger":     {`{"status":"reviewed","findings":[{"severity":"high","path":"a.go","what":"x"}],"coverage":[{"path":"a.go"},{"path":"b.go"}],"claims_checked":1,"code_paths":1}`, "name the trigger"},
 		"wrong status":   {`{"status":"done"}`, `a review ends with status "reviewed"`},
 	}

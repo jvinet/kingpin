@@ -447,7 +447,7 @@ func CheckDone(r Reply, commits Commits) (DoneStatus, []string) {
 			p = append(p, fmt.Sprintf("untested_paths[%d]: no path", n))
 		}
 		if strings.TrimSpace(u.What) == "" {
-			p = append(p, fmt.Sprintf("untested_paths[%d]: no description of the code path", n))
+			p = append(p, fmt.Sprintf(`untested_paths[%d]: no "what": name the code path in "what", such as "the branch for an empty list"`, n))
 		}
 		if strings.TrimSpace(u.Why) == "" {
 			p = append(p, fmt.Sprintf(`untested_paths[%d]: no reason: say in "why" why this path has no test, or give it one first`, n))
