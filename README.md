@@ -1,290 +1,61 @@
 # kingpin
 
-kingpin runs a coding workflow in which any model can fill any role. A **lead**
-plans the work, asks you what it cannot decide, and decides when the work is
-done. An optional **sidekick** does the work that the lead delegates. A
-**reviewer** reviews the pull request, in a fresh session every round. Each role
-is a profile: a harness (`claude`, `pi` or `hax`), a model and an effort.
+Hand kingpin an issue; get back a CI-green, peer-reviewed pull request ready to
+merge — using whichever coding agents and models fit each role.
 
-`kingpin ship` takes an issue through a branch, a pull request, the PR's checks
-and review rounds, and stops when a review finds the PR ready to merge. It never
-merges on its own: `:merge` in the full-screen view merges the PR when you ask.
-`kingpin review` takes an existing PR through the same rounds.
+## Why kingpin
 
-## Install
+Shipping real code with AI agents still leaves *you* playing project manager:
+spinning up worktrees, watching CI, opening a fresh session for an unbiased
+review, ferrying findings back, fixing conflicts with `main`, and burning
+frontier-model budget on routine edits.
 
-From a clone:
+kingpin runs that loop for you — in code, not a prompt the model drifts off of:
 
-```sh
-make install    # into ~/.local/bin; INSTALL_DIR=<dir> to change it
+- **One command from issue to review-ready PR.** `kingpin ship` creates the
+  worktree and branch, clarifies open questions with you, implements, pushes,
+  opens the PR, watches CI, runs review/fix rounds, and merges `main` if a
+  conflict appears.
+- **Mix harnesses and models per role.** Put a strong model on **lead** and
+  **reviewer** (e.g. Opus via `claude`) and delegate well-scoped edits and test
+  loops to a cheap **sidekick** (e.g. DeepSeek via `pi`). No provider lock-in,
+  and Claude subscriptions stay on the unmodified `claude` CLI.
+- **Fresh eyes, real gates.** Every review runs in a fresh session so a model
+  never rubber-stamps its own diff. kingpin computes the verdict itself from
+  structured findings, CI checks, and mergeability — no finding above your
+  threshold, no red check, no conflict.
+- **Interrupt-driven, never hands-off.** Step away until kingpin asks a
+  question or finishes (with optional tmux/phone alerts via
+  [Pigeon](https://github.com/jvinet/pigeon)). Steer mid-run, jump straight
+  into the lead's live harness with `:takeover`, and merge yourself with
+  `:merge`. kingpin never merges on its own.
+
+![kingpin TUI](docs/kingpin.png)
+
+## How a run works
+
+A run binds up to three roles to profiles (`claude`, `pi`, or `hax` + model +
+effort):
+
+- **lead** — plans the work, asks you what it cannot decide, delegates briefs,
+  verifies what comes back, and handles review fixes.
+- **sidekick** *(optional)* — implements and tests the briefs the lead sends it.
+- **reviewer** — reviews the PR in a fresh session every round.
+
+```
+issue ──▶ worktree ──▶ clarify (lead ⇄ you) ──▶ implement (lead ⇄ sidekick)
+                                                                  │
+                                                                  ▼
+merge (:merge) ◀── ready ◀── review (fresh) ◀── CI checks ◀── publish PR
+                                   │                ▲
+                           needs-work / conflict    │
+                                   ▼                │
+                              fix (lead) ──▶ push ──┘
 ```
 
-`make install` works while a run is going: the run keeps the binary it started
-with, and kingpin commands started after the install use the new one.
-
-kingpin needs `git`, `gh` (signed in), and the harnesses that your profiles
-name, on `PATH`.
-
-## Configuration
-
-kingpin reads `config.yaml` in its config directory, `~/.config/kingpin/`
-(`$XDG_CONFIG_HOME/kingpin/` when that is set), or the file that
-`$KINGPIN_CONFIG` names. The file is optional: without it, pass `--lead` and
-`--reviewer` to every run. A key that kingpin does not know is an error, so a
-misspelled key stops a run before it starts.
-
-```yaml
-profiles:
-  opus: {harness: claude, model: opus, effort: high}
-  deepseek: {harness: pi, model: opencode/deepseek-v4-pro}
-roles:
-  lead: opus
-  sidekick: deepseek  # optional: with none, the lead does all the work
-  reviewer: opus      # a fresh session every round
-prompts: strong-lead  # for a lead that is the stronger model
-limits:
-  max_rounds: 3
-  block_on: med
-notify: ["/home/you/.tmux/plugins/pigeon/bin/pigeon", "hook", "kingpin"]  # optional
-```
-
-kingpin reads the file when `ship` or `review` starts a run. The run keeps the
-profiles, the prompt set and the limits it started with, so editing the file
-does not change a run that has started. `notify` is not part of a run: `resume`
-reads it again, and goes on without it, with a warning, when the file does not
-load.
-
-### Profiles
-
-A profile is a harness, a model, an effort and extra flags, under a name that
-the roles use:
-
-- `harness`: `claude`, `pi` or `hax`. Required.
-- `model`: the model ID in the harness's own syntax, such as `opus` for claude
-  or `opencode/deepseek-v4-pro` for pi. Without it, the harness uses its default
-  model.
-- `effort`: for claude, `low`, `medium`, `high`, `xhigh` or `max`. For pi, its
-  thinking level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`.
-  For hax, a level that hax accepts. Without it, the harness uses its default.
-- `args`: more flags for the harness, passed unchanged after kingpin's own. For
-  example, a hax model ID does not name its provider, so
-  `args: [--provider=opencode-zen]` can choose one. A claude profile cannot pass
-  `--bare`.
-
-### Roles
-
-A run needs a lead and a reviewer; the sidekick is optional. Each role in
-`roles` takes a profile's name, or `harness:model[:effort]` for a profile that
-is not in the file, such as `claude:opus:high`. A model ID that contains a
-colon, or a profile that needs `args`, must be a named profile.
-
-With no sidekick, or `sidekick: none`, the lead does all the work itself. One
-profile can fill more than one role, and the reviewer gets a fresh session every
-round either way.
-
-With a sidekick, the lead decides what to delegate. When its plan is ready, the
-run shows a numbered `plan` line for each piece of it: who does the piece, and
-for a piece the lead keeps, why. When no piece goes to the sidekick, a warning
-says so. Implement starts at once, and a message to the lead can still change
-the split while it works.
-
-In Implement, kingpin asks the lead for the brief of each piece the plan gives
-the sidekick, one at a time and in the plan's order, and Implement does not end
-while one is neither briefed nor kept. A brief is the text of the lead's reply:
-kingpin sends a brief put in the status block back to the lead, since the
-sidekick would get none of it. The line that sends a brief counts its words,
-such as `brief 2 goes to the sidekick, for piece 3 of the plan (412 words)`, so
-that a brief of a line or two stands out. The lead can keep a piece after all:
-it says why, and the run shows that as a `plan` line at once, such as
-`lead: keeps piece 2 (the Go port mirrors my Python change)`. A second warning
-comes when Implement ends without a brief to the sidekick, and the line that
-ends the run counts the briefs:
-`ready to merge: <PR>, round 1; 0 briefs to the sidekick`.
-
-`--lead`, `--sidekick` and `--reviewer` bind a role for one run, and take the
-same values: `--lead claude:opus:high`, `--sidekick none`.
-
-### Prompt sets
-
-A prompt set is two files, `lead.md` and `sidekick.md`, that kingpin adds to the
-first prompt of the lead's and the sidekick's sessions. They set how the two
-work together: how much a brief prescribes, whether the sidekick may push back,
-when the lead does a piece of work itself, and how strictly the lead reviews the
-whole diff before it calls the work done. Every set keeps kingpin's own
-instructions, such as the status that ends each reply and the rule that kingpin
-does every push. The reviewer's prompt is the same whatever the set.
-
-A session that compacts its history can lose its first prompt. So in a run with
-a sidekick, kingpin sends the lead its file again where the lead next decides
-who does the work: as Implement starts, when the last piece the plan gives the
-sidekick is briefed or kept, and at each fix.
-
-Choose the set by the pairing:
-
-- `strong-lead`, for a lead that is the stronger model. The lead explores the
-  code itself and writes prescriptive briefs: the files, the approach and the
-  test command. It decides piece by piece what to delegate, and weighs a brief
-  against the whole job of its piece, the reading, tests and test runs
-  included, not against the diff: the sidekick is the cheaper model. Work the
-  lead finds after the plan's last brief goes out on a brief too. The sidekick
-  follows the brief as written, and stops to say so when the brief is wrong.
-- `weak-lead`, for a sidekick that may be the stronger model; no such pairing
-  has been evaluated yet. Briefs give the goal and its constraints, and leave
-  the approach to the sidekick, which pushes back when a brief is wrong. The
-  lead may delegate exploring the code.
-- `default`, which assumes neither. Briefs give the goal and how to check that
-  it is done, and the sidekick may push back within the brief's goal. kingpin
-  uses it when neither the file nor `--prompts` names a set.
-
-Their text is in [`internal/profile/prompts/`](internal/profile/prompts/). To
-write your own set, copy one of them to `~/.config/kingpin/prompts/<name>/`,
-edit it, and set `prompts: <name>`. Both files must be there. A set there takes
-precedence over a built-in set of the same name, so
-`~/.config/kingpin/prompts/default/` replaces the built-in `default`.
-
-A value that contains a `/` is the path of a set's directory. Write it in full:
-kingpin does not expand `~`, and it takes a relative path from the directory it
-runs in.
-
-`--prompts` chooses a set for one run, and `kingpin status --run <code>` shows
-the set a run used.
-
-### Limits
-
-| Key | Default | Meaning |
-|---|---|---|
-| `max_rounds` | `3` | Stop after this many reviews without a ready verdict. |
-| `block_on` | `med` | The lowest severity of finding that blocks a ready verdict: `high`, `med` or `low`. |
-| `max_check_fixes` | `2` | Stop when a check still fails, or the PR still conflicts with its base branch, after this many fixes in a row. |
-| `max_tasks` | `20` | Stop after this many delegations to the sidekick. |
-| `checks_settle` | `60s` | After a push, how long to wait for a first check, and for GitHub to say whether the PR conflicts with its base branch. If no check appears, the PR counts as having no checks; if GitHub does not say, as merging cleanly. |
-| `checks_wait` | `30m` | How long to wait for pending checks. |
-
-A limit that is left out, or set to 0, takes its default. Durations are written
-like `90s`, `5m` or `1h30m`. Each limit has a flag, `--max-rounds` and so on,
-that overrides the file for one run. A run that stopped at a limit goes on with
-`kingpin resume` and the flag, for example `kingpin resume --max-rounds 5`.
-
-### Notify
-
-`notify` is a command, a program and its arguments with no shell, that kingpin
-runs each time a run changes in a way you would want to know about. kingpin adds
-one word to it:
-
-| Word | When |
-|---|---|
-| `running` | The run works: a turn, a push, or the wait for checks. |
-| `questions` | The run waits on your answers. |
-| `paused` | You stopped a turn, and the run waits for what next. |
-| `stopped` | The run stopped; `kingpin resume` goes on. |
-| `ended` | The run ended. |
-| `exit` | The kingpin that ran the loop exits. |
-
-kingpin sends a word only when it differs from the last one, so a run's turns are
-one `running`, and sends `running` again after a takeover, whose session may have
-reported its own state. It sets these variables for the command, each one empty
-when the word has no value for it:
-
-| Variable | Value |
-|---|---|
-| `KINGPIN_PID` | The kingpin process that runs the loop. |
-| `KINGPIN_RUN` | The run's ID. |
-| `KINGPIN_RUN_CODE` | The run's code, such as `K7QX`; empty for a run made before codes. |
-| `KINGPIN_QUESTIONS` | With `questions`: how many wait on you. |
-| `KINGPIN_PAUSED_ROLE` | With `paused`: the role whose turn you stopped. |
-| `KINGPIN_REASON` | With `stopped` and `ended`: the first line of why. |
-| `KINGPIN_READY` | With `ended`: `true` when a review found the PR ready to merge, otherwise `false`. |
-
-kingpin waits for the command, for at most 5 seconds, and gives it no input and
-none of the terminal. It reports the first failure as a warning in the run, and
-the run goes on.
-
-[Pigeon](https://github.com/jvinet/pigeon) colors a tmux window's tab from it, as
-it does for an agent you run yourself: yellow while the run waits on you, red
-when it stopped or ended, until you look at the window, even once kingpin has
-exited. It cannot tell this from the workers themselves: each one runs headless,
-in a process group of its own, which Pigeon takes for an agent that another agent
-started. Run kingpin in the window's pane, and point `notify` at the Pigeon
-checkout that tmux loads, as in the example above. `pigeon status` checks that
-it does.
-
-## Use
-
-Run kingpin from a clone of the repository you want to change:
-
-```sh
-kingpin ship 123                   # GitHub issue 123
-kingpin ship --file issue.md       # an issue written locally
-kingpin ship                       # write the issue in $EDITOR
-kingpin review 456                 # an existing PR
-```
-
-A run stays in the foreground, in a full-screen view: the run's timeline on the
-left, grouped by step and by review round, the events of what you select on the
-right, and an input line at the bottom. Select the first brief to see only the
-sidekick's work on it, or round 2 to see that round's review and fix.
-
-- `j`/`k` move, `tab` switches panes, `[` and `]` go from turn to turn, and `enter`
-  opens an event's whole text (`p` and `r` a turn's prompt and reply, `f` a
-  round's review): a tool call's whole command, and code colored as Hangman
-  colors it. `/` filters the events, `t` hides the tool calls so that what the
-  workers say reads on its own (a row then ends with how many follow it, as in
-  `· 2 tools`), and `?` lists every key.
-- Under the timeline, each role's usage: the tokens it has read (the cache's reads
-  and writes included) and written, and what it has cost. A role's row grows as
-  each of its turns ends, and its figures are peach while its turn runs. `u` hides
-  it, and on a short terminal it gives its rows to the timeline.
-- A line too long for the pane ends in `…`. In the events pane, `h` and `l` (or the
-  arrow keys) scroll it sideways, `0` and `$` go to its start and its end, and `w`
-  wraps every line instead.
-- `i` starts a message for the lead (`@sidekick …` for the sidekick). It shows
-  among the events at once, as queued, until a loop reads it, and a person's
-  rows are pink, under `person`, so that what you said stands out. While a
-  role's turn runs, the input line's prompt names it, and a spinner turns before
-  it. The line is dimmed until `i` gives it the keys, but the spinner never is.
-  When the terminal, or its tmux window, is out of focus, the spinner slows to
-  once a second.
-- When the lead asks questions, they open on a page of their own, after the lead's
-  reply that asked them, and the input line takes your answers one at a time. `↑`
-  and `↓` move a bar over the options, which starts on the one the lead
-  recommends, and `enter` takes the option on the bar; a letter or your own words
-  answer instead. `shift-tab` goes back a question. After the last, the page shows
-  every answer, and `enter` sends them. `esc` leaves the input line, a second `esc`
-  the page, and `i` opens it again.
-- Ctrl-C stops the running turn; after that, Enter continues it and a message
-  continues it with your message. A second Ctrl-C leaves the run for
-  `kingpin resume`.
-- `:` takes a command: `round 2`, `turn 3`, `brief 1`, `takeover`, which opens the
-  lead's session in its own harness until you leave it, `cancel`, which ends the
-  run, `fix`, `merge` and `resume`, below, and `q`.
-- After a ready verdict, the view stays open. `:fix` reopens the run for its
-  lead. Pick findings from the last review by ID (`:fix R2-F3 R2-F5`), by
-  severity (`:fix low`), every one (`:fix`) or none (`:fix none`), and the lead
-  fixes them, though they rank below `--block-on`. Then type anything else you
-  want the lead to do, or press Enter on an empty line. When the PR conflicts
-  with its base branch, because another PR merged into it since, the lead merges
-  the base in too, with nothing picked or typed. kingpin pushes, and a review of
-  the fix follows. `esc` drops it.
-- `:merge`, after a ready verdict, asks, then merges the PR by your own default
-  method on GitHub (squash, on a repository that allows only squash), only while
-  its head is still the commit the last review read and it does not conflict with
-  its base branch, and deletes the branch of a `ship` run with it. It never bypasses the base branch's rules: a PR that still
-  needs an approving review is refused, with GitHub's reason. The run records the
-  merge, and `kingpin status` shows it. In `kingpin watch`, `:merge` gives the
-  `gh pr merge` command instead.
-- After a stop, the view stays open too, and its last line says how to go on.
-  `:resume` goes on with the run in the same view, as `kingpin resume` does, and
-  `:resume 5` sets `--max-rounds` to 5 first. A run that stopped at
-  `--max-rounds` needs a higher limit: there `:resume` alone gives it one more
-  round, and a limit that would stop it again is refused. A message typed before
-  `:resume` reaches the lead at the top of its next turn, as `--message` does.
-
-`--plain` prints one line per event and reads lines at a prompt instead, as
-kingpin does off a terminal: there `/takeover` and `/cancel` do what `:takeover`
-and `:cancel` do. The view uses Hangman's colors; with `NO_COLOR=1` it marks the
-cursor without them.
-
-When the run ends or stops, kingpin prints how, and what each role used:
+When a run ends, kingpin prints the verdict and per-role token/cost breakdown.
+Delegation keeps frontier context and spend on planning and review while the
+sidekick absorbs the bulk of implementation:
 
 ```
 kingpin: ready to merge: https://github.com/pinpredict/magellan/pull/1445, round 2; 3 briefs to the sidekick
@@ -295,46 +66,252 @@ reviewer   35.5M  154.1k  $20.95
 total     137.8M  595.0k  $65.61
 ```
 
-From another terminal, name the run by its code: four characters, such as
-`K7QX`, that kingpin shows when the run starts and `kingpin status` lists. Each
-command takes it as `--run`, which defaults to `$KINGPIN_RUN`, and takes any part
-of the run's ID too, such as `1424` for a run on issue 1424.
+## Quick start
+
+Requires `git`, `gh` (signed in), and the harnesses your profiles use on `PATH`.
 
 ```sh
-kingpin status                     # every run, the newest first
-export KINGPIN_RUN=K7QX            # the run the commands below act on
-kingpin watch                      # the full-screen view, on any run
-kingpin watch --plain              # a run's events as lines
-kingpin steer "<message>"          # a message for the lead
-kingpin answer                     # answer the questions a run waits on
-kingpin resume                     # go on with a stopped run
-kingpin resume --fix R2-F3,nit     # after a ready verdict: fix findings below the gate
-kingpin resume --fix none --message "<what to do>"   # or have the lead do something else
-kingpin resume --fix none          # or merge main in, when the PR conflicts with it
-kingpin cancel                     # end a run
+make install    # installs into ~/.local/bin (override with INSTALL_DIR=<dir>)
 ```
 
-Leaving a run, with a second Ctrl-C, `:q` or by closing its terminal, keeps its
-worktree and branch for `kingpin resume`. To abandon a run, cancel it: kingpin
-removes its worktree, and a ship run's local branch, unless something in them is
-uncommitted or not on origin, and says what it kept and why. Origin's branch and
-the PR stay, and kingpin prints the `gh pr close` command that closes a ship run's
-PR.
+`make install` is safe during an active run: the running loop keeps the binary
+it started with, and new commands pick up the updated binary.
 
-Runs pile up in `~/.local/state/kingpin/runs/` and in `kingpin status`.
-`kingpin prune --older-than 2w` deletes the runs that have ended and whose last
-event, which `kingpin status` lists, is older than two weeks. `--incomplete`
-deletes the runs that have not ended too, but never one that a loop is running:
-it removes each one's worktree as `kingpin cancel` does, and keeps a run whose
-worktree holds work that origin lacks. `--dry-run` says what it would delete.
+Create `~/.config/kingpin/config.yaml` (optional — without it, pass `--lead`
+and `--reviewer` on the command line):
 
-`kingpin help` lists the commands, and `kingpin help <command>` gives a command's
-flags and examples. A ready verdict exits 0; a run that stops or ends otherwise
-exits 1.
+```yaml
+profiles:
+  opus: {harness: claude, model: opus, effort: high}
+  deepseek: {harness: pi, model: opencode/deepseek-v4-pro}
+roles:
+  lead: opus
+  sidekick: deepseek  # omit or set to none to have the lead do everything
+  reviewer: opus      # fresh session every round
+prompts: strong-lead  # for a lead that is the stronger model
+limits:
+  max_rounds: 3
+  block_on: med
+```
+
+Then run from inside a clone of the repo you want to change:
+
+```sh
+kingpin ship 123                 # GitHub issue #123
+kingpin ship --file issue.md     # local issue file
+kingpin ship                     # write the issue in $EDITOR
+kingpin review 456               # run review/fix rounds on an existing PR
+```
+
+A ready verdict exits `0`; any stop or other end exits `1`.
+
+## Use
+
+### The full-screen view
+
+A run stays in the foreground in a k9s-style TUI: **timeline** on the left
+(grouped by step, brief, and review round, with per-role token/cost usage
+underneath), **events** of the selected item on the right, and an **input line**
+at the bottom. Select a brief to inspect only the sidekick's work on it, or
+round 2 to see that round's review and fix.
+
+| Key | Action |
+|---|---|
+| `j` / `k`, `tab`, `[` / `]` | Move, switch panes, jump turn to turn |
+| `enter` | Open full event text (syntax-highlighted code and commands) |
+| `p` / `r` / `f` | Open a turn's prompt, reply, or a round's review |
+| `/` / `t` / `u` | Filter events / hide tool calls (shows `· N tools`) / hide usage |
+| `h` / `l`, `0` / `$`, `w` | Scroll wide lines horizontally / jump start & end / toggle wrap |
+| `i` | Message the lead (`@sidekick …` for the sidekick); shown queued in pink |
+| `Ctrl-C` | Stop current turn (`enter` or a message resumes; second `Ctrl-C` detaches) |
+| `?` | Show all keys |
+
+When the lead asks **questions**, a dedicated page opens with the lead's
+recommended option pre-selected: `↑`/`↓` picks an option, `enter` accepts (or
+type a letter or custom answer), `shift-tab` goes back, and `enter` on the
+summary sends all answers (`esc` exits the input or page; `i` reopens it).
+
+While a turn runs, a spinner turns on the input prompt (throttled to 1/s when
+unfocused). Pass `--plain` for line-oriented output (also used automatically
+off a terminal), where `/takeover` and `/cancel` replace the `:` commands.
+`NO_COLOR=1` drops colors and marks the cursor with terminal attributes.
+
+### Commands (`:`)
+
+| Command | Action |
+|---|---|
+| `:round 2`, `:turn 3`, `:brief 1` | Jump directly to a round, turn, or brief |
+| `:takeover` | Open the lead's live session in its own harness until you exit |
+| `:fix [ids\|severity\|none]` | After ready: reopen for findings below the gate (e.g. `:fix R2-F3`, `:fix low`, `:fix`, `:fix none`), an optional extra request, or a base-branch conflict; pushes and re-reviews (`esc` cancels) |
+| `:merge` | After ready: confirm and merge using your GitHub default method, only while HEAD still matches the reviewed commit and has no conflicts. Never bypasses branch protection; deletes a `ship` branch (`watch` prints `gh pr merge` instead) |
+| `:resume [rounds]` | Continue a stopped run in place (`:resume 5` raises `--max-rounds`; at the round limit, bare `:resume` adds 1 round; a queued message goes to the lead's next turn) |
+| `:cancel` / `:q` | Abandon the run / detach and leave the run resumable |
+
+### Managing runs from another terminal
+
+Each run gets a 4-character code (e.g. `K7QX`), shown at startup and in
+`kingpin status`. Pass it with `--run` or set `$KINGPIN_RUN` (any substring of
+the run ID, such as `1424`, also matches):
+
+```sh
+kingpin status                       # list all runs, newest first
+export KINGPIN_RUN=K7QX              # target for the commands below
+kingpin watch                        # attach the full-screen view (or --plain)
+kingpin steer "<message>"            # queue a message for the lead
+kingpin answer                       # answer pending clarify questions
+kingpin resume                       # continue a stopped run
+kingpin resume --fix R2-F3,nit       # reopen a ready run for specific findings
+kingpin resume --fix none --message "<what to do>"  # reopen with a custom task
+kingpin resume --fix none            # reopen just to merge a conflicted base branch
+kingpin cancel                       # abandon a run
+```
+
+- **Detach vs. cancel:** Detaching (second `Ctrl-C`, `:q`, or closing the
+  terminal) keeps the worktree and branch for `kingpin resume`. `kingpin cancel`
+  removes the worktree and a `ship` run's local branch unless uncommitted or
+  unpushed work exists (and reports what it kept). Origin's branch and the PR
+  stay, and kingpin prints the `gh pr close` command.
+- **Cleanup:** Runs live in `~/.local/state/kingpin/runs/`. Run
+  `kingpin prune --older-than 2w` to delete ended runs older than two weeks. Add
+  `--incomplete` to prune stopped/detached runs too (never active loops, and
+  never worktrees with unpushed work). Use `--dry-run` to preview.
+- **Help:** `kingpin help` and `kingpin help <command>` show every flag and
+  example.
+
+## Configuration
+
+kingpin reads `~/.config/kingpin/config.yaml` (`$XDG_CONFIG_HOME/kingpin/` when
+set), or the path in `$KINGPIN_CONFIG`. The file is optional: without it, pass
+`--lead` and `--reviewer` on every run. Unknown keys are an error so typos fail
+fast.
+
+Runs snapshot their profiles, prompt set, and limits at startup, so editing
+`config.yaml` does not alter an in-progress run. `notify` is not part of the
+run snapshot: `resume` re-reads it (and warns and continues without it if the
+file fails to load).
+
+### Profiles
+
+Each named profile under `profiles` defines a harness, model, effort, and extra
+flags:
+
+- `harness`: `claude`, `pi`, or `hax`. Required.
+- `model`: model ID in the harness's syntax (e.g. `opus` for `claude`,
+  `opencode/deepseek-v4-pro` for `pi`). Omit for the harness's default.
+- `effort`: for `claude`, `low`, `medium`, `high`, `xhigh`, or `max`; for `pi`,
+  its thinking level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or
+  `max`); for `hax`, any level `hax` accepts. Omit for the harness's default.
+- `args`: extra flags passed unchanged after kingpin's own (e.g.
+  `args: [--provider=opencode-zen]` for `hax`). A `claude` profile cannot pass
+  `--bare`.
+
+### Roles
+
+`lead` and `reviewer` are required; `sidekick` is optional. Each takes a profile
+name or inline `harness:model[:effort]` (e.g. `claude:opus:high`). Models
+containing a colon or profiles needing `args` must be named profiles. CLI flags
+`--lead`, `--sidekick`, and `--reviewer` override for one run (e.g.
+`--sidekick none`).
+
+- With `sidekick` omitted or `none`, the lead does all implementation itself.
+  One profile can fill multiple roles; the reviewer always starts fresh every
+  round.
+- With a sidekick, the lead's plan logs numbered `plan` lines showing who owns
+  each piece (and why when the lead keeps one), warning if nothing is
+  delegated. During implement, kingpin requests each sidekick piece's brief in
+  order — implement cannot finish while a piece is neither briefed nor
+  explicitly kept. Briefs are the text of the lead's reply (a brief put inside
+  the JSON status block is rejected), and kingpin logs each brief's word count
+  (e.g. `brief 2 goes to the sidekick, for piece 3 of the plan (412 words)`),
+  any `keep` decision, a warning if implement ends with zero briefs, and the
+  final brief count in the run summary.
+
+### Prompt sets
+
+A prompt set is two files (`lead.md` and `sidekick.md`) added to the first
+prompt of each session, governing how prescriptive briefs are, when the
+sidekick pushes back, and when the lead keeps work. kingpin's own rules (status
+blocks, git ownership) always stay intact, and the reviewer prompt is identical
+across sets. In sidekick runs, kingpin re-sends `lead.md` at key handoff points
+(start of implement, after the last planned piece, and at each fix) in case
+history compaction dropped the first prompt.
+
+- `strong-lead` — lead is the stronger model. Lead explores first, writes
+  prescriptive briefs (files, approach, test command), delegates piece by piece
+  weighing the whole job (reading, tests, test runs) rather than diff size, and
+  delegates follow-up work too. Sidekick follows the brief and stops (`blocked`)
+  if it is wrong.
+- `weak-lead` — sidekick may be the stronger model (not yet evaluated). Briefs
+  give goal and constraints; sidekick chooses the approach and pushes back if a
+  brief is wrong; lead may delegate exploration.
+- `default` — assumes neither; used when `prompts` and `--prompts` are unset.
+  Briefs state the goal and verification check; sidekick may push back within
+  the goal.
+
+Built-in sets live in [`internal/profile/prompts/`](internal/profile/prompts/).
+To customize, copy a set to `~/.config/kingpin/prompts/<name>/` (both files
+required; overrides a built-in set of the same name) and set `prompts: <name>`,
+or pass a directory path containing `/` (no `~` expansion; relative to cwd).
+Override per run with `--prompts`; `kingpin status --run <code>` shows the set
+used.
+
+### Limits
+
+| Key | Default | Meaning |
+|---|---|---|
+| `max_rounds` | `3` | Stop after this many reviews without a ready verdict. |
+| `block_on` | `med` | Lowest finding severity that blocks a ready verdict: `high`, `med`, or `low`. |
+| `max_check_fixes` | `2` | Stop if checks still fail, or the PR still conflicts with its base branch, after this many consecutive fixes. |
+| `max_tasks` | `20` | Stop after this many delegations to the sidekick. |
+| `checks_settle` | `60s` | After a push, how long to wait for the first check and GitHub's conflict status. If none appear, counts as no checks / merging cleanly. |
+| `checks_wait` | `30m` | How long to wait for pending checks. |
+
+Omitted or `0` values use the default. Durations use Go syntax (`90s`, `5m`,
+`1h30m`). Every limit has a matching CLI flag (`--max-rounds`, etc.) that
+overrides the file for one run or on `kingpin resume` (e.g.
+`kingpin resume --max-rounds 5`).
+
+### Notify
+
+`notify` is a command array (no shell) invoked whenever a run changes state,
+with one state word appended:
+
+```yaml
+notify: ["/home/you/.tmux/plugins/pigeon/bin/pigeon", "hook", "kingpin"]
+```
+
+| Word | When |
+|---|---|
+| `running` | Working: a turn, push, or waiting for checks (re-sent after `:takeover`). |
+| `questions` | Waiting for your answers. |
+| `paused` | You stopped a turn and the run awaits input. |
+| `stopped` | Run stopped; `kingpin resume` continues. |
+| `ended` | Run ended. |
+| `exit` | The kingpin loop process exits. |
+
+Words are deduplicated (consecutive turns send one `running`). Environment
+variables passed to the command (empty when not applicable):
+
+| Variable | Value |
+|---|---|
+| `KINGPIN_PID` | PID of the kingpin loop process. |
+| `KINGPIN_RUN` | Run ID. |
+| `KINGPIN_RUN_CODE` | 4-character run code (e.g. `K7QX`); empty for pre-code runs. |
+| `KINGPIN_QUESTIONS` | On `questions`: count of pending questions. |
+| `KINGPIN_PAUSED_ROLE` | On `paused`: role whose turn was stopped. |
+| `KINGPIN_REASON` | On `stopped` and `ended`: first line of the reason. |
+| `KINGPIN_READY` | On `ended`: `true` on a ready verdict, otherwise `false`. |
+
+kingpin waits up to 5 seconds with no stdin or terminal, logs the first failure
+as a warning, and continues.
+
+With [Pigeon](https://github.com/jvinet/pigeon), tmux window tabs turn yellow
+when a run waits on you and red when it stops or ends (and clear when you focus
+the window). Pigeon cannot infer this from headless workers directly; point
+`notify` at your Pigeon checkout as shown above and verify with `pigeon status`.
 
 ## Documentation
 
-[`docs/design/architecture.md`](docs/design/architecture.md) is the design: the
-roles, the harnesses, delegation, the loop, questions, the full-screen view and
-the console, and what is deferred. [`AGENTS.md`](AGENTS.md) is the guide for
-working on the code.
+- [`docs/design/architecture.md`](docs/design/architecture.md) — full design
+  (roles, harnesses, delegation, loop, questions, TUI/console, deferred work).
+- [`AGENTS.md`](AGENTS.md) — contributor and coding-agent guide.
