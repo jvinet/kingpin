@@ -257,15 +257,18 @@ sidekick's work on it, or round 2 to see that round's review and fix.
 - `:` takes a command: `round 2`, `turn 3`, `brief 1`, `takeover`, which opens the
   lead's session in its own harness until you leave it, `cancel`, which ends the
   run, `fix`, `merge` and `resume`, below, and `q`.
-- After a ready verdict, the view stays open. `:fix` with finding IDs from the
-  last review (`:fix R2-F3 R2-F5`), a severity (`:fix low`) or nothing (every
-  finding) reopens the run: type a message for the lead, or press Enter, and the
-  lead fixes those findings, though they rank below `--block-on`. kingpin
-  pushes, and a review of the fix follows. `esc` drops it.
+- After a ready verdict, the view stays open. `:fix` reopens the run for its
+  lead. Pick findings from the last review by ID (`:fix R2-F3 R2-F5`), by
+  severity (`:fix low`), every one (`:fix`) or none (`:fix none`), and the lead
+  fixes them, though they rank below `--block-on`. Then type anything else you
+  want the lead to do, or press Enter on an empty line. When the PR conflicts
+  with its base branch, because another PR merged into it since, the lead merges
+  the base in too, with nothing picked or typed. kingpin pushes, and a review of
+  the fix follows. `esc` drops it.
 - `:merge`, after a ready verdict, asks, then merges the PR by your own default
   method on GitHub (squash, on a repository that allows only squash), only while
-  its head is still the commit the last review read, and deletes the branch of a
-  `ship` run with it. It never bypasses the base branch's rules: a PR that still
+  its head is still the commit the last review read and it does not conflict with
+  its base branch, and deletes the branch of a `ship` run with it. It never bypasses the base branch's rules: a PR that still
   needs an approving review is refused, with GitHub's reason. The run records the
   merge, and `kingpin status` shows it. In `kingpin watch`, `:merge` gives the
   `gh pr merge` command instead.
@@ -306,6 +309,8 @@ kingpin steer "<message>"          # a message for the lead
 kingpin answer                     # answer the questions a run waits on
 kingpin resume                     # go on with a stopped run
 kingpin resume --fix R2-F3,nit     # after a ready verdict: fix findings below the gate
+kingpin resume --fix none --message "<what to do>"   # or have the lead do something else
+kingpin resume --fix none          # or merge main in, when the PR conflicts with it
 kingpin cancel                     # end a run
 ```
 

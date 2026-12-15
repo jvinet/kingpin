@@ -64,7 +64,7 @@ const (
 	KindInfo      = "info"
 	KindStopped   = "stopped"  // the run stopped; resume goes on
 	KindEnded     = "ended"    // the run ended
-	KindReopened  = "reopened" // a person reopened a run that ended ready, to fix findings below the gate
+	KindReopened  = "reopened" // a person reopened a run that ended ready, for its lead to fix what they picked or asked
 	KindMerged    = "merged"   // a person merged the PR of a run that ended ready
 )
 

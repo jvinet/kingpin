@@ -8,13 +8,17 @@ import (
 	"time"
 
 	"github.com/pinpredict/kingpin/internal/github"
+	"github.com/pinpredict/kingpin/internal/review"
 	"github.com/pinpredict/kingpin/internal/status"
 )
 
-// ItemConflict is the item of a fix that is neither a finding nor a check:
-// the pull request's conflict with its base branch. The lead's fixed status
-// answers for it by this name.
-const ItemConflict = "conflict"
+// The items of a fix that are neither a finding nor a check: what a person
+// asked for after a ready verdict, and the pull request's conflict with its
+// base branch. The lead's fixed status answers for each one by this name.
+const (
+	ItemRequest  = "request"
+	ItemConflict = "conflict"
+)
 
 // conflict reads whether the run's pull request conflicts with its base
 // branch. GitHub works that out in the background after a push to either
@@ -66,6 +70,19 @@ func (l *Loop) fetchBase(ctx context.Context) (string, error) {
 	return sha, nil
 }
 
+// sleepFor waits for d, or until ctx is done: the wait of a reopen, which
+// runs with no loop, so no inbox to read meanwhile.
+func sleepFor(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
 // conflictNote is the event text of a pull request found to conflict with its
 // base branch.
 func (l *Loop) conflictNote(base string) string {
@@ -87,6 +104,22 @@ func (l *Loop) conflictBlock() string {
 		"`%s`, with the merge commit. If the conflict needs a decision that is not\n"+
 		"yours, end with `questions`.",
 		l.prURL(), base, short(l.st.Conflict), l.baseRef(), l.baseRef(), ItemConflict)
+}
+
+// requestBlock is what a person asked the lead to do after a ready verdict.
+func (l *Loop) requestBlock() string {
+	return fmt.Sprintf("Round %d's verdict was ready to merge, and a person then reopened the run and\n"+
+		"asked you for this:\n\n%s\n\n"+
+		"Do what it asks, with the change it needs, as the person decided it. If it is\n"+
+		"wrong or cannot be done, reject it with your reason and the evidence. Answer\n"+
+		"for it as the item `%s`.",
+		l.st.Request.Round, review.Quote(l.st.Request.Text), ItemRequest)
+}
+
+// requestNow reports whether the run's request is for the fix of the current
+// round: the fix of the ready review it was made after.
+func (l *Loop) requestNow() bool {
+	return l.st.Request != nil && l.st.Request.Round == l.st.Round
 }
 
 // checkConflict checks the entry for the conflict in a fixed status: it has

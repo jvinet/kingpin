@@ -29,11 +29,13 @@ var findingID = regexp.MustCompile(`^R(\d+)-F(\d+)$`)
 
 // PickFindings resolves a person's choice of the findings to fix from a run's
 // last review. A word is a finding's ID, such as R2-F3; a severity, such as
-// low, which takes every finding of that severity; or all, which takes every
-// finding. No word at all is all. Case does not matter. An ID from an earlier
-// round is refused: the last review read the code as it is now, and an
-// earlier finding it did not raise again may no longer hold. The findings
-// come back in the review's order, each once.
+// low, which takes every finding of that severity; all, which takes every
+// finding; or none, alone, which takes none: the person has something else
+// for the lead to do. No word at all is all. Case does not matter. An ID from
+// an earlier round is refused: the last review read the code as it is now,
+// and an earlier finding it did not raise again may no longer hold. The
+// findings come back in the review's order, each once. A review with no
+// findings gives none for all, and for no word at all.
 func PickFindings(dir *run.Dir, st *run.State, words []string) ([]review.Finding, error) {
 	if st.Round < 1 {
 		return nil, fmt.Errorf("run %s has no review to pick findings from", st.Handle())
@@ -42,11 +44,20 @@ func PickFindings(dir *run.Dir, st *run.State, words []string) ([]review.Finding
 	if err != nil {
 		return nil, fmt.Errorf("reading round %d's review from the run directory: %w", st.Round, err)
 	}
-	if len(rev.Findings) == 0 {
-		return nil, fmt.Errorf("round %d's review has no findings to fix", st.Round)
-	}
 	if len(words) == 0 {
 		words = []string{"all"}
+	}
+	if slices.ContainsFunc(words, func(w string) bool { return strings.EqualFold(w, "none") }) {
+		if len(words) > 1 {
+			return nil, fmt.Errorf("none picks no finding, so it takes no other word: %s", strings.Join(words, " "))
+		}
+		return nil, nil
+	}
+	if len(rev.Findings) == 0 {
+		if !slices.ContainsFunc(words, func(w string) bool { return !strings.EqualFold(w, "all") }) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("round %d's review has no findings, so there are none to pick: none picks none", st.Round)
 	}
 	take := map[string]bool{}
 	for _, w := range words {
@@ -74,7 +85,7 @@ func PickFindings(dir *run.Dir, st *run.State, words []string) ([]review.Finding
 			id := strings.ToUpper(w)
 			m := findingID.FindStringSubmatch(id)
 			if m == nil {
-				return nil, fmt.Errorf("%q is neither a finding's ID, such as R%d-F1, nor a severity (%s), nor all", w, st.Round, strings.Join(review.Severities, ", "))
+				return nil, fmt.Errorf("%q is neither a finding's ID, such as R%d-F1, nor a severity (%s), nor all or none", w, st.Round, strings.Join(review.Severities, ", "))
 			}
 			if r, _ := strconv.Atoi(m[1]); r != st.Round {
 				return nil, fmt.Errorf("%s is from round %d's review; a fix takes findings from the last review, round %d's, whose findings are %s",
@@ -126,32 +137,66 @@ func CanReopen(st *run.State) string {
 	return ""
 }
 
-// Reopen reopens a run that ended on a ready verdict, for its lead to fix
-// findings of the last review that a person picked (PickFindings), though
-// they rank below the gate. The caller holds the run's lock, and st is the
-// run's state, with any limit the person changed. Reopen changes nothing until
-// the PR is open and still at the commit that the review read, and the
-// worktree is back on that commit. It then writes the run, stopped at step
-// Fix, for a loop to go on with, and returns the findings.
-func Reopen(ctx context.Context, dir *run.Dir, st *run.State, deps Deps, words []string) ([]review.Finding, error) {
+// Reopened is what a reopened run's lead is to do.
+type Reopened struct {
+	Picked   []review.Finding // the findings a person picked from the last review
+	Request  string           // what the person asked, or ""
+	Base     string           // the base branch
+	Conflict string           // the base branch's commit the PR conflicts with, or ""
+}
+
+// String says what the lead does, after "the lead": "fixes R2-F1 [low],
+// does what you asked, and merges main in, which the PR conflicts with".
+func (r Reopened) String() string {
+	var does []string
+	if len(r.Picked) > 0 {
+		does = append(does, "fixes "+ListFindings(r.Picked))
+	}
+	if r.Request != "" {
+		does = append(does, "does what you asked")
+	}
+	if r.Conflict != "" {
+		does = append(does, fmt.Sprintf("merges %s in, which the PR conflicts with", r.Base))
+	}
+	switch len(does) {
+	case 0:
+		return "has nothing to do"
+	case 1:
+		return does[0]
+	}
+	return strings.Join(does[:len(does)-1], ", ") + " and " + does[len(does)-1]
+}
+
+// Reopen reopens a run that ended on a ready verdict, for its lead to do
+// what a person decided after reading the last review: fix the findings they
+// picked (PickFindings), though those rank below the gate; do what they
+// asked, request, when it is not ""; and merge the base branch in when the
+// PR now conflicts with it, which Reopen asks GitHub itself. The caller holds
+// the run's lock, and st is the run's state, with any limit the person
+// changed. Reopen changes nothing until the PR is open and still at the
+// commit that the review read, there is something for the lead to do, and
+// the worktree is back on that commit. It then writes the run, stopped at
+// step Fix, for a loop to go on with, and returns what the lead does.
+func Reopen(ctx context.Context, dir *run.Dir, st *run.State, deps Deps, words []string, request string) (Reopened, error) {
 	if why := CanReopen(st); why != "" {
-		return nil, fmt.Errorf("%s", why)
+		return Reopened{}, fmt.Errorf("%s", why)
 	}
 	picked, err := PickFindings(dir, st, words)
 	if err != nil {
-		return nil, err
+		return Reopened{}, err
 	}
 	l, err := newLoop(dir, st, deps)
 	if err != nil {
-		return nil, err
+		return Reopened{}, err
 	}
-	if err := l.reopen(ctx, picked); err != nil {
-		return nil, err
+	r := Reopened{Picked: picked, Request: strings.TrimSpace(request), Base: st.Base}
+	if err := l.reopen(ctx, &r); err != nil {
+		return Reopened{}, err
 	}
-	return picked, nil
+	return r, nil
 }
 
-func (l *Loop) reopen(ctx context.Context, picked []review.Finding) error {
+func (l *Loop) reopen(ctx context.Context, r *Reopened) error {
 	st := l.st
 	if st.PR == nil {
 		return fmt.Errorf("run %s has no pull request", st.Handle())
@@ -166,6 +211,15 @@ func (l *Loop) reopen(ctx context.Context, picked []review.Finding) error {
 	if pr.HeadRefOid != st.Reviewed {
 		return fmt.Errorf("%s's head is %s, and round %d's review read %s: a fix starts from the code that review read. kingpin review %d starts a new run on the PR as it is now",
 			st.PR.URL, short(pr.HeadRefOid), st.Round, short(st.Reviewed), st.PR.Number)
+	}
+	// A pull request that ended ready can conflict with its base branch
+	// since: a person reopens it to have the lead merge the base in.
+	if r.Conflict, err = l.conflict(ctx, sleepFor); err != nil {
+		return err
+	}
+	if len(r.Picked) == 0 && r.Request == "" && r.Conflict == "" {
+		return fmt.Errorf("there is nothing for the lead to do: you picked no finding of round %d's review and asked for nothing, and %s merges cleanly into %s. "+
+			"Say what the lead is to do: what you type after :fix, or --message with kingpin resume --fix none", st.Round, st.PR.URL, st.Base)
 	}
 	_, statErr := os.Stat(st.Worktree)
 	made := statErr != nil
@@ -193,14 +247,17 @@ func (l *Loop) reopen(ctx context.Context, picked []review.Finding) error {
 	if err != nil {
 		return err
 	}
-	ids := make([]string, len(picked))
-	for i, f := range picked {
-		ids[i] = f.ID
+	var ids []string
+	for _, f := range r.Picked {
+		ids = append(ids, f.ID)
 	}
 	l.mu.Lock()
 	st.Status, st.Ended, st.Ready = run.Stopped, time.Time{}, false
-	st.Reason = fmt.Sprintf("reopened to fix %s, which a person picked from round %d's review", strings.Join(ids, ", "), st.Round)
-	st.Picked = ids
+	st.Reason = "reopened by a person: the lead " + r.String()
+	st.Picked, st.Request, st.Conflict = ids, nil, r.Conflict
+	if r.Request != "" {
+		st.Request = &run.Request{Round: st.Round, Text: r.Request}
+	}
 	st.Step, st.FixBase, st.Failing = StepFix, st.Reviewed, nil
 	st.Turn, st.CleanAsked = nil, false
 	st.LeadInput = l.withSet(l.fixPrompt(rev, review.Decide(rev, nil, st.Limits.BlockOn)))
@@ -210,8 +267,21 @@ func (l *Loop) reopen(ctx context.Context, picked []review.Finding) error {
 		return err
 	}
 	l.moveTo(func(p *place) { *p = place{step: StepFix, round: st.Round} })
-	l.event(harness.Event{Kind: KindReopened, Text: fmt.Sprintf("a person picked %s from round %d's review, below --block-on %s, for the lead to fix",
-		ListFindings(picked), st.Round, st.Limits.BlockOn)})
+	var what []string
+	if len(r.Picked) > 0 {
+		what = append(what, fmt.Sprintf("picked %s from round %d's review, below --block-on %s", ListFindings(r.Picked), st.Round, st.Limits.BlockOn))
+	}
+	if r.Request != "" {
+		what = append(what, "asked: "+oneLine(r.Request))
+	}
+	text := "a person reopened the run for the lead"
+	if len(what) > 0 {
+		text = "a person " + strings.Join(what, "; and ")
+	}
+	if r.Conflict != "" {
+		text += fmt.Sprintf("; %s conflicts with %s at %s, so the lead merges it in", st.PR.URL, st.Base, short(r.Conflict))
+	}
+	l.event(harness.Event{Kind: KindReopened, Text: text})
 	if made {
 		l.info("made the worktree %s again, on origin's %s at %s", st.Worktree, st.Branch, short(head))
 	}

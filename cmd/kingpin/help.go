@@ -157,7 +157,10 @@ var pages = map[string]page{
 			"with the same one, it reads the same review and stops again.\n\n" +
 			"After a ready verdict, --fix reopens the run, and its lead fixes findings " +
 			"of the last review that rank below the gate: <findings> is a list of " +
-			"finding IDs, such as R2-F3, and severities, such as low or nit, or all. " +
+			"finding IDs, such as R2-F3, and severities, such as low or nit, or all, " +
+			"or none. --message says what else the lead is to do, and the lead " +
+			"answers for it. When the PR now conflicts with its base branch, the lead " +
+			"merges the base in, and needs neither findings nor a message for that. " +
 			"The PR must be open and still at the commit that review read. A review " +
 			"of the fix follows, at the run's --block-on.",
 		groups: []group{
@@ -171,6 +174,7 @@ var pages = map[string]page{
 			"kingpin resume --run K7QX",
 			`kingpin resume --run 123-fix-login --max-rounds 5 --message "Go on"`,
 			"kingpin resume --run K7QX --fix R2-F3,R2-F5",
+			`kingpin resume --run K7QX --fix none --message "Keep the old flag as an alias"`,
 		},
 		exits: true,
 	},

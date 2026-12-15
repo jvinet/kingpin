@@ -184,7 +184,7 @@ func cmdResume(ctx context.Context, args []string) int {
 	lf.add(fs)
 	runID := fs.String("run", "", runUsage)
 	message := fs.String("message", "", "A message at the top of the lead's next turn")
-	fix := fs.String("fix", "", "Reopen a ready run to fix these findings")
+	fix := fs.String("fix", "", "Reopen a ready run, to fix these findings or none")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return parsed(err)
@@ -194,7 +194,7 @@ func cmdResume(ctx context.Context, args []string) int {
 	}
 	reopen := setFlags(fs)["fix"]
 	if reopen && strings.TrimSpace(*fix) == "" {
-		return usageError("resume", "--fix takes the findings to fix: IDs such as R2-F3, a severity such as low, or all")
+		return usageError("resume", "--fix takes the findings to fix: IDs such as R2-F3, a severity such as low, all, or none")
 	}
 	dir, err := findRun(*runID)
 	if err != nil {
@@ -216,7 +216,8 @@ func cmdResume(ctx context.Context, args []string) int {
 		case st.Merged != nil:
 			// Its reason says it is merged: nothing goes on with it.
 		case st.Ready:
-			hint = fmt.Sprintf("; kingpin resume --run %s --fix <findings> reopens it, for its lead to fix findings of its last review", st.Handle())
+			hint = fmt.Sprintf("; kingpin resume --run %s --fix <findings|none> --message <what to do> reopens it, "+
+				"for its lead to fix findings of its last review, do what you ask, or merge %s in when the PR conflicts with it", st.Handle(), st.Base)
 		case st.PR != nil:
 			hint = fmt.Sprintf("; kingpin review %d starts a new run on its PR", st.PR.Number)
 		}
@@ -244,18 +245,19 @@ func cmdResume(ctx context.Context, args []string) int {
 	gh := &github.Client{Slug: st.Slug}
 	if reopen {
 		// Reopen writes the run, with the limits above, once its checks
-		// pass, and changes nothing when they do not.
-		picked, err := flow.Reopen(ctx, dir, st, flow.Defaults(gh), flow.SplitPicks(*fix))
+		// pass, and changes nothing when they do not. The message is the
+		// person's request, which the lead answers for in its fix.
+		r, err := flow.Reopen(ctx, dir, st, flow.Defaults(gh), flow.SplitPicks(*fix), *message)
 		if err != nil {
 			lock.Release()
 			return errf("resume", "%v", err)
 		}
-		fmt.Printf("kingpin: reopened run %s: its lead fixes %s, from round %d's review\n", st.Handle(), flow.ListFindings(picked), st.Round)
+		fmt.Printf("kingpin: reopened run %s after round %d's review: its lead %s\n", st.Handle(), st.Round, r)
 	} else if err := dir.Save(st); err != nil {
 		lock.Release()
 		return errf("resume", "%v", err)
 	}
-	if strings.TrimSpace(*message) != "" {
+	if !reopen && strings.TrimSpace(*message) != "" {
 		if err := dir.Post(run.Message{Kind: run.MsgSteer, To: profile.Lead, Text: *message}); err != nil {
 			lock.Release()
 			return errf("resume", "%v", err)
@@ -530,8 +532,10 @@ func (f *foreground) start(l *flow.Loop) {
 	}()
 }
 
-// fix reopens the run for the findings a person picked in the view, after
-// a ready verdict, and runs a new loop on it. It says what it did.
+// fix reopens the run after a ready verdict, for the findings a person
+// picked in the view, by their IDs, and for their message, which is a request
+// the lead answers for, and runs a new loop on it. No IDs picks no finding.
+// It says what it did.
 func (f *foreground) fix(ids []string, message string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -545,16 +549,15 @@ func (f *foreground) fix(ids []string, message string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	picked, err := flow.Reopen(f.ctx, f.dir, st, f.deps, ids)
+	words := ids
+	if len(words) == 0 {
+		words = []string{"none"}
+	}
+	r, err := flow.Reopen(f.ctx, f.dir, st, f.deps, words, message)
 	if err != nil {
 		return "", err
 	}
-	said := fmt.Sprintf("Reopened the run: the lead fixes %s.", flow.ListFindings(picked))
-	if message != "" {
-		if err := f.dir.Post(run.Message{Kind: run.MsgSteer, To: profile.Lead, Text: message}); err != nil {
-			said += fmt.Sprintf(" Your message was not sent: %v.", err)
-		}
-	}
+	said := fmt.Sprintf("Reopened the run: the lead %s.", r)
 	l, err := flow.New(f.dir, f.deps)
 	if err != nil {
 		return "", fmt.Errorf("the run is reopened, and its loop did not start: %w; kingpin resume --run %s goes on with it", err, st.Handle())

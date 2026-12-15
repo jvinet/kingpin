@@ -817,8 +817,9 @@ func names(checks []review.CheckRun) []string {
 }
 
 // fixedCheck checks a fixed status for items, the failing checks, findings
-// and the conflict that a fix is for. describable are the items among them
-// that can be fixed in the description alone: the findings.
+// and the rest that a fix is for. describable are the items among them that
+// can be fixed in the description alone: the findings, and a person's
+// request.
 func (l *Loop) fixedCheck(ctx context.Context, items, describable []string) func(status.Reply) []string {
 	return func(r status.Reply) []string {
 		fs, p := status.CheckFixed(r, items, l.commits(ctx))
@@ -886,15 +887,22 @@ func (l *Loop) fix(ctx context.Context) error {
 	}
 	items = append(items, names(l.st.Failing)...)
 	purpose := fmt.Sprintf("fix round %d's findings (%s), and end with fixed", l.st.Round, strings.Join(items, ", "))
+	describable := findings
+	if l.requestNow() {
+		items = append(items, ItemRequest)
+		describable = append(slices.Clip(describable), ItemRequest)
+	}
 	if l.st.Conflict != "" {
 		items = append(items, ItemConflict)
+	}
+	if l.requestNow() || l.st.Conflict != "" {
 		purpose = fmt.Sprintf("fix what round %d left (%s), and end with fixed", l.st.Round, strings.Join(items, ", "))
 	}
 	r, err := l.leadLoop(ctx, leadStep{
 		step:     StepFix,
 		terminal: status.Fixed,
 		purpose:  purpose,
-		check:    l.fixedCheck(ctx, items, findings),
+		check:    l.fixedCheck(ctx, items, describable),
 	})
 	if err != nil {
 		return err
@@ -907,6 +915,8 @@ func (l *Loop) fix(ctx context.Context) error {
 	switch {
 	case len(picked) > 0:
 		title = fmt.Sprintf("kingpin: fixes for the findings a person picked from round %d's review", l.st.Round)
+	case l.requestNow():
+		title = fmt.Sprintf("kingpin: a fix for what a person asked after round %d's review", l.st.Round)
 	case l.st.Conflict != "" && len(rev.Blocking(l.st.Limits.BlockOn)) == 0:
 		title = fmt.Sprintf("kingpin: a merge of %s after round %d's review", l.st.Base, l.st.Round)
 	}
@@ -962,16 +972,22 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 		l.st.Done = done
 	}
 	if !pushed && !inDescription && l.st.RoundReviewed && l.st.Verdict == readyLabel {
-		// A fix of findings a person picked after a ready verdict, which
-		// the lead rejected: the code is as the ready review read it. A
-		// conflict cannot come here: its entry needs a commit that merges
+		// A fix of what a person picked or asked for after a ready verdict,
+		// which the lead rejected: the code is as the ready review read it.
+		// A conflict cannot come here: its entry needs a commit that merges
 		// the base branch in.
 		l.st.Turn, l.st.CleanAsked, l.st.LeadInput, l.st.FixBase = nil, false, "", ""
 		if err := l.save(); err != nil {
 			return err
 		}
-		return &End{Ready: true, Reason: fmt.Sprintf("ready to merge: %s, round %d%s; the lead's fix of the findings a person picked made no commit (%s rejected)",
-			l.prURL(), l.st.Round, l.briefs(), plural(len(items), "item", "items"))}
+		what := "the findings a person picked"
+		if !slices.ContainsFunc(items, func(it string) bool { return it != ItemRequest }) {
+			what = "what a person asked"
+		} else if slices.Contains(items, ItemRequest) {
+			what += " and what they asked"
+		}
+		return &End{Ready: true, Reason: fmt.Sprintf("ready to merge: %s, round %d%s; the lead's fix of %s made no commit (%s rejected)",
+			l.prURL(), l.st.Round, l.briefs(), what, plural(len(items), "item", "items"))}
 	}
 	if !pushed && !inDescription {
 		l.st.Turn, l.st.CleanAsked = nil, false
@@ -1086,7 +1102,7 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 		prompt: review.Prompt(review.PromptInput{
 			PR: l.st.PR.Number, URL: l.st.PR.URL, Round: round, Branch: l.st.Branch,
 			BaseSHA: l.baseRef(), HeadSHA: l.st.Reviewed, Issue: l.issueRef(), Files: files,
-			Checks: checks, Previous: prev, BlockOn: l.st.Limits.BlockOn,
+			Checks: checks, Previous: prev, BlockOn: l.st.Limits.BlockOn, Request: l.requestBefore(round),
 		}),
 		check: func(r status.Reply) []string {
 			_, p, _ := review.Check(r, rctx)
@@ -1160,6 +1176,15 @@ func (l *Loop) previousFixed(round int) []review.Finding {
 		}
 	}
 	return out
+}
+
+// requestBefore is what a person asked the lead after the review before
+// round's, or "": the fix since that review did it.
+func (l *Loop) requestBefore(round int) string {
+	if r := l.st.Request; r != nil && r.Round == round-1 {
+		return r.Text
+	}
+	return ""
 }
 
 func (l *Loop) issueRef() string {

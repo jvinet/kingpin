@@ -220,6 +220,11 @@ type State struct {
 	// they count only in the fix of that round and in the next review's
 	// ledger.
 	Picked []string `json:"picked,omitempty"`
+	// Request is what a person asked the lead to do as they reopened a run
+	// that ended ready: the text typed after :fix, or --message with
+	// `kingpin resume --fix`. The lead answers for it in its fix, as the
+	// item "request", and the next review is told of it.
+	Request *Request `json:"request,omitempty"`
 	// Conflict is the commit of the base branch that the PR conflicts with,
 	// as kingpin fetched it from origin, while the fix that merges it in is
 	// still to be pushed. The lead answers for it as the item "conflict".
@@ -232,6 +237,12 @@ type State struct {
 	Decisions []Decision               `json:"decisions,omitempty"`
 	Queued    map[string][]string      `json:"queued,omitempty"` // role -> messages for its next prompt
 	Usage     map[string]harness.Usage `json:"usage,omitempty"`  // role -> totals
+}
+
+// Request is what a person asked the lead to do after a ready verdict.
+type Request struct {
+	Round int    `json:"round"` // the round of the ready review
+	Text  string `json:"text"`
 }
 
 // Session is one role's harness session.

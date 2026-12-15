@@ -54,7 +54,7 @@ func TestMergeMergesTheCommitTheReviewRead(t *testing.T) {
 		if _, err := Merge(t.Context(), d, st, w.deps()); err == nil || !strings.Contains(err.Error(), "PR is merged") {
 			t.Errorf("a second merge: %v", err)
 		}
-		if _, err := Reopen(t.Context(), d, st, w.deps(), []string{"low"}); err == nil || !strings.Contains(err.Error(), "is merged ("+pr.URL+"), so there is nothing to reopen") {
+		if _, err := Reopen(t.Context(), d, st, w.deps(), []string{"low"}, ""); err == nil || !strings.Contains(err.Error(), "is merged ("+pr.URL+"), so there is nothing to reopen") {
 			t.Errorf("a reopen after the merge: %v", err)
 		}
 		if n := len(w.gh.mergeCalls()); n != 1 || w.restored != 0 {
@@ -103,6 +103,8 @@ func TestMergeRefuses(t *testing.T) {
 				w.repo.commit("fix: by hand")
 				_ = w.repo.Push(context.Background(), w.repo.branch)
 			}},
+		{name: "conflicting", err: "conflicts with main, so GitHub cannot merge it: :fix reopens the run, the lead merges main in",
+			mod: func(w *world, _ *run.State) { w.repo.origin, w.gh.conflict = sha("main moved on"), true }},
 		{name: "no method", err: "reading how to merge a PR in o/r: HTTP 502",
 			mod: func(w *world, _ *run.State) { w.gh.methodErr = errors.New("HTTP 502") }},
 		{name: "GitHub refuses", err: "the base branch policy prohibits the merge", merges: 1,

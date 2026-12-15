@@ -65,6 +65,9 @@ func (l *Loop) merge(ctx context.Context) (string, error) {
 	case pr.HeadRefOid != st.Reviewed:
 		return "", fmt.Errorf("%s's head is %s, and round %d's review read %s: kingpin merges only the code a review found ready. kingpin review %d starts a new run on the PR as it is now",
 			st.PR.URL, short(pr.HeadRefOid), st.Round, short(st.Reviewed), st.PR.Number)
+	case strings.EqualFold(pr.Mergeable, github.Conflicting):
+		return "", fmt.Errorf("%s conflicts with %s, so GitHub cannot merge it: :fix reopens the run, the lead merges %s in, and a review of the merge follows",
+			st.PR.URL, st.Base, st.Base)
 	}
 	method, err := gh.MergeMethod(ctx)
 	if err != nil {

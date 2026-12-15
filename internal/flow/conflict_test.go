@@ -39,6 +39,189 @@ func commentOf(w *world, mark string) string {
 	return ""
 }
 
+// After a ready verdict, a person reopens the run with no finding picked and
+// a request of their own. The lead's fix answers for it as the item
+// "request", the findings below the gate stay as they are, and the next
+// review is told what the person asked.
+func TestReopenDoesWhatAPersonAsked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.agent.untested = map[int][]review.Untested{2: {{Path: "a.go", Line: 9, What: "the retry path", Why: "no input reaches it"}}}
+		d, st := readyRun(t, w)
+		pushes, reviews := w.repo.pushes, len(w.prompts["reviewer"])
+
+		const asked = "Keep the old flag as an alias.\nSay so in the help."
+		r, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "  "+asked+"\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Picked != nil || r.Request != asked || r.Conflict != "" || r.String() != "does what you asked" {
+			t.Errorf("reopened %+v: %q", r, r)
+		}
+		st = w.state(d)
+		if st.Status != run.Stopped || st.Step != StepFix || st.Picked != nil || st.Request == nil ||
+			*st.Request != (run.Request{Round: 2, Text: asked}) || st.Conflict != "" {
+			t.Errorf("reopened: %s, step %s, picked %v, request %+v, conflict %q", st.Status, st.Step, st.Picked, st.Request, st.Conflict)
+		}
+		if re := eventsOf(t, d, KindReopened); len(re) != 1 || re[0].Text != "a person asked: Keep the old flag as an alias. Say so in the help." {
+			t.Errorf("reopen events: %+v", re)
+		}
+
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("after the fix: %s in round %d: %s", st.Status, st.Round, st.Reason)
+		}
+		if w.repo.pushes != pushes+1 || len(w.prompts["reviewer"]) != reviews+1 {
+			t.Errorf("pushes %d (was %d), reviews %d (was %d)", w.repo.pushes, pushes, len(w.prompts["reviewer"]), reviews)
+		}
+		fix := leadPrompt(t, w, "## Step: do what a person asked (round 2)")
+		for _, want := range []string{
+			"asked you for this:\n\n> Keep the old flag as an alias.\n> Say so in the help.\n",
+			"for it as the item `request`.",
+			"The person left these findings as they are. Do not fix them:\n\n- R2-F1 [low] `a.go:5`",
+			requestRules,
+			"Then end your turn with `fixed`: one entry for `request`.",
+		} {
+			if !strings.Contains(fix, want) {
+				t.Errorf("the fix prompt lacks %q:\n%s", want, fix)
+			}
+		}
+		for _, not := range []string{"the retry path", "picked these", "block the merge", "kingpin has fetched"} {
+			if strings.Contains(fix, not) {
+				t.Errorf("the fix prompt has %q:\n%s", not, fix)
+			}
+		}
+		if c := commentOf(w, "round=2 kind=fix-"); !strings.Contains(c, "## kingpin: a fix for what a person asked after round 2's review") || !strings.Contains(c, "| request | fixed in") {
+			t.Errorf("fix comment:\n%s", c)
+		}
+		rp := w.prompts["reviewer"][reviews]
+		if !strings.Contains(rp, "After round 2's review found the pull request ready, a person asked its author\nfor this, and the fix since then is the author's answer:\n\n> Keep the old flag as an alias.\n> Say so in the help.\n") {
+			t.Errorf("round 3's review prompt does not hold the request:\n%s", rp)
+		}
+		if strings.Contains(rp, "**Ledger.**") {
+			t.Errorf("round 3's review prompt has a ledger, and no finding was picked:\n%s", rp)
+		}
+	})
+}
+
+// A request the lead rejects leaves the code as the ready review read it: the
+// run ends ready again, and the fix comment carries the rejection.
+func TestARejectedRequestEndsReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		pushes, reviews := w.repo.pushes, len(w.prompts["reviewer"])
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && strings.Contains(prompt, "asked you for this:") {
+				return reply("An alias would hide the rename.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{{Item: ItemRequest, Rejected: "the old flag never shipped"}}}), false, true
+			}
+			return "", false, false
+		}
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "Keep the old flag as an alias."); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 2 || !strings.HasSuffix(st.Reason, "; the lead's fix of what a person asked made no commit (1 item rejected)") {
+			t.Fatalf("%s in round %d (ready %v): %s", st.Status, st.Round, st.Ready, st.Reason)
+		}
+		if w.repo.pushes != pushes || len(w.prompts["reviewer"]) != reviews {
+			t.Errorf("pushes %d (was %d), reviews %d (was %d)", w.repo.pushes, pushes, len(w.prompts["reviewer"]), reviews)
+		}
+		if c := commentOf(w, "round=2 kind=fix-"); !strings.Contains(c, "| request | rejected: the old flag never shipped") {
+			t.Errorf("fix comment:\n%s", c)
+		}
+	})
+}
+
+// A request can be about the description alone, which the lead cannot edit:
+// its fix is there, kingpin writes the description again, and the next
+// review reads it, though no commit was pushed.
+func TestARequestFixedInTheDescription(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		reviews := len(w.prompts["reviewer"])
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && strings.Contains(prompt, "asked you for this:") {
+				return reply("Said so.", status.FixedStatus{Status: "fixed",
+					Fixes:   []status.Fix{{Item: ItemRequest, Description: true}},
+					Summary: "Makes X work. The old flag stays as an alias."}), false, true
+			}
+			return "", false, false
+		}
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "Say in the description that the old flag stays."); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("%s in round %d: %s", st.Status, st.Round, st.Reason)
+		}
+		if rj := eventsOf(t, d, KindRejected); len(rj) != 0 {
+			t.Errorf("rejected: %+v", rj)
+		}
+		if pr, _ := w.gh.PR(t.Context(), w.gh.prs[0].Number); !strings.Contains(pr.Body, "The old flag stays as an alias.") {
+			t.Errorf("the description:\n%s", pr.Body)
+		}
+		if len(w.prompts["reviewer"]) != reviews+1 {
+			t.Errorf("%d reviews after the fix, want 1", len(w.prompts["reviewer"])-reviews)
+		}
+	})
+}
+
+// After a ready verdict, another PR merges into main and this one conflicts
+// with it. A reopen with nothing picked and nothing asked finds the conflict
+// on GitHub, fetches main, and the lead merges it in; the review of the merge
+// finds the PR ready again.
+func TestReopenMergesTheBaseInWhenThePRConflicts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		moveMain(w)
+		reviews := len(w.prompts["reviewer"])
+
+		r, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Conflict != mainMoved || r.String() != "merges main in, which the PR conflicts with" || w.repo.fetches != 1 {
+			t.Errorf("reopened %+v: %q, fetches %d", r, r, w.repo.fetches)
+		}
+		st = w.state(d)
+		if st.Conflict != mainMoved || st.Request != nil || st.Step != StepFix {
+			t.Errorf("reopened: conflict %q, request %+v, step %s", st.Conflict, st.Request, st.Step)
+		}
+		if re := eventsOf(t, d, KindReopened); len(re) != 1 || !strings.Contains(re[0].Text, "conflicts with main at "+mainMoved[:10]+", so the lead merges it in") {
+			t.Errorf("reopen events: %+v", re)
+		}
+
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 || st.Conflict != "" {
+			t.Fatalf("after the merge: %s in round %d, conflict %q: %s", st.Status, st.Round, st.Conflict, st.Reason)
+		}
+		fix := leadPrompt(t, w, "## Step: merge origin/main in (round 2)")
+		for _, want := range []string{
+			"conflicts with its base branch, main, which is now at " + mainMoved[:10],
+			"kingpin has fetched origin/main. Merge it in with `git merge origin/main`",
+			"Do not rebase",
+			"The person left these findings as they are. Do not fix them:",
+			"Then end your turn with `fixed`: one entry for `conflict`.",
+		} {
+			if !strings.Contains(fix, want) {
+				t.Errorf("the fix prompt lacks %q:\n%s", want, fix)
+			}
+		}
+		if strings.Contains(fix, "asked you for this") {
+			t.Errorf("the fix prompt holds a request:\n%s", fix)
+		}
+		if c := commentOf(w, "round=2 kind=fix-"); !strings.Contains(c, "## kingpin: a merge of main after round 2's review") || !strings.Contains(c, "| conflict | fixed in") {
+			t.Errorf("fix comment:\n%s", c)
+		}
+		if len(w.prompts["reviewer"]) != reviews+1 {
+			t.Errorf("%d reviews after the merge, want 1", len(w.prompts["reviewer"])-reviews)
+		}
+	})
+}
+
 // A PR that conflicts with main as its checks are due goes to the lead at
 // once: GitHub runs no pull_request checks on it, so there are none to wait
 // for. The lead merges main in, and the run goes on to its checks and

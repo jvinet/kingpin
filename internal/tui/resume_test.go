@@ -209,7 +209,7 @@ func TestResumeRefuses(t *testing.T) {
 	f := newFixture(t).shipRun()
 	a, calls := resumeApp(t, f, nil)
 	a.Update(loopDoneMsg{})
-	if msg := colon(a, "resume"); msg != "run K7QX has ended ready to merge: :fix picks findings of its last review to fix" {
+	if msg := colon(a, "resume"); msg != "run K7QX has ended ready to merge: :fix reopens it, for its lead to fix findings of its last review, do what you ask, or merge main in" {
 		t.Errorf("a ready run: %q", msg)
 	}
 	f.st.Ready, f.st.Reason = false, "canceled by a person"

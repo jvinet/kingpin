@@ -604,11 +604,15 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	var b strings.Builder
 	blockOn := l.st.Limits.BlockOn
 	picked := l.pickedIn(rev)
-	// A person who picked findings decided what this fix is for.
-	decided := len(picked) > 0
+	// A person reopened the run after a ready verdict, and so decided what
+	// this fix is for: the findings they picked, what they asked, and the
+	// merge of the base branch when the pull request conflicts with it.
+	decided := l.st.RoundReviewed && l.st.Verdict == readyLabel
 	title := "fix the review's findings"
 	switch {
 	case len(v.Blocking) > 0 || len(picked) > 0:
+	case l.requestNow():
+		title = "do what a person asked"
 	case l.st.Conflict != "":
 		title = "merge " + l.baseRef() + " in"
 	}
@@ -634,6 +638,9 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	}
 	if len(v.Failing) > 0 {
 		b.WriteString("\nThese checks fail on that commit:\n\n" + checkList(v.Failing) + "\n")
+	}
+	if l.requestNow() {
+		b.WriteString("\n" + l.requestBlock() + "\n")
 	}
 	if l.st.Conflict != "" {
 		b.WriteString("\n" + l.conflictBlock() + "\n")
@@ -671,6 +678,8 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 		rules = review.PickedFixRules(l.baseRef())
 	case len(v.Blocking) > 0:
 		rules = review.FixRules(l.baseRef(), blockOn)
+	case l.requestNow():
+		rules = requestRules
 	}
 	if rules != "" {
 		b.WriteString("\n" + rules + "\n")
@@ -687,8 +696,10 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	if len(v.Failing) > 0 {
 		entries = append(entries, "one for each failing check, by its name")
 	}
-	if l.st.Conflict != "" {
-		entries = append(entries, "one for `"+ItemConflict+"`")
+	for _, it := range []string{ItemRequest, ItemConflict} {
+		if (it == ItemRequest && l.requestNow()) || (it == ItemConflict && l.st.Conflict != "") {
+			entries = append(entries, "one for `"+it+"`")
+		}
 	}
 	if len(entries) > 0 && !strings.HasPrefix(entries[0], "one entry") {
 		entries[0] = "one entry" + strings.TrimPrefix(entries[0], "one")
@@ -697,6 +708,14 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 		".\n\n" + l.fixedShape(StepFix) + "\n\n" + l.fixAlso())
 	return b.String()
 }
+
+// requestRules are the rules of a fix that does only what a person asked.
+const requestRules = `- Change only what the request asks for and what that change needs. Do not
+  restructure, rename, extend or improve anything else.
+- Give each code path you add or change a test that fails when it is broken.
+- Before you commit, re-read every comment, docstring, doc line, message and
+  commit-message sentence you added or changed, and check each claim against
+  the code as it now stands.`
 
 // joinEntries joins what a fixed status must hold, as a sentence.
 func joinEntries(e []string) string {

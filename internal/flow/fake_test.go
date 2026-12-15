@@ -792,7 +792,7 @@ func (sc *script) noteStep(prompt string) {
 		text = m[1] + "\n" + prompt
 	}
 	for _, s := range []string{"Step: Clarify", "Clarify:", "Step: Implement", "Implement:", "Step: fix the review's findings", "findings (",
-		"Step: merge origin/main in", "fix what round", "merge origin/main in to resolve",
+		"Step: do what a person asked", "Step: merge origin/main in", "fix what round", "merge origin/main in to resolve",
 		"Step: fix failing checks", "failing checks (", "the failing checks and the conflict"} {
 		if strings.Contains(text, s) {
 			sc.step = s
@@ -844,7 +844,7 @@ func (sc *script) lead(prompt string) string {
 		return reply("Done.", status.DoneStatus{Status: "done", Title: "feat: X", Summary: "Makes X work.",
 			Requirements: []status.Requirement{{Requirement: "X works", Commits: cs, Test: "TestX"}},
 			CodePaths:    new(3), Untested: []status.Untested{}})
-	case "Step: fix the review's findings", "findings (", "Step: merge origin/main in", "fix what round", "merge origin/main in to resolve":
+	case "Step: fix the review's findings", "findings (", "Step: do what a person asked", "Step: merge origin/main in", "fix what round", "merge origin/main in to resolve":
 		if r := roundRE.FindStringSubmatch(text); r != nil {
 			sc.fixRound = r[1]
 		}
@@ -916,10 +916,15 @@ func (sc *script) lead(prompt string) string {
 	panic("the fake lead cannot tell its step from: " + prompt)
 }
 
-// extras answers for a conflict with the base branch, when a fix's prompt,
-// or its purpose, names it, with a merge of origin/main.
+// extras answers for a person's request and for a conflict with the base
+// branch, when a fix's prompt, or its purpose, names them: the request with a
+// commit of its own, the conflict with a merge of origin/main.
 func (sc *script) extras(text string) []status.Fix {
 	var fixes []status.Fix
+	if strings.Contains(text, "asked you for this:") || strings.Contains(text, ItemRequest+", ") || strings.Contains(text, ", "+ItemRequest+")") {
+		c := sc.w.repo.commit("fix: what the person asked, round " + sc.fixRound)
+		fixes = append(fixes, status.Fix{Item: ItemRequest, Commit: c[:10]})
+	}
 	if strings.Contains(text, "kingpin has fetched") || strings.Contains(text, "("+ItemConflict+")") || strings.Contains(text, ", "+ItemConflict+")") {
 		fixes = append(fixes, status.Fix{Item: ItemConflict, Commit: sc.w.repo.mergeOrigin()[:10]})
 	}

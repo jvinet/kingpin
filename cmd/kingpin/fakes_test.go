@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -124,22 +125,7 @@ func fakeReply(role, prompt string) (string, error) {
 		rev.ClaimsChecked, rev.ClaimsWrong, rev.CodePaths = &n, &z, &n
 		return reply("Read every hunk; nothing blocks.", rev), nil
 	case role == "lead" && leadStep(prompt) == "fix":
-		// The fix of each finding the prompt asks for: the full stop.
-		if err := os.WriteFile("feature.txt", []byte("the feature.\n"), 0o600); err != nil {
-			return "", err
-		}
-		if _, err := runGit("commit", "--quiet", "-am", "fix: end the line with a full stop"); err != nil {
-			return "", err
-		}
-		sha, err := runGit("rev-parse", "--short=10", "HEAD")
-		if err != nil {
-			return "", err
-		}
-		var fixes []status.Fix
-		for _, id := range toFix.FindAllStringSubmatch(prompt, -1) {
-			fixes = append(fixes, status.Fix{Item: id[1], Commit: strings.TrimSpace(sha)})
-		}
-		return reply("Fixed.", status.FixedStatus{Status: "fixed", Fixes: fixes}), nil
+		return fakeFix(prompt)
 	case role == "lead" && leadStep(prompt) == "implement":
 		if err := os.WriteFile("feature.txt", []byte("the feature\n"), 0o600); err != nil {
 			return "", err
@@ -169,11 +155,65 @@ var (
 	toFix       = regexp.MustCompile(`(?m)^- (R\d+-F\d+) \[`)
 )
 
+// fakeFix is the lead's fix. A finding the prompt asks it to fix, and a
+// request, get the full stop. A conflict with main gets a merge of
+// origin/main, whose conflicts it settles with the PR's side.
+func fakeFix(prompt string) (string, error) {
+	head := func() (string, error) {
+		sha, err := runGit("rev-parse", "--short=10", "HEAD")
+		return strings.TrimSpace(sha), err
+	}
+	// The findings to fix are above the list of those to leave.
+	asked := prompt
+	for _, end := range []string{"\nThe person left these findings", "\nThese findings rank below the gate"} {
+		asked, _, _ = strings.Cut(asked, end)
+	}
+	var fixes []status.Fix
+	if strings.Contains(prompt, "Merge it in with `git merge origin/main`") {
+		if _, err := runGit("merge", "--no-edit", "origin/main"); err != nil {
+			if _, err := runGit("checkout", "--ours", "--", "."); err != nil {
+				return "", err
+			}
+			if _, err := runGit("commit", "--quiet", "-am", "Merge origin/main"); err != nil {
+				return "", err
+			}
+		}
+		sha, err := head()
+		if err != nil {
+			return "", err
+		}
+		fixes = append(fixes, status.Fix{Item: "conflict", Commit: sha})
+	}
+	ids := toFix.FindAllStringSubmatch(asked, -1)
+	request := strings.Contains(prompt, "as the item `request`")
+	if len(ids) > 0 || request {
+		if err := os.WriteFile("feature.txt", []byte("the feature.\n"), 0o600); err != nil {
+			return "", err
+		}
+		if _, err := runGit("commit", "--quiet", "-am", "fix: end the line with a full stop"); err != nil {
+			return "", err
+		}
+		sha, err := head()
+		if err != nil {
+			return "", err
+		}
+		for _, id := range ids {
+			fixes = append(fixes, status.Fix{Item: id[1], Commit: sha})
+		}
+		if request {
+			fixes = append(fixes, status.Fix{Item: "request", Commit: sha})
+		}
+	}
+	return reply("Fixed.", status.FixedStatus{Status: "fixed", Fixes: fixes}), nil
+}
+
 // leadStep tells the lead's step from its prompt: a step's own prompt, or a
 // continuation that restates what the turn is for.
 func leadStep(prompt string) string {
 	switch {
-	case strings.Contains(prompt, "## Step: fix the review's findings"):
+	case strings.Contains(prompt, "## Step: fix the review's findings"),
+		strings.Contains(prompt, "## Step: do what a person asked"),
+		strings.Contains(prompt, "## Step: merge origin/main in"):
 		return "fix"
 	case strings.Contains(prompt, "## Step: Implement"), strings.Contains(prompt, "for: Implement:"):
 		return "implement"
@@ -287,7 +327,25 @@ func prJSON(p *ghPR) map[string]any {
 		"title": p.Title, "body": p.Body, "state": state,
 		"headRefName": p.Head, "headRefOid": originRev(p.Head), "baseRefName": p.Base, "baseRefOid": originRev(p.Base),
 		"isCrossRepository": false, "changedFiles": 1, "closingIssuesReferences": []any{}, "mergeCommit": merge,
+		"mergeable": mergeable(p),
 	}
+}
+
+// mergeable is GitHub's answer to whether an open PR merges into its base:
+// CONFLICTING when a merge of origin's two branches has a conflict.
+func mergeable(p *ghPR) string {
+	if p.Merged != "" {
+		return "UNKNOWN"
+	}
+	err := exec.Command("git", "--git-dir", os.Getenv("FAKE_ORIGIN"), "merge-tree", "--write-tree", "refs/heads/"+p.Base, "refs/heads/"+p.Head).Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return "MERGEABLE"
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return "CONFLICTING"
+	}
+	return "UNKNOWN"
 }
 
 // fakeMerge squash-merges a PR on origin, as GitHub does with

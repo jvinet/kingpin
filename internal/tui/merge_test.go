@@ -61,7 +61,7 @@ func TestMergeAsksThenMerges(t *testing.T) {
 		t.Errorf(":merge while the loop runs: %q", msg)
 	}
 	a.Update(loopDoneMsg{})
-	if !strings.HasPrefix(a.flash, "The run ended ready. :merge merges the PR, :fix picks findings of the last review to fix, and :q quits. Ready to merge: ") {
+	if !strings.HasPrefix(a.flash, "The run ended ready. :merge merges the PR, :fix reopens it for the lead, and :q quits. Ready to merge: ") {
 		t.Errorf("the flash when the loop returns ready: %q", a.flash)
 	}
 	shows(t, a, "The run ended ready. :merge merges the PR")

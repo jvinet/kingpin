@@ -46,9 +46,9 @@ type Options struct {
 	// runs the run, or itself when none does.
 	Cancel func() (string, error)
 	// Fix reopens a run that ended ready, in the foreground, once its loop
-	// has returned: the lead fixes the findings with these IDs, with the
-	// message at the top of its turn, and a new loop runs the run. It says
-	// what it did. Nil when the TUI runs no loop.
+	// has returned: the lead fixes the findings with these IDs, none when
+	// there are none, and does what the message asks, and a new loop runs
+	// the run. It says what it did. Nil when the TUI runs no loop.
 	Fix func(ids []string, message string) (string, error)
 	// Resume goes on with a run that has not ended, in the foreground, once
 	// its loop has returned, as kingpin resume does: with maxRounds as its
@@ -67,7 +67,7 @@ const (
 	modeAnswering // answers to the lead's questions, one per line
 	modeStopped   // a Ctrl-C stopped a turn: a message, Enter, :takeover or :cancel
 	modeExit      // a Ctrl-C with no turn running: a second one leaves
-	modeFix       // :fix picked findings: a message, or Enter, reopens the run; esc drops it
+	modeFix       // :fix picked findings, or none: a request, or Enter, reopens the run; esc drops it
 )
 
 // Panes that take keys.
@@ -143,7 +143,7 @@ type App struct {
 	running string // the role whose turn runs
 	stopped string // the role a Ctrl-C stopped
 	pending *run.Pending
-	fixing  []string // the findings :fix picked, by their IDs, while the input line asks for a message
+	fixing  []string // the findings :fix picked, by their IDs, while the input line asks for a request
 	merging bool     // :merge asked GitHub to merge, and has not heard back
 	open    []int
 	answers []run.Answer
@@ -1168,7 +1168,7 @@ func (a *App) syncInput() {
 	switch {
 	case a.mode == modeFix:
 		p = "fix> "
-		ph = "a message for the lead, or Enter on an empty line, starts the fix; esc drops it"
+		ph = "what the lead is to do, or Enter on an empty line, starts the fix; esc drops it"
 	case a.state.Status == run.Ended:
 		ph = "the run has ended"
 	case a.asking() >= 0:
@@ -1269,8 +1269,10 @@ func (a *App) takeoverCommand(role string) (string, tea.Cmd) {
 }
 
 // fixCommand picks findings of the run's last review for its lead to fix,
-// after a ready verdict, and opens the input line for a message to the lead
-// with them. In a view that runs no loop, it gives the command that does.
+// after a ready verdict, or none, and opens the input line for what else the
+// lead is to do: a request that it answers for. Whether the PR conflicts with
+// its base branch is for the reopen to find out, on GitHub. In a view that
+// runs no loop, it gives the command that does.
 func (a *App) fixCommand(words []string) (string, tea.Cmd) {
 	if a.merging {
 		return "the merge is under way", nil
@@ -1290,13 +1292,21 @@ func (a *App) fixCommand(words []string) (string, tea.Cmd) {
 		ids[i] = f.ID
 	}
 	if a.opts.Fix == nil {
-		return fmt.Sprintf("a fix needs a loop to run it: kingpin resume --run %s --fix %s", a.state.Handle(), strings.Join(ids, ",")), nil
+		pick := strings.Join(ids, ",")
+		if pick == "" {
+			pick = "none"
+		}
+		return fmt.Sprintf("a fix needs a loop to run it: kingpin resume --run %s --fix %s --message '<what the lead is to do>'", a.state.Handle(), pick), nil
 	}
 	if !a.loopDone {
 		return "the loop has not returned yet: try again in a moment", nil
 	}
 	a.mode, a.fixing = modeFix, ids
-	a.say(chrome.LevelInfo, false, "Fix %s: a message for the lead, or Enter on an empty line, reopens the run. esc drops it.", flow.ListFindings(picked))
+	if len(picked) == 0 {
+		a.say(chrome.LevelInfo, false, "Fix: type what the lead is to do. Enter on an empty line reopens the run only if the PR conflicts with %s, for the lead to merge it in. esc drops it.", a.state.Base)
+	} else {
+		a.say(chrome.LevelInfo, false, "Fix %s: type anything else the lead is to do, or press Enter on an empty line to reopen the run. esc drops it.", flow.ListFindings(picked))
+	}
 	return "", a.startTyping("")
 }
 
@@ -1374,7 +1384,7 @@ func (a *App) resumeCommand(words []string) (string, tea.Cmd) {
 	st := a.state
 	switch {
 	case st.Status == run.Ended && st.Ready:
-		return fmt.Sprintf("run %s has ended ready to merge: :fix picks findings of its last review to fix", st.Handle()), nil
+		return fmt.Sprintf("run %s has ended ready to merge: :fix reopens it, for its lead to fix findings of its last review, do what you ask, or merge %s in", st.Handle(), st.Base), nil
 	case st.Status == run.Ended:
 		return fmt.Sprintf("run %s has ended (%s), so nothing goes on with it", st.Handle(), st.Reason), nil
 	case a.opts.Foreground && !a.loopDone:
@@ -1513,7 +1523,7 @@ func (a *App) outcome() string {
 			ways = append(ways, ":merge merges the PR")
 		}
 		if a.opts.Fix != nil {
-			ways = append(ways, ":fix picks findings of the last review to fix")
+			ways = append(ways, ":fix reopens it for the lead")
 		}
 		return fmt.Sprintf("The run ended ready. %s, and :q quits. %s.", strings.Join(ways, ", "), upperFirst(st.Reason))
 	case st.Status == run.Ended && st.Ready:

@@ -500,7 +500,7 @@ lead's hand-off to the sidekick looks like this:
 | lead | `keep` | why the lead keeps the piece kingpin asked it to brief, and optionally which pieces it keeps (`pieces`) | logs the decision at once, and asks for the next piece's brief ([Delegation](#delegation)) |
 | lead | `ready` | its decisions, and with a sidekick bound, who does each piece of the plan (`work`), in the order of the work: the sidekick, or the lead, which says why it keeps the piece. The reply's text is the plan | logs who does each piece ([Delegation](#delegation)), and starts Implement |
 | lead | `done` | a PR title, a summary, the requirement map, its decisions, and what its Paths pass found: the number of code paths, and each untested one with the lead's reason | shows what the Paths pass found, and publishes ([What done means](#what-done-means)) |
-| lead | `fixed` | a map from each failing check or finding, and from a conflict with the base branch, to the commit that fixes it, to the PR's description when its fix is there, or to the reason for rejecting it; and when the description changes, its corrected summary and requirement map | pushes, corrects the description, and posts the map ([Correcting the description](#correcting-the-description)) |
+| lead | `fixed` | a map from each failing check or finding, and from a person's request or a conflict with the base branch, to the commit that fixes it, to the PR's description when its fix is there, or to the reason for rejecting it; and when the description changes, its corrected summary and requirement map | pushes, corrects the description, and posts the map ([Correcting the description](#correcting-the-description)) |
 | sidekick | `done`, `blocked` or `failed` | its commits, what it verified and how, its question when blocked | gives the reply to the lead as the report |
 | reviewer | `reviewed` | the findings with their severities, the coverage table, the `claims checked` and `code paths` counts, and every untested path, as a finding or with the reason it is not one | validates them, posts the review, computes the verdict |
 
@@ -826,33 +826,51 @@ worktree, its branch and its sessions stay, `kingpin status` shows it with the
 reason, and `kingpin resume` goes on with it, with new limits or a message for the
 lead when it is given them. Leaving a run, with a second Ctrl-C, `:q` or a closed
 terminal, is such a stop: to abandon a run, cancel it. A run that ended ready is
-the one ended run that can go on: a person can reopen it to fix findings that rank
-below the gate (see the next section), until a person merges its PR (see
+the one ended run that can go on: a person can reopen it, for its lead to fix
+findings that rank below the gate, do what the person asks, or merge the base
+branch in (see the next section), until a person merges its PR (see
 [Merging after a ready verdict](#merging-after-a-ready-verdict)).
 
-### Fixing findings below the gate after a ready verdict
+### Reopening a run after a ready verdict
 
-A ready verdict leaves every finding below `--block-on` open: at the default gate,
-the lows and the nits. A person who reads the last review may want some of them
-fixed before the merge. Before this, there were two ways, and neither was this
-one. A person fixed them outside kingpin. Or a person ran
-`kingpin review <pr> --block-on low`, which starts with a fresh review and a lead
-that did not write the code, cannot name a nit, and goes on until a review finds
-no low at all.
+A ready verdict ends the run, and the PR waits for a person, who may want more
+before the merge. A ready verdict leaves every finding below `--block-on` open: at
+the default gate, the lows and the nits, and the person may want some of them
+fixed. They may want something the issue did not ask for. And the base branch
+moves on: once another PR merges into it, this one can conflict with it, and
+GitHub cannot merge it until the base branch is merged in. Before this, a person
+did each of these outside kingpin, or ran `kingpin review <pr> --block-on low`,
+which starts with a fresh review and a lead that did not write the code, cannot
+name a nit, and goes on until a review finds no low at all.
 
-`kingpin resume --run <run> --fix <findings>` reopens a run that ended ready, and
-its lead fixes the findings the person picked from the last review. `:fix
+On 2026-12-15, magellan PR 1533's run ended ready at round 3, with no findings.
+Half an hour later another PR merged into main, and the two changed one file in
+ways that conflicted. `:fix` said `round 3's review has no findings to fix`, and
+`:resume` named `:fix`: kingpin had no way to take the PR the rest of the way.
+
+`kingpin resume --run <run> --fix <findings>` reopens a run that ended ready, for
+its lead to do what the person decided after reading the last review. `:fix
 [<findings>]` does the same in the full-screen view of `ship`, `review` or
-`resume`, once that view's loop has returned on a ready verdict. `<findings>` is a
-list, split by commas or spaces, of:
+`resume`, once that view's loop has returned on a ready verdict. In the one fix,
+the lead:
 
-- a finding's ID from the last review, such as `R2-F3`;
-- a severity, such as `low` or `nit`: every finding of that severity in the last
-  review;
-- `all`: every finding in the last review. `:fix` with nothing after it is `all`.
-
-An ID from an earlier round is refused. The last review read the code as it is
-now, and an earlier finding that it did not raise again may no longer hold.
+- **fixes the findings the person picked.** `<findings>` is a list, split by commas
+  or spaces, of a finding's ID from the last review, such as `R2-F3`; a severity,
+  such as `low` or `nit`: every finding of that severity in the last review;
+  `all`: every finding in the last review; or `none`, alone: no finding. `:fix`
+  with nothing after it is `all`, which on a review with no findings picks none.
+  An ID from an earlier round is refused. The last review read the code as it is
+  now, and an earlier finding that it did not raise again may no longer hold.
+- **does what the person asked**: `--message` on the same `resume`, or the line
+  typed after `:fix` in the view. It is a request for this fix, not a steer, and
+  the lead answers for it in its `fixed` status as the item `request`, as it does
+  for a finding: with the commit that does it, with the description when the
+  change is there, or with its reason not to.
+- **merges the base branch in**, when the PR conflicts with it. kingpin asks
+  GitHub as it reopens (see
+  [A conflict with the base branch](#a-conflict-with-the-base-branch)), so the
+  person need neither pick nor ask anything for it: `kingpin resume --fix none`, or
+  `:fix` and Enter on an empty line, is enough.
 
 kingpin changes nothing until each of these holds:
 
@@ -860,6 +878,8 @@ kingpin changes nothing until each of these holds:
 - The PR is open, and its head is still the commit the last review read. A fix
   starts from the code that the review read. If someone else pushed since, the
   review is stale, and `kingpin review <pr>` starts a new run on the PR as it is.
+- There is something for the lead to do: a finding picked, a request, or a
+  conflict. `--fix none` with no message, on a PR that merges cleanly, is refused.
 - The worktree can come back. The run's end removed it, and with it a ship run's
   local branch, so kingpin makes it again at the run's path, on the branch as it is
   on origin, as a review run's setup does. pi resumes a session only in the
@@ -868,22 +888,27 @@ kingpin changes nothing until each of these holds:
   at the reviewed commit.
 
 Then the run is no longer ended. Its step is Fix, in the round of the ready review,
-and the lead's turn names the findings the person picked. It is the lead session
-that did the work, with the run's context, as after a stop. This fix differs from a
-fix after a needs-work verdict in four ways:
+and the lead's turn names the findings the person picked, quotes what the person
+asked, and gives the base branch's commit to merge. It is the lead session that did
+the work, with the run's context, as after a stop. This fix differs from a fix
+after a needs-work verdict in four ways:
 
 - The person decided, so the lead fixes each picked finding with whatever change it
   needs. The fix rules allow only a text-only edit or a test for a finding below the
-  gate, and that rule does not apply here. The lead can still reject a finding,
-  with its reason and the evidence, as it can reject any finding.
+  gate, and that rule does not apply here. A request has rules of its own: change
+  only what it asks for and what that needs. The lead can still reject a finding or
+  a request, with its reason, as it can reject any finding.
 - The other findings, and the untested paths with no finding, are not part of the
   fix. The person decided against them, and the prompt tells the lead to leave
   them.
-- The fix comment's title says that a person picked the findings.
+- The fix comment's title says that a person picked the findings or asked for the
+  fix, or that the fix is a merge of the base branch.
 - The next review's ledger holds the picked findings, beside any blocking ones. So
   that review says whether each one was fixed, and lists one that is still open
   again, at its severity. A picked finding still open is below the gate, so it does
-  not block.
+  not block. The next review's prompt quotes the request, and tells the reviewer
+  that a change it asks for is part of the PR now, though the issue does not ask
+  for it, and to review it as the rest.
 
 After the fix, the loop goes on as it does after any fix: checks, then a review at
 the run's `--block-on`. Picking findings does not make later rounds stricter;
@@ -892,36 +917,41 @@ runs even when the round is at `--max-rounds`, because a fix a person asked for 
 still reviewed. If that review is needs-work, the run stops there, and
 `kingpin resume --max-rounds <n>` goes on.
 
-A picked fix that pushes nothing, because the lead rejected every finding, leaves
-the code as the ready review read it. So the run ends ready again, and the fix
-comment carries the rejections. Any other fix that pushes nothing stops the run for
-a person, as before.
+A reopened fix that pushes nothing, because the lead rejected every finding and
+the request, leaves the code as the ready review read it. So the run ends ready
+again, and the fix comment carries the rejections. A merge of the base branch
+cannot be rejected: the PR cannot merge without it. Any other fix that pushes
+nothing stops the run for a person, as before.
 
-`--message`, or in the view what is typed after `:fix`, goes to the lead at the top
-of the fix turn. kingpin records the reopen as an event, `REOPEN` in the console,
-with the findings and who picked them, so it shows in the console, in
-`kingpin watch` and in the view's timeline. Reopening writes `run.json` once, after
-its checks. From then on, the run is a stopped run at step Fix, and a plain
+kingpin records the reopen as an event, `REOPEN` in the console, with the findings
+and who picked them, what the person asked, and the conflict, so it shows in the
+console, in `kingpin watch` and in the view's timeline. Reopening writes `run.json`
+once, after its checks, with the request beside the round it follows (`request` in
+`run.json`). From then on, the run is a stopped run at step Fix, and a plain
 `kingpin resume` goes on with it if the loop dies.
 
-In the view, `:fix` checks the findings, then opens the input line. A message for
-the lead, or Enter on an empty line, reopens the run and starts a new loop in the
-same process. The view follows the new round in the same timeline. `esc` drops the
-fix. The view's process still holds the run's lock, so no other loop can start on
-the run meanwhile. Once the view's loop has returned on a run that only stopped,
-`:fix` names `:resume`, which goes on with it. `kingpin watch` runs no loop, so
-there `:fix` shows the `kingpin resume` command to run instead. The line console
-exits when its loop returns, so after `--plain`, the command is the way.
+In the view, `:fix` checks the findings, then opens the input line. What is typed
+there is the request. Enter on an empty line reopens the run with the findings
+alone, or, with none picked, only when the PR conflicts with its base. Either way,
+the run starts a new loop in the same process. The view follows the new round in
+the same timeline. `esc` drops the fix. The view's process still holds the run's
+lock, so no other loop can start on the run meanwhile. Once the view's loop has
+returned on a run that only stopped, `:fix` names `:resume`, which goes on with
+it. `kingpin watch` runs no loop, so there `:fix` shows the `kingpin resume`
+command to run instead. The line console exits when its loop returns, so after
+`--plain`, the command is the way.
 
 ### A conflict with the base branch
 
 GitHub runs no `pull_request` workflow on a PR that conflicts with its base branch,
 and cannot merge it. So kingpin asks GitHub whether the PR merges cleanly (the PR's
-`mergeable`: `MERGEABLE`, `CONFLICTING` or `UNKNOWN`) at two points:
+`mergeable`: `MERGEABLE`, `CONFLICTING` or `UNKNOWN`) at three points:
 
 - before it waits for a push's checks, which would never come;
 - as it computes a verdict: a PR that conflicts is not ready, whatever its findings
-  and checks, and the review comment says so.
+  and checks, and the review comment says so;
+- as a person reopens a run that ended ready, since a PR that merged into the base
+  branch afterwards can make this one conflict.
 
 GitHub works the answer out in the background after a push to either branch, and
 answers `UNKNOWN` meanwhile. For a moment after a push, it still answers for the
@@ -930,18 +960,19 @@ every 5s, and after `--checks-settle` with no answer goes on as though the PR
 merges cleanly, with a warning.
 
 A conflict goes to the lead: in a check fix, before the review or after a review
-with no blocking finding, and in the fix, with any blocking findings. kingpin
-fetches the base branch first and gives the lead the commit `origin/<base>` is at.
-GitHub's own `baseRefOid` cannot name it: on 2026-12-15 magellan PR 1533 conflicted
-with main at `344232cb3`, and its `baseRefOid` was `85de2b6c5`, a commit of main
-from hours before. The lead merges `origin/<base>` in, and never rebases, because
-kingpin never force-pushes. It settles each conflict so that both sides' changes
-still do what they did, runs the tests the merge touches, and answers for the item
-`conflict` with the merge commit. When settling a conflict needs a person's
-decision, it ends its turn with `questions`. kingpin checks that the commit's
-history holds the base branch's commit that it fetched, and sends back an answer
-that does not, or that rejects the item. A conflict still there after
-`--max-check-fixes` fixes in a row stops the run, as a failing check does.
+with no blocking finding, and in the fix, with any blocking findings or after a
+reopen. kingpin fetches the base branch first and gives the lead the commit
+`origin/<base>` is at. GitHub's own `baseRefOid` cannot name it: on 2026-12-15
+magellan PR 1533 conflicted with main at `344232cb3`, and its `baseRefOid` was
+`85de2b6c5`, a commit of main from hours before. The lead merges `origin/<base>`
+in, and never rebases, because kingpin never force-pushes. It settles each
+conflict so that both sides' changes still do what they did, runs the tests the
+merge touches, and answers for the item `conflict` with the merge commit. When
+settling a conflict needs a person's decision, it ends its turn with `questions`.
+kingpin checks that the commit's history holds the base branch's commit that it
+fetched, and sends back an answer that does not, or that rejects the item. A
+conflict still there after `--max-check-fixes` fixes in a row stops the run, as a
+failing check does.
 
 ### Merging after a ready verdict
 
@@ -955,7 +986,7 @@ Cancel, so an Enter typed by reflex merges nothing:
 Merge PR #9 into main? GitHub merges it only at def4567890, the commit round 2's review read.
 ```
 
-kingpin merges nothing unless both of these hold:
+kingpin merges nothing unless each of these holds:
 
 - The run ended on a ready verdict, and kingpin has not recorded a merge of its PR.
 - The PR is open, and its head is still the commit that the last review read.
@@ -963,6 +994,10 @@ kingpin merges nothing unless both of these hold:
   `kingpin review <pr>` starts a new run on the PR as it is. The merge carries
   that commit too (`gh pr merge --match-head-commit`), so GitHub refuses it if a
   push lands between kingpin's check and the merge.
+- GitHub does not say that the PR conflicts with its base branch. One that does
+  needs the base merged in, and `:fix` reopens the run for the lead to do it, with
+  a review of the merge after it (see
+  [A conflict with the base branch](#a-conflict-with-the-base-branch)).
 
 The method is the person's own default on GitHub, the one its merge button offers
 them first (`viewerDefaultMergeMethod`), when the repository allows it, and
@@ -1194,7 +1229,7 @@ question page instead, while the run waits on answers), and `?` lists every key.
 commands: `round 2`, `turn 3`, `brief 1`, a step's name, `all`, `wrap`, `tools`,
 `usage`, `takeover [role]`, `continue`, `cancel`, which asks first, `fix
 [findings]` after a ready verdict (see
-[Fixing findings below the gate](#fixing-findings-below-the-gate-after-a-ready-verdict)),
+[Reopening a run](#reopening-a-run-after-a-ready-verdict)),
 `merge` after a ready verdict (see
 [Merging after a ready verdict](#merging-after-a-ready-verdict)),
 `resume [rounds]` once the view's loop has returned on a run that has not ended
@@ -1598,8 +1633,9 @@ The first four are ship_issue.py's stop conditions. ship_issue.py also stops on 
 turn that ends `BLOCKED` with a question, where kingpin waits for the answer. Only
 the first ends the run; after any other, `kingpin resume` goes on (see
 [Restarting a run](#restarting-a-run)). After the first, `kingpin resume --fix`
-reopens the run to fix findings below the gate that a person picks (see
-[Fixing findings below the gate](#fixing-findings-below-the-gate-after-a-ready-verdict)).
+reopens the run, for its lead to fix findings below the gate that a person picks,
+do what the person asks, or merge the base branch in (see
+[Reopening a run](#reopening-a-run-after-a-ready-verdict)).
 
 Agents commit, so they write the commit messages and fix what pre-commit hooks
 reject; kingpin pushes, opens the PR and posts the comments. It merges only when a

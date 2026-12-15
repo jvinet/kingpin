@@ -87,6 +87,9 @@ type PromptInput struct {
 	Checks   []CheckRun
 	Previous []Finding // the findings the previous round's fix was for
 	BlockOn  string
+	// Request is what a person asked the lead to do after the previous
+	// round's ready verdict, or "": the previous round's fix did it.
+	Request string
 }
 
 // File is one changed file.
@@ -135,6 +138,12 @@ The pull request changes these %d files:
 		b.WriteString("- (no files reported)\n")
 	}
 	fmt.Fprintf(&b, "\nThe issue: %s.\n\nThe checks on %s: %s\n", in.Issue, short, checksLine(in.Checks))
+	if r := strings.TrimSpace(in.Request); r != "" {
+		fmt.Fprintf(&b, "\nAfter round %d's review found the pull request ready, a person asked its author\n"+
+			"for this, and the fix since then is the author's answer:\n\n%s\n\n"+
+			"A change the request asks for is part of the pull request now, though the\n"+
+			"issue does not ask for it: review it as you review the rest.\n", in.Round-1, Quote(r))
+	}
 	b.WriteString("\n## Passes\n\nDo these passes, in order, and report the counts and the list they produce:\n\n")
 	b.WriteString(Passes("git diff " + in.BaseSHA + "...HEAD"))
 	if len(in.Previous) > 0 {
@@ -314,3 +323,12 @@ func bullets(items []string) string {
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// Quote makes text a Markdown quote, line by line.
+func Quote(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimRight("> "+l, " ")
+	}
+	return strings.Join(lines, "\n")
+}

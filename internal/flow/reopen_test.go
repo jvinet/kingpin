@@ -100,12 +100,24 @@ func TestPickFindings(t *testing.T) {
 			t.Errorf("%q: %v, %v; want %v", c.in, ids(got), err, c.want)
 		}
 	}
-	// A review with no findings has nothing to pick.
+	if got, err := PickFindings(d, st, SplitPicks("NONE")); got != nil || err != nil {
+		t.Errorf("none: %v, %v", ids(got), err)
+	}
+	if _, err := PickFindings(d, st, SplitPicks("none low")); err == nil || !strings.Contains(err.Error(), "none picks no finding, so it takes no other word") {
+		t.Errorf("none low: %v", err)
+	}
+	// A review with no findings gives none for all and for no word, and
+	// refuses a pick of something it does not have.
 	if err := d.WriteJSON(filepath.Join(d.RoundDir(2), "findings.json"), review.Reviewed{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := PickFindings(d, st, nil); err == nil || !strings.Contains(err.Error(), "has no findings to fix") {
-		t.Errorf("an empty review: %v", err)
+	for _, in := range []string{"", "all", "none"} {
+		if got, err := PickFindings(d, st, SplitPicks(in)); got != nil || err != nil {
+			t.Errorf("an empty review, %q: %v, %v", in, ids(got), err)
+		}
+	}
+	if _, err := PickFindings(d, st, SplitPicks("low")); err == nil || !strings.Contains(err.Error(), "round 2's review has no findings, so there are none to pick") {
+		t.Errorf("an empty review, low: %v", err)
 	}
 }
 
@@ -120,11 +132,11 @@ func TestReopenFixesThePickedFindings(t *testing.T) {
 		d, st := readyRun(t, w)
 		pushes, reviews := w.repo.pushes, len(w.prompts["reviewer"])
 
-		picked, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"))
+		picked, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := ids(picked); !slices.Equal(got, []string{"R2-F1"}) {
+		if got := ids(picked.Picked); !slices.Equal(got, []string{"R2-F1"}) || picked.Request != "" || picked.Conflict != "" {
 			t.Errorf("picked %v", got)
 		}
 		st = w.state(d)
@@ -209,7 +221,7 @@ func TestAPickedFixThatPushesNothingEndsReady(t *testing.T) {
 			}
 			return "", false, false
 		}
-		if _, err := Reopen(t.Context(), d, st, w.deps(), []string{"R2-F1"}); err != nil {
+		if _, err := Reopen(t.Context(), d, st, w.deps(), []string{"R2-F1"}, ""); err != nil {
 			t.Fatal(err)
 		}
 		st = mustLoop(t, w, d)
@@ -265,6 +277,8 @@ func TestReopenRefuses(t *testing.T) {
 			}},
 		{name: "no such finding", err: "round 2's review has no finding R2-F7",
 			mod: func(*world, *run.Dir, *run.State, *Deps) {}},
+		{name: "nothing to do", err: "there is nothing for the lead to do: you picked no finding of round 2's review and asked for nothing, and https://github.com/o/r/pull/",
+			mod: func(*world, *run.Dir, *run.State, *Deps) {}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -273,10 +287,13 @@ func TestReopenRefuses(t *testing.T) {
 				deps := w.deps()
 				c.mod(w, d, st, &deps)
 				words := []string{"low"}
-				if c.name == "no such finding" {
+				switch c.name {
+				case "no such finding":
 					words = []string{"R2-F7"}
+				case "nothing to do":
+					words = []string{"none"}
 				}
-				_, err := Reopen(t.Context(), d, st, deps, words)
+				_, err := Reopen(t.Context(), d, st, deps, words, "")
 				if err == nil || !strings.Contains(err.Error(), c.err) {
 					t.Fatalf("error %v, want %q", err, c.err)
 				}
