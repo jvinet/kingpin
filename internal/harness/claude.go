@@ -85,7 +85,7 @@ func (claudeAdapter) newParser(emit func(Event), _ func(string), spent float64) 
 // A result's total_cost_usd is what the session has cost in all, over every
 // --resume, not what the turn cost: a resume of claude 2.1.337 that wrote 30
 // tokens reported $0.00366, after its session's first turn reported $0.00339,
-// and a magellan lead on 2.1.339 reported $9.48, $29.26 and $30.73 for turns
+// and a lead on 2.1.339 reported $9.48, $29.26 and $30.73 for turns
 // of 48,620, 114,953 and 14,662 output tokens. So the turn's cost is the total
 // less spent, what the session had cost before the turn.
 type claudeParser struct {

@@ -29,7 +29,7 @@ const (
 // GitHub may not have yet. A conflict needs the base branch merged in, so
 // conflict fetches it and returns the commit origin has it at: the commit the
 // fix must bring into the branch's history. GitHub's own baseRefOid cannot
-// name it: on 2026-12-15 magellan PR 1533 conflicted with main at 344232cb3,
+// name it: on 2026-12-15 a PR conflicted with main at 344232cb3,
 // and its baseRefOid was 85de2b6c5, a commit of main from hours before. It
 // returns "" when the pull request merges cleanly.
 func (l *Loop) conflict(ctx context.Context, wait func(context.Context, time.Duration) error) (string, error) {

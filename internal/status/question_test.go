@@ -7,7 +7,7 @@ import (
 
 // A label a lead put on an option itself is dropped when it names that
 // option, as leads labeled them before kingpin lettered them. The labels
-// are the ones four magellan runs used on 2026-12-07 and 08.
+// are the ones four runs used on 2026-12-07 and 08.
 func TestOptionDropsTheLeadsOwnLabel(t *testing.T) {
 	q := Question{Options: []string{
 		"A: The stopgap. Write the books as generic rows.",

@@ -10,9 +10,9 @@ kingpin is a harness of harnesses: a CLI that runs a coding workflow in which an
 - the **sidekick** (optional) explores, implements and tests what a brief asks for;
 - the **reviewer** reviews the pull request, in a fresh session every round.
 
-It runs `claude`, `pi` and `hax` as headless workers, one process per turn. `kingpin ship` takes an issue, on GitHub or written locally, to a branch, a PR, the PR's checks and review rounds, and stops when a review finds the PR ready to merge, for a person to merge, which `:merge` in the full-screen view does. `kingpin review` takes an existing PR through the same rounds. It replaces magellan's `misc/ship_issue.py` ([magellan PR 658](https://github.com/pinpredict/magellan/pull/658)).
+It runs `claude`, `pi` and `hax` as headless workers, one process per turn. `kingpin ship` takes an issue, on GitHub or written locally, to a branch, a PR, the PR's checks and review rounds, and stops when a review finds the PR ready to merge, for a person to merge, which `:merge` in the full-screen view does. `kingpin review` takes an existing PR through the same rounds.
 
-**Module**: `github.com/pinpredict/kingpin`
+**Module**: `github.com/jvinet/kingpin`
 **Go version**: 1.27.4
 **Design**: [`docs/design/architecture.md`](docs/design/architecture.md) is the source of truth for how kingpin behaves. Read the section that covers a change before you make it.
 
@@ -54,7 +54,7 @@ A run's files live under `$XDG_STATE_HOME/kingpin/runs/` (`$KINGPIN_STATE_DIR` o
 - `internal/flow/` — the loop: each step, each status and what follows it, delegation, the wait for checks, a conflict with the base branch (`conflict.go`), every push and PR comment, recovery after a crash, reopening a run that ended ready (`reopen.go`), and merging its PR when a person asks (`merge.go`). `fake_test.go` holds the fake sessions, git and GitHub that the loop tests use.
 - `internal/run/` — the run directory: `run.json`, `sessions.json`, `events.jsonl`, `turns/`, `rounds/`, `questions/`, `inbox/` and `loop.lock`; and deleting a run (`delete.go`), whose code goes in `retired-codes`, beside the run directories.
 - `internal/status/` — reads and validates the fenced JSON status that ends every reply.
-- `internal/review/` — the review contract, ported from ship_issue.py: the reviewer's prompt, the coverage check, findings, the verdict and the review comment.
+- `internal/review/` — the review contract: the reviewer's prompt, the coverage check, findings, the verdict and the review comment.
 - `internal/profile/` — the config: profiles, role bindings, limits and prompt sets. The built-in prompt sets are under `prompts/` (`default`, `strong-lead`, `weak-lead`), embedded in the binary.
 - `internal/console/` — the `--plain` console of `ship`, `review` and `resume`, and the one-line event renderer that `watch` and the view use too (`render.go`, with its colors in `color.go`).
 - `internal/tui/` — the full-screen view, on tuikit and Bubble Tea. `tui.go`: what other goroutines call (`Run`, `Sink`, `Takeover`, `Interrupt`, `LoopDone`). `app.go`: the model, its keys, its `:` commands and the input line's modes. `timeline.go`: the events, filed by step, round and brief. `nav.go` and `log.go`: the timeline and events panes. `view.go`: the header, the frames, the help and `Keys`. `detail.go`: an event's, a turn's or a review's whole text, with its Markdown laid out and its code colored. `page.go`: the question page, where the lead's questions are answered. `feed.go`: reads `events.jsonl`. `theme.go`: Hangman's palette, and the styles Markdown is drawn in. `fixture_test.go` writes the run directories the tests read, and `program_test.go` runs the view as a Bubble Tea program on pipes.
@@ -149,54 +149,6 @@ No `*tea.Program` is kept. Other goroutines reach the model through `a.msgs`, wh
 - Tests are deterministic: wait for a state, never for an interval.
 - Code, comments and messages use American English.
 - Commit messages use conventional commits, one logical change per commit, with no AI co-author trailer.
-
-## GitHub issues and PRs: labeled, assigned, on the board, linked
-
-This section is **copied into every repo's AGENTS.md**, because Codex and some other tools stop reading at the repo's git root and never see this file. This is the canonical copy. Change it here and in every copy together.
-
-Every pinpredict issue is tracked on the org board, [Pinpredict](https://github.com/orgs/pinpredict/projects/1), whose Status runs Backlog → Ready → In progress → In review → Done. The board moves only on facts GitHub can see: the issue is **on the board**, and a PR is **linked** to it by a closing keyword. Set up both when you file the issue or open the PR, not afterwards. Only issues are board items; a PR moves the board through the issues it links.
-
-### Filing an issue: labels, assignee, board and links in the create call
-
-Every issue an agent files carries its labels, an assignee, the board and its links **in the `gh issue create` call itself**. An issue with no assignee has no owner, one with missing labels drops out of every triage view that filters on them, one that is off the board is invisible on it and out of reach of every automation below, and a parent or blocker written only in prose is invisible to GitHub.
-
-- **Labels: one per axis the repo defines.** The repos share one taxonomy, but not every repo has every axis (magellan has no `area:`), so read the repo's set with `gh label list -R pinpredict/<repo>` before filing.
-  - `type:` always: `bug`, `feature`, `tech-debt`, `docs`, `question` or `security`.
-  - `priority:` always: `critical`, `high`, `medium` or `low`.
-  - `area:` always, in a repo that has the axis.
-  - `venue:` for each venue the issue is about.
-  - `env:stg` / `env:prd` when it concerns a deployed environment, not only code.
-  - `status:` only when it is already true at filing (`status:blocked`, `status:needs-decision`).
-- **Assignee: always one.** The person the user names as the owner; otherwise the issue's creator, `--assignee @me` (the `gh` user the agent runs as).
-- **Board: always `--project Pinpredict`.** 🚨 The board's auto-add workflow does not reach every repo. Of the issues filed from the board's creation on 2026-11-01 to 2026-11-02, it held 2 of 16 from platform-gitops, 11 of 18 from trader-tools, 0 of 1 from magellan and 93 of 99 from trading. Adding an issue that is already on the board is a no-op, so always pass it.
-- **Links: every parent and blocker as a native link, never only in prose.** `--parent <n>` for a sub-issue, `--blocked-by <n>` and `--blocking <n>` for blockers (numbers or full URLs, comma-separated). 🚨 GitHub reads none of these relationships from the body or a comment. On 2026-11-01, trading issues 6000, 6001 and 6002 were filed from a PR review as prd prerequisites; their bodies said "Sub-issue of" trading issue 4290 and "Blocks" trading issue 5971, and 5971 got a comment listing them. GitHub recorded none of it: 5971 had 0 blocked-by links, 4290's sub-issue list left all three out, and 5971's body still named only a blocker that had already closed. Keep the line in the body for readers; the link is the record.
-
-```sh
-gh issue create -R pinpredict/<repo> --title "..." --body-file <file> \
-  --label type:bug --label area:gateway --label priority:low --label venue:nadex \
-  --assignee @me --project Pinpredict \
-  --parent <n> --blocked-by <n>   # only when the issue has them
-```
-
-**A blocker found after filing is a link too, not a comment.** A review often turns up a prerequisite after the issue exists, which is how the 5971 case happened. Add it with `gh issue edit <n> -R pinpredict/<repo> --add-blocked-by <blocker-url> --add-label status:blocked` and update the body's "Blocked by" line in the same pass. When you file the prerequisite itself, `--blocking <n>` on its create call does the same from the other side.
-
-Before reporting the issue as filed, check it with `gh issue view <n> -R pinpredict/<repo> --json labels,assignees,projectItems,parent,blockedBy` (`projectItems` must list `Pinpredict`, and `parent` and `blockedBy` must hold every relationship the body states), and give its full URL. If it is not on the board, `gh project item-add 1 --owner pinpredict --url <issue-url>`.
-
-### Opening a PR: link every issue it closes
-
-- **Write `Closes <full issue URL>` in the PR body for each issue the PR fixes**, one keyword per issue: `Closes https://github.com/pinpredict/trading/issues/6026`. The link is what moves the board. A second or two after the PR opens, the automation moves the issue to In progress, and the merge closes the issue, which moves it to Done.
-- **Use `Closes` even when post-merge checks remain.** Put the prd measurements in the test plan as unchecked boxes. trader-tools PR 2950 (2026-11-02) fixed its issue but said `Refs` because two prd checks were still pending, so the issue never linked, sat at In progress, and was still open after the merge.
-- **Leave the keyword out only for a PR that does part of an issue**, and say which items remain. Never put close/fix/resolve directly before an issue the PR does not close, not even to negate it: GitHub reads the keyword anywhere in the body, and trading PR 5777's "It does not close" sentence closed trading issue 5760 on merge.
-- **Check that the link took.** `gh pr view <n> --json closingIssuesReferences` must list every issue the PR closes and nothing else. Run it right after `gh pr create`, and again before the merge.
-- **In review is set by hand; no board automation sets it.** Once the PR is open and not a draft, move each linked issue to In review, but only after its Status reads In progress. The link automation lands a second or two after the PR opens and overwrites an earlier edit: on 2026-11-02, trader-tools issue 2953 was set to In review at 21:26:45 and put back to In progress at 21:26:46.
-
-```sh
-item=$(gh project item-add 1 --owner pinpredict --url <issue-url> --format json --jq .id)
-gh issue view <issue-url> --json projectItems \
-  --jq '.projectItems[] | select(.title == "Pinpredict") | .status.name'   # must read "In progress"
-gh project item-edit --project-id PVT_kwDOEBWdIM4Bppaf --id "$item" \
-  --field-id PVTSSF_lADOEBWdIM4BppafzhoEEjc --single-select-option-id df73e18b   # In review
-```
 
 ## Documentation
 

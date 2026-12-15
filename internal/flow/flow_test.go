@@ -297,7 +297,7 @@ func TestAPlanWithoutTheSplitIsSentBack(t *testing.T) {
 	})
 }
 
-// The ready that stopped a magellan run on 2026-12-09: decisions given as
+// The ready that stopped an earlier run on 2026-12-09: decisions given as
 // strings, and pieces whose fields have names of the lead's own. The
 // correction names every problem at once, each once for the items that share
 // it, and so does the reason the run stops after a second such reply. A resume

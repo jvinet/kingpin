@@ -59,7 +59,7 @@ func fixOnce(w *world, fs func() status.FixedStatus) {
 // requirement map. kingpin writes it again with the fix's, keeps the parts
 // that are its own, says so in its output and in the fix comment, and keeps
 // the corrected text in run.json. Before this the description stayed as done
-// wrote it: on 2026-12-09 a magellan run's three reviews each reported the
+// wrote it: on 2026-12-09 one run's three reviews each reported the
 // same wrong sentence in it, and the pull request merged with it.
 func TestAFixCorrectsTheDescription(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

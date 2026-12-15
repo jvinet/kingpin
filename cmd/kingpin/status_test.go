@@ -100,16 +100,16 @@ func TestLoopStyle(t *testing.T) {
 // dropping the spaces it breaks at, and cutting a word longer than a line.
 func TestGridWrapsTheLastCellInItsColumn(t *testing.T) {
 	g := &grid{paint: console.Plain, width: 31}
-	g.row(g.cell("issue", console.StyleNone), g.cell("Nadex adds the cricket,  UAT first, with its rules", console.StyleNone))
-	g.row(g.cell("pr", console.StyleNone), g.cell("https://github.com/pinpredict/magellan/pull/1419", console.StyleNone))
+	g.row(g.cell("issue", console.StyleNone), g.cell("Retry adds the backoff,  cap first, with its rules", console.StyleNone))
+	g.row(g.cell("pr", console.StyleNone), g.cell("https://github.com/acme-corp/payments/pull/1419", console.StyleNone))
 	g.row(g.cell("lead", console.StyleNone), g.cell("short", console.StyleNone))
 	var got strings.Builder
 	g.write(&got)
-	want := `issue  Nadex adds the cricket,
-       UAT first, with its
+	want := `issue  Retry adds the backoff,
+       cap first, with its
        rules
-pr     https://github.com/pinpr
-       edict/magellan/pull/1419
+pr     https://github.com/acme-
+       corp/payments/pull/1419
 lead   short
 `
 	if got.String() != want {
@@ -120,7 +120,7 @@ lead   short
 	g.width = len("issue  ") + minWrap - 1
 	got.Reset()
 	g.write(&got)
-	if !strings.Contains(got.String(), "issue  Nadex adds the cricket,  UAT first, with its rules\n") {
+	if !strings.Contains(got.String(), "issue  Retry adds the backoff,  cap first, with its rules\n") {
 		t.Errorf("wrapped to less than %d runes:\n%s", minWrap, got.String())
 	}
 }
@@ -283,9 +283,9 @@ func TestStatusListsTheNewestRunFirst(t *testing.T) {
 	t.Setenv("KINGPIN_STATE_DIR", t.TempDir())
 	t0 := time.Now().Add(-time.Hour)
 	for i, r := range []struct{ id, code string }{
-		{"magellan-nadex-cricket-20261208-105003", "AAAA"},
-		{"magellan-1424-mapping-20261208-155037", ""},
-		{"magellan-999-mma-20261208-182926", "CCCC"},
+		{"payments-webhook-retry-20261208-105003", "AAAA"},
+		{"payments-1424-mapping-20261208-155037", ""},
+		{"payments-999-backoff-20261208-182926", "CCCC"},
 	} {
 		d, err := run.Create(run.Root(), r.id)
 		if err != nil {
@@ -303,7 +303,7 @@ func TestStatusListsTheNewestRunFirst(t *testing.T) {
 		f := strings.Fields(l)
 		got = append(got, f[0]+" "+f[1])
 	}
-	want := []string{"CODE RUN", "CCCC magellan-999-mma-20261208-182926", "- magellan-1424-mapping-20261208-155037", "AAAA magellan-nadex-cricket-20261208-105003"}
+	want := []string{"CODE RUN", "CCCC payments-999-backoff-20261208-182926", "- payments-1424-mapping-20261208-155037", "AAAA payments-webhook-retry-20261208-105003"}
 	if !slices.Equal(got, want) {
 		t.Errorf("the list:\n%s\nwant (code, run):\n%s", out.String(), strings.Join(want, "\n"))
 	}

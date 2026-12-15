@@ -323,7 +323,7 @@ func CheckReady(r Reply, sidekickBound bool) (ReadyStatus, []string) {
 //
 // A field kingpin does not read is a problem here, as in no other status: the
 // sidekick gets the reply's text and nothing in the block, so what the lead
-// put in such a field never reaches it. On 2026-12-09 a magellan run's lead,
+// put in such a field never reaches it. On 2026-12-09 one run's lead,
 // whose session had compacted its history, gave three briefs of 11 to 15 KB
 // in a "brief" field. Each reply's text was the line or two before the block,
 // and that was all the sidekick got.
@@ -414,8 +414,8 @@ func Numbers(pieces []int) string {
 //
 // The status reports the lead's Paths pass: a count of the code paths, and a
 // list of the untested ones, each with the lead's reason. kingpin checks that
-// both are there, which shows that the pass ran, not how well. In the 12
-// magellan runs of 2026-12-09 and 12-10, the lead's last reply in Implement
+// both are there, which shows that the pass ran, not how well. Across 12
+// runs on 2026-12-09 and 12-10, the lead's last reply in Implement
 // said what the pass found only in prose, when it said it at all. The 5 leads
 // that wrote that every code path had a test were ready in round 1. The 2
 // that named untested paths and left them both needed a second round. Of the

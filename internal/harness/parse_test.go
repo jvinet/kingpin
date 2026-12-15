@@ -248,7 +248,7 @@ func claudeLines(lines ...string) []Event {
 }
 
 // A call that claude refuses is logged once, as it happens, with the reason
-// and the call. The records are from magellan runs on claude 2.1.339 and
+// and the call. The records are from runs on claude 2.1.339 and
 // 2.1.347, cut short.
 func TestClaudeDenials(t *testing.T) {
 	const (
@@ -358,7 +358,7 @@ func claudeResultOf(t *testing.T, name string) (session string, total float64) {
 
 // claude's total_cost_usd is what the session has cost over every resume. A
 // turn's cost is its own, or each lead turn adds its whole session's cost
-// again: a magellan lead's three turns read $69.47 in run.json on 2026-12-08,
+// again: one lead's three turns read $69.47 in run.json on 2026-12-08,
 // where claude's own total was $30.73.
 func TestClaudeCostIsTheTurnsNotTheSessions(t *testing.T) {
 	for _, v := range RecordedVersions[Claude] {

@@ -10,8 +10,8 @@ claude, pi or hax.
 |---|---|---|
 | [`design/`](design/) | Living design docs. Each has a `Status:` and a `Code:` line that point at the implementation. | Before changing what a doc covers |
 
-Other folders, such as `runbooks/`, follow the org-wide standard and are added
-here when they are needed. Today the repo carries only `design/`.
+Other folders, such as `runbooks/`, can be added here when they are needed.
+Today the repo carries only `design/`.
 
 ## Design docs
 

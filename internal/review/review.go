@@ -1,5 +1,5 @@
-// Package review is the review contract, ported from magellan's
-// misc/ship_issue.py, whose docstring records the evidence for it: an
+// Package review is the review contract, ported from an earlier Python driver
+// whose docstring recorded the evidence for it: an
 // open-ended review samples the diff (three independent reviews of one SHA
 // returned must-fix counts of 2, 1 and 1, with 9 distinct findings, 7 of them
 // seen by only one reviewer), so a round is a set of bounded passes with
@@ -87,7 +87,7 @@ func (f Finding) Where() string {
 // place in the review's list, or with the reviewer's reason it is not one.
 //
 // Until 2026-12-10 a review gave only their number, and nothing tied the
-// number to the findings. Of the 19 reviews of 12 magellan runs on
+// number to the findings. Of 19 reviews across 12 runs on
 // 2026-12-09 and 12-10, 11 counted untested paths, 34 in all. Four of those
 // 11 raised no blocking finding, and their verdicts were ready: one counted
 // 13 untested paths of 55 and raised one finding on a missing test, a low.

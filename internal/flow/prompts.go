@@ -64,8 +64,8 @@ const delegateFormat = "- `delegate`: the reply's text is a brief for your sidek
 
 // briefRule and delegateBlock say where a brief goes, in every request for
 // one (pieceAsk), as the fixed part's delegateFormat does: a session that
-// compacts its history can lose the fixed part. On 2026-12-09 a magellan
-// run's lead, whose session had compacted, gave three briefs of 11 to 15 KB in
+// compacts its history can lose the fixed part. On 2026-12-09 a run's lead,
+// whose session had compacted, gave three briefs of 11 to 15 KB in
 // a "brief" field of the block, and the sidekick got only the line or two of
 // text before each block. The summary of its history read: "The delegate
 // format I used: {"status": "delegate", "pieces": [n], "brief": "..."}".
@@ -130,7 +130,7 @@ const (
 // In a run whose pull request kingpin opened, the block and the lines under
 // it say how the status corrects the description, which the lead cannot
 // edit. Before this a fixed status had no word for it, and the description
-// stayed as done wrote it. Of the 53 findings of 12 magellan runs on
+// stayed as done wrote it. Of the 53 findings across 12 runs on
 // 2026-12-09 and 12-10, 11 were about the description alone: one pull
 // request's reviews reported the same wrong sentence in each of three
 // rounds, and it merged with it, and four others' descriptions went stale
@@ -400,8 +400,8 @@ func (l *Loop) next(terminal string, closedLast bool, t *run.Task) string {
 // allBriefed is what the lead is told when the last piece its plan gives the
 // sidekick is briefed or kept: kingpin asks for no more briefs, and the
 // sidekick is still there. Until 2026-12-10 this was headed "No piece is left
-// for the sidekick", and told the lead to finish the pieces it kept. The 12
-// magellan runs of 2026-12-09 and 12-10 sent 34 briefs, and one of them came
+// for the sidekick", and told the lead to finish the pieces it kept. Twelve
+// runs on 2026-12-09 and 12-10 sent 34 briefs, and one of them came
 // after this prompt, though by the harnesses' own figures the leads' turns
 // from it to the end of Implement cost $74.11 of their $216.08. In one run
 // the lead found a bug and a slow query in that turn, and fixed and tested
@@ -424,7 +424,7 @@ const setNote = "kingpin sends your prompt set again here: a session that compac
 // nobody to give work to.
 //
 // The set holds a pairing's rules for who does the work, and a session that
-// compacts its history loses them. In the 12 magellan runs of 2026-12-09 and
+// compacts its history loses them. In 12 runs on 2026-12-09 and
 // 12-10, the leads' sessions compacted 27 times, in 9 of the runs. A search
 // of the 27 summaries for the strong-lead set's rules found "Decide again
 // when the work grows" in none, and "Delegate to save the run's money" in 2.
@@ -479,7 +479,7 @@ func (l *Loop) restate() string {
 // briefAgain and contextAgain are what a correction of a delegate and of a
 // questions status show: kingpin uses the text of the reply it accepts, so
 // the text of the one it sent back reaches neither the sidekick nor the
-// question page. On 2026-12-09 a magellan run's lead ended a brief of 1,955
+// question page. On 2026-12-09 a run's lead ended a brief of 1,955
 // words with a block whose "pieces" held strings. The correction said "Do not
 // redo work that is done", the lead replied "The brief above is unchanged"
 // with the corrected block, and that reply's 29 words of text were the brief
@@ -579,7 +579,7 @@ func (l *Loop) checkFixPrompt() string {
 // fixAlso says how a turn of a fix can end other than with fixed. With a
 // sidekick bound, it says that a fix can go out on a brief, and where a brief
 // goes. The fix prompts named `delegate` only as a status a turn could end
-// with, and in the 12 magellan runs of 2026-12-09 and 12-10 the leads did all
+// with, and in 12 runs on 2026-12-09 and 12-10 the leads did all
 // 11 fixes themselves, 7 of a review's findings and 4 of failing checks, with
 // the tests the reviews asked for.
 func (l *Loop) fixAlso() string {

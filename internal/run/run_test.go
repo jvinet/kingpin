@@ -144,46 +144,46 @@ func TestNewCodeSkipsTheCodeOfARunThatEnded(t *testing.T) {
 func TestFindByCode(t *testing.T) {
 	root := t.TempDir()
 	t0 := time.Date(2026, 12, 8, 15, 0, 0, 0, time.UTC)
-	save(t, root, "magellan-1424-mapping-check-20261208-155037", "", t0) // made before codes
-	save(t, root, "magellan-999-mma-and-boxing-20261208-182926", "K7QX", t0.Add(time.Hour))
-	save(t, root, "magellan-999-mma-and-boxing-20261209-100456", "M3RT", t0.Add(2*time.Hour))
-	save(t, root, "magellan-1500-kalshi-20261209-110000", "MAPP", t0.Add(3*time.Hour))
+	save(t, root, "payments-1424-mapping-check-20261208-155037", "", t0) // made before codes
+	save(t, root, "payments-999-retry-and-cap-20261208-182926", "K7QX", t0.Add(time.Hour))
+	save(t, root, "payments-999-retry-and-cap-20261209-100456", "M3RT", t0.Add(2*time.Hour))
+	save(t, root, "payments-1500-ledger-20261209-110000", "MAPP", t0.Add(3*time.Hour))
 	for q, want := range map[string]string{
-		"K7QX": "magellan-999-mma-and-boxing-20261208-182926",
-		"m3rt": "magellan-999-mma-and-boxing-20261209-100456",
-		"MAPP": "magellan-1500-kalshi-20261209-110000",
-		"1424": "magellan-1424-mapping-check-20261208-155037",
+		"K7QX": "payments-999-retry-and-cap-20261208-182926",
+		"m3rt": "payments-999-retry-and-cap-20261209-100456",
+		"MAPP": "payments-1500-ledger-20261209-110000",
+		"1424": "payments-1424-mapping-check-20261208-155037",
 	} {
 		if d, err := Find(root, q); err != nil || d.ID != want {
 			t.Errorf("Find(%q) = %v, %v; want %s", q, d, err, want)
 		}
 	}
-	_, err := Find(root, "mma")
-	want := "2 runs match \"mma\":\n" +
-		"  M3RT  magellan-999-mma-and-boxing-20261209-100456\n" +
-		"  K7QX  magellan-999-mma-and-boxing-20261208-182926"
+	_, err := Find(root, "retry")
+	want := "2 runs match \"retry\":\n" +
+		"  M3RT  payments-999-retry-and-cap-20261209-100456\n" +
+		"  K7QX  payments-999-retry-and-cap-20261208-182926"
 	if err == nil || err.Error() != want {
-		t.Errorf("Find(\"mma\"): %v\nwant: %s", err, want)
+		t.Errorf("Find(\"retry\"): %v\nwant: %s", err, want)
 	}
 	// One run's code, and part of another's ID.
 	_, err = Find(root, "mapp")
 	want = "2 runs match \"mapp\":\n" +
-		"  MAPP  magellan-1500-kalshi-20261209-110000\n" +
-		"  -     magellan-1424-mapping-check-20261208-155037"
+		"  MAPP  payments-1500-ledger-20261209-110000\n" +
+		"  -     payments-1424-mapping-check-20261208-155037"
 	if err == nil || err.Error() != want {
 		t.Errorf("Find(\"mapp\"): %v\nwant: %s", err, want)
 	}
 }
 
 // Runs are listed by when they were created, not by their IDs, which start
-// with the repository and the issue: as text, "magellan-999" sorts after
-// "magellan-1424". A run.json that does not parse lists first.
+// with the repository and the issue: as text, "payments-999" sorts after
+// "payments-1424". A run.json that does not parse lists first.
 func TestListOldestFirst(t *testing.T) {
 	root := t.TempDir()
 	t0 := time.Date(2026, 12, 8, 10, 50, 3, 0, time.UTC)
-	save(t, root, "magellan-nadex-cricket-20261208-105003", "", t0)
-	save(t, root, "magellan-1424-mapping-20261208-155037", "", t0.Add(5*time.Hour))
-	save(t, root, "magellan-999-mma-20261208-182926", "", t0.Add(8*time.Hour))
+	save(t, root, "payments-webhook-retry-20261208-105003", "", t0)
+	save(t, root, "payments-1424-mapping-20261208-155037", "", t0.Add(5*time.Hour))
+	save(t, root, "payments-999-retry-20261208-182926", "", t0.Add(8*time.Hour))
 	d, err := Create(root, "broken")
 	if err != nil {
 		t.Fatal(err)
@@ -192,7 +192,7 @@ func TestListOldestFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids, err := List(root)
-	want := []string{"broken", "magellan-nadex-cricket-20261208-105003", "magellan-1424-mapping-20261208-155037", "magellan-999-mma-20261208-182926"}
+	want := []string{"broken", "payments-webhook-retry-20261208-105003", "payments-1424-mapping-20261208-155037", "payments-999-retry-20261208-182926"}
 	if err != nil || !slices.Equal(ids, want) {
 		t.Fatalf("List = %v, %v\nwant %v", ids, err, want)
 	}

@@ -14,10 +14,6 @@ issue is on GitHub or written locally, and the same loop for an existing PR.
 
 Read alongside:
 
-- `magellan/misc/ship_issue.py`
-  ([magellan PR 658](https://github.com/pinpredict/magellan/pull/658)): the Python
-  driver kingpin replaces. Its module docstring records why a review round is shaped
-  the way it is.
 - [Cognition, "Fusion"](https://cognition.com/blog/local-fusion): the lead and
   sidekick design that kingpin's delegation follows.
 
@@ -196,10 +192,10 @@ Some of the user's and the repository's configuration does reach a worker, and
 part of it works against a run:
 
 - **Repository instructions.** Each harness loads the files in the table above.
-  Their build, test and style rules are wanted. Their workflow rules are not: the
-  org's `AGENTS.md` tells an agent to create a worktree, to open the PR and then
+  Their build, test and style rules are wanted. Their workflow rules are not: a
+  repository's `AGENTS.md` may tell an agent to create a worktree, to open the PR and then
   remove the worktree, and to hold the task until the PR merges, and
-  `~/.claude/CLAUDE.md` tells claude to comment on the PR after every round. kingpin
+  `~/.claude/CLAUDE.md` may tell claude to comment on the PR after every round. kingpin
   does all of that itself. So the fixed part of every prompt says what kingpin does,
   and that this replaces any instruction to do it (see
   [Prompts per pairing](#prompts-per-pairing)).
@@ -382,7 +378,7 @@ existed has none of them.
 
 A tool call's Text is its argument on one line, cut at 300 bytes, which is what a
 line of the console or of `kingpin watch --plain` has room for. When that cuts the
-argument short (in four magellan runs on 2026-12-07 and 08, 114 of 498 calls were
+argument short (in four runs on 2026-12-07 and 08, 114 of 498 calls were
 cut at 300 bytes, and more were on several lines, which Text joins), the adapter
 keeps it whole in Input, up to 64 KiB, so that
 [the full-screen view](#the-full-screen-view) can show what the worker ran. A
@@ -392,7 +388,7 @@ and the turn's stream in `turns/<n>/` has all of it.
 
 A usage event and a Result carry the turn's own cost, so `run.json` adds them up
 per role. pi and hax report a turn's cost, but claude's `total_cost_usd` is what the
-session has cost over every `--resume`. On 2026-12-08 a magellan lead on claude
+session has cost over every `--resume`. On 2026-12-08 a lead on claude
 2.1.339 reported $9.48, $29.26 and $30.73 for its three turns, and `run.json` added
 them up to $69.47 for a session that had cost $30.73. So `sessions.json` keeps each
 session's figure as of its last finished turn, the next turn's Spec carries it back,
@@ -519,7 +515,7 @@ by its path in the block, with what kingpin reads there: `decisions[1]: a string
 where kingpin reads an object: {"decision": "...", "why": "..."}`. kingpin reads
 the rest of the block past it, and the status's own checks run on what it read.
 Before this, the first value of the wrong type ended the checks, and the decoder
-names only that one. On 2026-12-09 a magellan run's lead gave its decisions as
+names only that one. On 2026-12-09 one run's lead gave its decisions as
 strings. The correction named only the first of them, and the corrected reply then
 failed on its work list, whose items used field names of their own: a second
 failure, on a problem that the first correction never mentioned.
@@ -569,7 +565,7 @@ none of the brief and asks for the whole of it again, a correction of a `questio
 status asks for its context again, and a review that is sent back is asked for its
 notes again. Before this, a correction ended "Do not redo work that is done. Reply
 again, and end with the corrected status block", and a correction of a `delegate`
-said nothing of its brief. On 2026-12-09 a magellan run's lead ended a brief of
+said nothing of its brief. On 2026-12-09 one run's lead ended a brief of
 1,955 words with a block whose `pieces` held strings. Its corrected reply was the
 block, after "The brief above is unchanged" and a sentence on the piece it covered.
 Those 29 words were the brief the sidekick got. It wrote the docs that the sentence
@@ -622,7 +618,7 @@ Rules:
   split, and warns when no piece goes to the sidekick. It warns again when
   Implement ends with no brief sent in it, whatever the plan said, and the line
   that ends a ready run counts the run's briefs. Before this, the decision
-  was only a sentence in the plan: on 2026-12-07 a magellan run's lead wrote "I'll
+  was only a sentence in the plan: on 2026-12-07 one run's lead wrote "I'll
   do it myself: a brief would be longer than the change", the console cut the
   plan's line off before that sentence, and the run sent its sidekick no brief.
   The plan's lines are numbered, so that a person can follow the pieces by number.
@@ -642,11 +638,11 @@ Rules:
   no more briefs, that the sidekick is still there for work that is left or found
   from then on, and where a brief goes. Until 2026-12-10 that prompt was headed "No
   piece is left for the sidekick", and told the lead to finish the pieces it kept.
-  In the 12 magellan runs of 2026-12-09 and 12-10, one brief of 34 came after it,
+  Across 12 runs on 2026-12-09 and 12-10, one brief of 34 came after it,
   though by the harnesses' own figures the leads' turns from it to the end of
   Implement cost $74.11 of the leads' $216.08: in one run the lead found a bug and
   a slow query in that turn, and fixed and tested both itself, in an hour.
-  Before kingpin asked for each brief, it only warned: in four magellan runs that
+  Before kingpin asked for each brief, it only warned: in four runs that
   ended on 2026-12-07 and 08, the sidekick got one brief in all. The one run
   whose plan gave the sidekick work planned two pieces for it and sent no brief,
   and the warning came only as Implement ended, when the lead had done the work.
@@ -843,7 +839,7 @@ did each of these outside kingpin, or ran `kingpin review <pr> --block-on low`,
 which starts with a fresh review and a lead that did not write the code, cannot
 name a nit, and goes on until a review finds no low at all.
 
-On 2026-12-15, magellan PR 1533's run ended ready at round 3, with no findings.
+On 2026-12-15, a run ended ready at round 3, with no findings.
 Half an hour later another PR merged into main, and the two changed one file in
 ways that conflicted. `:fix` said `round 3's review has no findings to fix`, and
 `:resume` named `:fix`: kingpin had no way to take the PR the rest of the way.
@@ -963,7 +959,7 @@ A conflict goes to the lead: in a check fix, before the review or after a review
 with no blocking finding, and in the fix, with any blocking findings or after a
 reopen. kingpin fetches the base branch first and gives the lead the commit
 `origin/<base>` is at. GitHub's own `baseRefOid` cannot name it: on 2026-12-15
-magellan PR 1533 conflicted with main at `344232cb3`, and its `baseRefOid` was
+a PR conflicted with main at `344232cb3`, and its `baseRefOid` was
 `85de2b6c5`, a commit of main from hours before. The lead merges `origin/<base>`
 in, and never rebases, because kingpin never force-pushes. It settles each
 conflict so that both sides' changes still do what they did, runs the tests the
@@ -1001,8 +997,8 @@ kingpin merges nothing unless each of these holds:
 
 The method is the person's own default on GitHub, the one its merge button offers
 them first (`viewerDefaultMergeMethod`), when the repository allows it, and
-otherwise the first that it allows of squash, merge and rebase. On 2026-12-13,
-magellan, trading, trader-tools and legate each allowed only squash. kingpin never
+otherwise the first that it allows of squash, merge and rebase (many repositories
+allow only squash). kingpin never
 passes `--admin` or `--auto`. So a base branch whose rules are not met, such as
 one that requires an approving review, refuses the merge, and the view shows
 GitHub's reason. A ship run's branch is deleted on GitHub with the merge, because
@@ -1197,8 +1193,8 @@ its last finished turn. What a role read counts its input and the cache's reads 
 writes. A role that has finished no turn shows `-`, and so does a cost that no
 harness reported. The panel's rule and rows come out of the timeline's list, and the
 panel is not drawn when it would leave the list fewer than 7 rows; `u` hides it and
-shows it again. The header's Cost line keeps the run's total either way. In a
-magellan run on 2026-12-09, the timeline filled all 27 of its rows at 120x40, and 10
+shows it again. The header's Cost line keeps the run's total either way. In one
+run on 2026-12-09, the timeline filled all 27 of its rows at 120x40, and 10
 were free at 160x50, so the panel costs a long run's list a few rows of scrolling.
 
 When the loop of `ship`, `review` or `resume` returns, in the view or the console,
@@ -1207,12 +1203,12 @@ with their total. Its keys are dim and its figures plain, as `kingpin status`
 shows them:
 
 ```
-kingpin: ready to merge: https://github.com/pinpredict/magellan/pull/1445, round 2; 3 briefs to the sidekick
+kingpin: ready to merge: https://github.com/acme/payments/pull/418, round 2; 2 briefs to the sidekick
               in     out    cost
-lead       75.3M  291.2k  $44.49
-sidekick   27.0M  149.7k   $0.17
-reviewer   35.5M  154.1k  $20.95
-total     137.8M  595.0k  $65.61
+lead       21.4M   84.2k  $11.84
+sidekick   14.8M   96.5k   $0.09
+reviewer   11.2M   42.1k   $6.49
+total      47.4M  222.8k  $18.42
 ```
 
 On a plan sign-in, a cost is what the harness reports, not money spent (see
@@ -1307,7 +1303,7 @@ a second while a loop runs, except that one for a role whose turn is not the one
 running waits until that turn ends; and while no loop runs, as after the view's loop
 has returned on a stopped run, until the run goes on. Until 2026-12-14 nothing showed
 it meanwhile but an 8-second line in the status bar, which `:resume` replaced at
-once: on a stopped magellan run that day, the person could not tell that the
+once: on a stopped run that day, the person could not tell that the
 message had gone in until the resumed loop logged it. Now the view reads `inbox/`
 with `run.json`, at every clock tick and every new event, and lists each message for
 the lead or the sidekick after the events, as queued (`queued for the lead: …`),
@@ -1512,8 +1508,8 @@ For those, the starting prompt set takes the opposite settings (goal-level brief
 pushback allowed), and evaluation decides (see
 [Evaluating a pairing](#evaluating-a-pairing)).
 
-The `strong-lead` set also holds what its first measured runs showed: the 12
-magellan runs of 2026-12-09 and 12-10, each with an Opus lead and reviewer and a
+The `strong-lead` set also holds what its first measured runs showed: 12
+runs on 2026-12-09 and 12-10, each with an Opus lead and reviewer and a
 deepseek sidekick. 11 of their 12 blocking findings were a code path with no test
 that fails when it is broken. So, since 2026-12-10, the set has:
 
@@ -1579,7 +1575,7 @@ no stream holds a compaction event.
    ship_issue.py has to find the PR an agent opened, among PRs that other sessions
    open as the same user.
 5. **Checks.** GitHub registers a push's checks a few seconds after the push
-   (measured on 6 pushes to magellan, 2026-12-02 to 2026-12-04: the first check
+   (measured on 6 pushes, 2026-12-02 to 2026-12-04: the first check
    suite appeared 0 to 2 s after the push, and the first check run started 3 to
    10 s after it). So after every push kingpin first asks GitHub whether the PR
    conflicts with its base branch, which sends the lead to merge the base in (see
@@ -1642,8 +1638,8 @@ reject; kingpin pushes, opens the PR and posts the comments. It merges only when
 person asks, with `:merge` in the view (see
 [Merging after a ready verdict](#merging-after-a-ready-verdict)).
 
-The worktree lives as long as the run. That departs from the org rule to remove a
-worktree once its PR is open, because the fix rounds still need it, at the same
+The worktree lives as long as the run, rather than being removed as soon as the
+PR opens, because the fix rounds still need it, at the same
 path ([open decision 2](#open-decisions)).
 
 ### Starting without a GitHub issue
@@ -1665,7 +1661,7 @@ The loop treats a local issue like any other, except where GitHub is involved:
   the work against the person's own words rather than the lead's restatement of
   them.
 
-Nothing tracks such a PR on the org's board, which follows only issues that a PR
+Nothing tracks such a PR on an issue tracker, which follows only issues that a PR
 closes. A later `--file-issue` could file the local issue, with its decisions,
 after Clarify; the run would then go on as a GitHub issue run.
 
@@ -1694,8 +1690,7 @@ as ship_issue.py's own resume command does.
 ### The review contract
 
 Ported from ship_issue.py, whose docstring records the evidence for it. Its
-predecessor, `ship-issues.sh`, ran 5 rounds on
-[magellan PR 649](https://github.com/pinpredict/magellan/pull/649) without
+predecessor, `ship-issues.sh`, ran 5 rounds on one PR without
 approving (must-fix counts 9, 2, 2, 2, 2; $52). Three independent reviews of one SHA
 returned must-fix counts of 2, 1 and 1, with 9 distinct findings, 7 of them seen by
 only one reviewer: an open-ended review samples the diff. So a round is bounded and
@@ -1727,7 +1722,7 @@ checked:
   edit is.
 
 The list of untested paths took the place of a count on 2026-12-10. Nothing tied
-the count to the findings. Of the 19 reviews of 12 magellan runs on 2026-12-09 and
+the count to the findings. Of 19 reviews across 12 runs on 2026-12-09 and
 12-10, 11 counted untested paths, 34 in all. Four of those 11 raised no blocking
 finding, and their verdicts were ready: one counted 13 untested paths of 55, and
 raised one finding on a missing test, a low. Why the others were no finding was in
@@ -1766,10 +1761,10 @@ The reviewer's Claims pass checks the PR's description against the code, and the
 severity rules say that a text-only finding is fixed whatever its rank. But kingpin
 writes the description, from `done`'s summary and requirement map, and the lead
 cannot edit it. Until 2026-12-10 a `fixed` status had no word for what the
-description should say, so it stayed as `done` wrote it. Of the 53 findings of 12
-magellan runs on 2026-12-09 and 12-10, 11 were about the description alone, and 5
-more named it beside a comment or a doc; all 16 ranked low. The three reviews of
-[magellan PR 1435](https://github.com/pinpredict/magellan/pull/1435) each reported
+description should say, so it stayed as `done` wrote it. Of 53 findings across 12
+runs on 2026-12-09 and 12-10, 11 were about the description alone, and 5
+more named it beside a comment or a doc; all 16 ranked low. Three reviews of
+one PR each reported
 the same wrong sentence in it, and the PR merged with it. In four other runs the
 description went stale after a fix round: a count of tests that the fix had added
 to, or a sentence about a gap that it had closed.
@@ -1858,8 +1853,8 @@ right (see [Evaluating a pairing](#evaluating-a-pairing)).
 kingpin cannot see how thoroughly the lead applied the passes. The report in `done`
 shows that the Paths pass ran and what it found, not how well it ran. It is asked
 for because the lead's own account of that pass told a good deal about the first
-review, and was prose in the last reply of Implement when it was anywhere. In the
-12 magellan runs of 2026-12-09 and 12-10:
+review, and was prose in the last reply of Implement when it was anywhere. Across
+12 runs on 2026-12-09 and 12-10:
 
 | The lead's last reply in Implement | Runs | Ready in round 1 |
 |---|---|---|
@@ -1898,7 +1893,7 @@ options itself ("A: …", "(b) …") has the label dropped where it names its ow
 option. Without `recommended`, as in runs asked before the field existed, the
 recommended option is the one the recommendation starts by naming, with a label
 or in the option's own words, followed by punctuation: "Approve as proposed: it is
-…" names that option, and "The first option" names none. In five magellan runs on
+…" names that option, and "The first option" names none. In five runs on
 2026-12-07 and 08, three of six recommendations started with a label, one with an
 option's own words, and two named no option: "The first option", and a paraphrase
 of an option's first words. Leads labeled the options of three of the six
@@ -2100,8 +2095,7 @@ kingpin ship 123 --lead opus --sidekick deepseek --reviewer fable --prompts stro
   variables, its own process group, no terminal, and the kill at the limit. The
   end-to-end tests run the CLI with a fake command, for `ship` and for `resume`'s
   reading of the config.
-- Every concurrency test must fail every time against the unfixed code (the org's
-  AGENTS.md, *Tests — deterministic, or they are not tests*).
+- Every concurrency test must fail every time against the unfixed code.
 
 ## Evaluating a pairing
 
@@ -2202,7 +2196,7 @@ model in any role, and nothing that v1 builds rules one out.
   lead already applies the reviewer's passes before `done`, and binding the
   reviewer to the lead's profile gives the same model a fresh context.
 - **Usage during a turn.** The view's usage changes when a turn ends, and a turn can
-  run for an hour: in a magellan run on 2026-12-09, one lead turn ran 60 minutes and
+  run for an hour: in one run on 2026-12-09, a lead turn ran 60 minutes and
   cost $25.91 of the run's $65.61. pi and hax report each model call's tokens and
   cost as the call ends (pi's `message_end`, hax's `turn_usage`). claude reports no
   cost before its result. Its `assistant` records carry each message's usage,
@@ -2223,8 +2217,7 @@ model in any role, and nothing that v1 builds rules one out.
 
 ## Prior art
 
-- **ship_issue.py**
-  ([magellan PR 658](https://github.com/pinpredict/magellan/pull/658)): the loop,
+- **ship_issue.py** (the prior Python driver): the loop,
   the review contract, the stop conditions, one harness process per turn, and
   adapters for claude, opencode and pi, with a harness and model chosen per role.
 - **Cognition's Fusion:** the lead and sidekick roles; briefs, results and feedback
@@ -2245,11 +2238,11 @@ model in any role, and nothing that v1 builds rules one out.
 1. Where kingpin lives. It is a local git repository with no remote yet, and the
    workspace meta-repo ignores it (`/*` in its `.gitignore`).
 2. Worktree lifetime: kept until the run ends, as above, or removed when the PR
-   opens, per the org rule, and re-created for each later step. Re-creating it
+   opens and re-created for each later step. Re-creating it
    works only at the same path, because pi and hax keep a session with its
    directory.
-3. Whether kingpin follows the rest of the org's PR rules itself (labels, assignee,
-   board status) or leaves them to a person.
+3. Whether kingpin sets PR metadata itself (labels, assignee,
+   project status) or leaves them to a person.
 4. How Pigeon shows headless sessions, including a run that is waiting for answers.
    **Decided 2026-12-08:** kingpin reports the run, not its workers, through a
    `notify` command in its config, and Pigeon maps the run's events with

@@ -234,7 +234,7 @@ func RetryPrompt(problems []string) string {
 // A missing test is the one finding whose fix is not the narrowest change, and
 // a test is a fix that a finding below the gate can have. The rule says what
 // the Paths pass is, because the lead of a `kingpin review` run never saw the
-// passes. Of the 12 magellan runs of 2026-12-09 and 12-10, 5 needed a fix. In
+// passes. Of 12 runs on 2026-12-09 and 12-10, 5 needed a fix. In
 // 2 of them, the second review blocked on an untested path in code that the
 // first review had read and no fix had changed, and each needed a third
 // round. In another, the lead left two low findings alone "because they need

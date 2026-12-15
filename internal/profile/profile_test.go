@@ -101,7 +101,7 @@ func TestMissingAndEmptyConfig(t *testing.T) {
 }
 
 // The strong-lead set holds the rules that the first measured runs gave it.
-// In the 12 magellan runs of 2026-12-09 and 12-10, all on this set, 11 of the
+// Across 12 runs on 2026-12-09 and 12-10, all on this set, 11 of the
 // 12 blocking findings were a code path with no test that fails when it is
 // broken, and one brief of 34 came after the plan's last. Each rule is one
 // sentence of a prompt, which nothing else would miss.
