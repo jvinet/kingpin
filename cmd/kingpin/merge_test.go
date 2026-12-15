@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pinpredict/kingpin/internal/flow"
-	"github.com/pinpredict/kingpin/internal/github"
-	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/flow"
+	"github.com/jvinet/kingpin/internal/github"
+	"github.com/jvinet/kingpin/internal/run"
 )
 
 // shipToReady ships a local issue to a ready verdict in round 1, and returns

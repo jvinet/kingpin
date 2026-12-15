@@ -8,9 +8,9 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/pinpredict/kingpin/internal/flow"
-	"github.com/pinpredict/kingpin/internal/harness"
-	"github.com/pinpredict/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/flow"
+	"github.com/jvinet/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/profile"
 )
 
 // navText is the list as plain text, without the blank lines under it.

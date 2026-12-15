@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pinpredict/kingpin/internal/github"
-	"github.com/pinpredict/kingpin/internal/review"
-	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/github"
+	"github.com/jvinet/kingpin/internal/review"
+	"github.com/jvinet/kingpin/internal/run"
 )
 
 // A run ends ready with a low finding open. kingpin resume --fix reopens it:

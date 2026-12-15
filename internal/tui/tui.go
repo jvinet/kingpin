@@ -6,7 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/pinpredict/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/harness"
 )
 
 // Run shows the TUI until it quits. In the foreground it quits once the loop

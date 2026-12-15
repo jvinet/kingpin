@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pinpredict/kingpin/internal/git"
-	"github.com/pinpredict/kingpin/internal/github"
-	"github.com/pinpredict/kingpin/internal/harness"
-	"github.com/pinpredict/kingpin/internal/profile"
-	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/git"
+	"github.com/jvinet/kingpin/internal/github"
+	"github.com/jvinet/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/run"
 )
 
 // LocalIssue is an issue a person writes for a run, never filed: its first

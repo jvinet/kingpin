@@ -12,11 +12,11 @@ import (
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/syntax"
 
-	"github.com/pinpredict/kingpin/internal/console"
-	"github.com/pinpredict/kingpin/internal/flow"
-	"github.com/pinpredict/kingpin/internal/harness"
-	"github.com/pinpredict/kingpin/internal/profile"
-	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/console"
+	"github.com/jvinet/kingpin/internal/flow"
+	"github.com/jvinet/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/run"
 )
 
 var sgr = regexp.MustCompile("\x1b\\[[0-9;]*m")

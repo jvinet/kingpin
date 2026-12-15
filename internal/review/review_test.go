@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pinpredict/kingpin/internal/status"
+	"github.com/jvinet/kingpin/internal/status"
 )
 
 func reply(t *testing.T, notes, js string) status.Reply {

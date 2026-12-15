@@ -10,9 +10,9 @@ import (
 	"github.com/blairham/tuikit/theme"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/pinpredict/kingpin/internal/console"
-	"github.com/pinpredict/kingpin/internal/flow"
-	"github.com/pinpredict/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/console"
+	"github.com/jvinet/kingpin/internal/flow"
+	"github.com/jvinet/kingpin/internal/harness"
 )
 
 // The log's columns: the time, who, and the kind's tag, each with the space

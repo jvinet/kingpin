@@ -33,7 +33,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pinpredict/kingpin/internal/status"
+	"github.com/jvinet/kingpin/internal/status"
 )
 
 func conformanceProfiles(t *testing.T) []Profile {

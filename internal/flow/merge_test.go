@@ -8,8 +8,8 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/pinpredict/kingpin/internal/github"
-	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/github"
+	"github.com/jvinet/kingpin/internal/run"
 )
 
 // After a ready verdict, a person merges the PR: kingpin merges the commit

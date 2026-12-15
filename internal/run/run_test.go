@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pinpredict/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/harness"
 )
 
 func TestMain(m *testing.M) {

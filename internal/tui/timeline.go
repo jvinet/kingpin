@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pinpredict/kingpin/internal/flow"
-	"github.com/pinpredict/kingpin/internal/harness"
-	"github.com/pinpredict/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/flow"
+	"github.com/jvinet/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/profile"
 )
 
 // timeline sorts a run's events, as they arrive, into the parts of the run a

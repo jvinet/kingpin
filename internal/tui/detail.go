@@ -11,14 +11,14 @@ import (
 	"github.com/blairham/tuikit/tail"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/pinpredict/kingpin/internal/console"
-	"github.com/pinpredict/kingpin/internal/flow"
-	"github.com/pinpredict/kingpin/internal/harness"
-	"github.com/pinpredict/kingpin/internal/highlight"
-	"github.com/pinpredict/kingpin/internal/markdown"
-	"github.com/pinpredict/kingpin/internal/profile"
-	"github.com/pinpredict/kingpin/internal/run"
-	"github.com/pinpredict/kingpin/internal/status"
+	"github.com/jvinet/kingpin/internal/console"
+	"github.com/jvinet/kingpin/internal/flow"
+	"github.com/jvinet/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/highlight"
+	"github.com/jvinet/kingpin/internal/markdown"
+	"github.com/jvinet/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/status"
 )
 
 // detail shows one text whole, in place of the two panes: an event's text,

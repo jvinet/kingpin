@@ -17,10 +17,10 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/pinpredict/kingpin/internal/flow"
-	"github.com/pinpredict/kingpin/internal/harness"
-	"github.com/pinpredict/kingpin/internal/profile"
-	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/flow"
+	"github.com/jvinet/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/run"
 )
 
 // Input modes.

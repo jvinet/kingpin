@@ -10,7 +10,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/pinpredict/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/profile"
 )
 
 // navPane lists the run's parts: All, each group, and each group's turns and

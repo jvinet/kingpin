@@ -5,18 +5,18 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/pinpredict/kingpin/internal/git"
-	"github.com/pinpredict/kingpin/internal/profile"
-	"github.com/pinpredict/kingpin/internal/review"
-	"github.com/pinpredict/kingpin/internal/run"
-	"github.com/pinpredict/kingpin/internal/status"
+	"github.com/jvinet/kingpin/internal/git"
+	"github.com/jvinet/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/review"
+	"github.com/jvinet/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/status"
 )
 
 // The fixed part of every prompt: what no prompt set changes. It says what
 // kingpin does itself, and that this replaces any repository or user
-// instruction to do it: the org's AGENTS.md tells an agent to create a
+// instruction to do it: a repository's AGENTS.md may tell an agent to create a
 // worktree, open the PR and remove the worktree, and ~/.claude/CLAUDE.md
-// tells claude to comment on the PR after every round.
+// may tell claude to comment on the PR after every round.
 
 const kingpinDoes = `## What kingpin does, and you do not
 

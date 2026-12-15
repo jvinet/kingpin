@@ -13,8 +13,8 @@ import (
 	"github.com/blairham/tuikit/theme"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/pinpredict/kingpin/internal/flow"
-	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/flow"
+	"github.com/jvinet/kingpin/internal/run"
 )
 
 const (

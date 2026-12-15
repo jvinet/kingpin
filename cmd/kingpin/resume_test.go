@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/pinpredict/kingpin/internal/github"
-	"github.com/pinpredict/kingpin/internal/profile"
-	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/github"
+	"github.com/jvinet/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/run"
 )
 
 // shipToTheRoundLimit ships a local issue whose first review finds a med,

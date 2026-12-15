@@ -11,7 +11,7 @@ import (
 	east "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/text"
 
-	"github.com/pinpredict/kingpin/internal/highlight"
+	"github.com/jvinet/kingpin/internal/highlight"
 )
 
 // texts is each line of src laid out for width, unstyled.

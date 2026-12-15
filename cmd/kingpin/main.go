@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pinpredict/kingpin/internal/profile"
-	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/run"
 	"golang.org/x/term"
 )
 

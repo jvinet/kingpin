@@ -8,10 +8,10 @@ import (
 	"github.com/blairham/tuikit/theme"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/pinpredict/kingpin/internal/console"
-	"github.com/pinpredict/kingpin/internal/highlight"
-	"github.com/pinpredict/kingpin/internal/markdown"
-	"github.com/pinpredict/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/console"
+	"github.com/jvinet/kingpin/internal/highlight"
+	"github.com/jvinet/kingpin/internal/markdown"
+	"github.com/jvinet/kingpin/internal/profile"
 )
 
 // The TUI keeps tuikit's k9s layout and takes Hangman's colors, which are

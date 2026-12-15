@@ -25,7 +25,7 @@ import (
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
 
-	"github.com/pinpredict/kingpin/internal/highlight"
+	"github.com/jvinet/kingpin/internal/highlight"
 )
 
 // Role is what a piece of a text is, which the view colors it by.

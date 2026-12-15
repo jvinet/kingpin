@@ -7,7 +7,7 @@ import (
 
 	"github.com/blairham/tuikit/chrome"
 
-	"github.com/pinpredict/kingpin/internal/console"
+	"github.com/jvinet/kingpin/internal/console"
 )
 
 // The usage panel is the foot of the timeline's frame: a rule that names its

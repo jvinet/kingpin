@@ -6,9 +6,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/pinpredict/kingpin/internal/markdown"
-	"github.com/pinpredict/kingpin/internal/run"
-	"github.com/pinpredict/kingpin/internal/status"
+	"github.com/jvinet/kingpin/internal/markdown"
+	"github.com/jvinet/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/status"
 )
 
 // The PR description's "## Decisions" sits between these markers, so kingpin

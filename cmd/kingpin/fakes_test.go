@@ -17,8 +17,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/pinpredict/kingpin/internal/review"
-	"github.com/pinpredict/kingpin/internal/status"
+	"github.com/jvinet/kingpin/internal/review"
+	"github.com/jvinet/kingpin/internal/status"
 )
 
 // The test binary stands in for claude and gh when it runs under their names:

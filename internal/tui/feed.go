@@ -6,7 +6,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/pinpredict/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/harness"
 )
 
 // feed reads the events a run's events.jsonl holds past what it read last.

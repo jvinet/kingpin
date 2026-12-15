@@ -1,5 +1,4 @@
-# golangci-lint v2 configuration for kingpin, after cloudctl's org-wide
-# canonical config, with fewer of its opt-in linters to start with.
+# golangci-lint v2 configuration for kingpin.
 # See: https://golangci-lint.run/usage/configuration/
 
 version: "2"

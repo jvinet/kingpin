@@ -16,7 +16,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/pinpredict/kingpin/internal/review"
+	"github.com/jvinet/kingpin/internal/review"
 )
 
 // Issue is a GitHub issue.

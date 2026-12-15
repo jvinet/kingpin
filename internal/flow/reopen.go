@@ -11,9 +11,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/pinpredict/kingpin/internal/harness"
-	"github.com/pinpredict/kingpin/internal/review"
-	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/review"
+	"github.com/jvinet/kingpin/internal/run"
 )
 
 // readyLabel is the verdict a round's review gave when it found the PR ready

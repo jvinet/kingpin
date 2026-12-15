@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pinpredict/kingpin/internal/github"
-	"github.com/pinpredict/kingpin/internal/harness"
-	"github.com/pinpredict/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/github"
+	"github.com/jvinet/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/run"
 )
 
 // CanMerge says why a person cannot merge a run's PR with kingpin, or ""

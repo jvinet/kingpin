@@ -4,7 +4,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/pinpredict/kingpin/internal/console"
+	"github.com/jvinet/kingpin/internal/console"
 )
 
 // grid lays out rows of painted cells in columns two spaces apart, as

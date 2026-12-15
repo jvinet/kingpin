@@ -1,4 +1,4 @@
-module github.com/pinpredict/kingpin
+module github.com/jvinet/kingpin
 
 go 1.27.4
 

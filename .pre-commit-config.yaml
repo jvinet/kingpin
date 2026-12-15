@@ -35,10 +35,18 @@ repos:
       - id: golangci-lint
 
   # Keep go.mod's Go version and .tool-versions' golang pin from drifting.
-  - repo: https://github.com/pinpredict/pre-commit-hooks
-    rev: v0.18.0
+  - repo: local
     hooks:
       - id: check-go-version-sync
+        name: check go.mod's go version matches .tool-versions' golang pin
+        language: system
+        entry: >-
+          bash -c 'mod=$(sed -n "s/^go //p" go.mod);
+          pin=$(sed -n "s/^golang //p" .tool-versions);
+          [ -n "$pin" ] && [ "$mod" = "$pin" ] ||
+          { echo "go.mod says go $mod, .tool-versions says golang ${pin:-nothing}"; exit 1; }'
+        files: ^(go\.mod|\.tool-versions)$
+        pass_filenames: false
 
   # Secret scanning
   - repo: https://github.com/gitleaks/gitleaks

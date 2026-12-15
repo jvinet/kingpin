@@ -18,7 +18,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
-	"github.com/pinpredict/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/harness"
 )
 
 // Roles.

@@ -30,7 +30,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/pinpredict/kingpin/internal/status"
+	"github.com/jvinet/kingpin/internal/status"
 )
 
 // Severities lists the finding severities, highest first.
