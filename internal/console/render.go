@@ -166,6 +166,8 @@ func Tag(e harness.Event) string {
 		return "→"
 	case harness.KindUsage:
 		return "usage"
+	case harness.KindNotice:
+		return "notice"
 	case harness.KindError:
 		return "ERROR"
 	case harness.KindDone:

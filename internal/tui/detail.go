@@ -103,7 +103,8 @@ func (d *detail) scrollTo(line int) {
 
 // eventDetail is an event's whole text, under a line that says what it is.
 // A tool call shows its argument whole, as the worker wrote it, colored in
-// its language. What a worker writes for a person, its words, its plan and
+// its language, and so does an error or a notice about a call that did not
+// run, after what it says. What a worker writes for a person, its words, its plan and
 // its questions, is Markdown, and a question set is laid out from its files
 // in d, after the reply that asked it (questionsDetail), as are the answers
 // it took (answersDetail). The rest is shown as it is: a tool's output, or
@@ -142,6 +143,11 @@ func eventDetail(st *styles, d *run.Dir, e harness.Event) *detail {
 		}
 		spans := append(plainText(lead), codeText(highlight.Named(raw.Lang), strings.TrimSpace(code))...)
 		return newDetail(st, title, "event", fixed(st.code(spans)))
+	case harness.KindError, harness.KindNotice:
+		if code := strings.TrimSpace(raw.Input); code != "" {
+			spans := append(plainText(lead+strings.TrimSpace(body)+"\n\n"), codeText(highlight.Named(raw.Lang), code)...)
+			return newDetail(st, title, "event", fixed(st.code(spans)))
+		}
 	case harness.KindText, flow.KindPlan, flow.KindQuestions:
 		head := st.code(plainText(strings.TrimSuffix(lead, "\n")))
 		if e.Kind == flow.KindQuestions && e.Questions > 0 {

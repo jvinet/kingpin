@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // claudeAdapter runs the unmodified `claude` binary, signed in by the user.
@@ -31,7 +32,8 @@ func (claudeAdapter) validate(p Profile) error {
 
 func (claudeAdapter) args(p Profile, mode turnMode, id, title string) []string {
 	// --permission-prompts none: anything that would prompt is denied instead of
-	// waiting, and the result record lists the denials.
+	// waiting. The stream says so as it happens, and the result record lists
+	// the denials (claudeParser.denied).
 	argv := []string{
 		"-p", "--output-format", "stream-json", "--verbose",
 		"--permission-mode", "auto", "--permission-prompts", "none",
@@ -65,7 +67,10 @@ func (claudeAdapter) resumeArgs(p Profile, id string) []string {
 }
 
 func (claudeAdapter) newParser(emit func(Event), _ func(string), spent float64) parser {
-	return &claudeParser{emit: emitter(emit), tools: map[string]string{}, spent: spent}
+	return &claudeParser{
+		emit: emitter(emit), calls: map[string]Event{}, failed: map[string]string{}, denials: map[string]bool{},
+		spent: spent,
+	}
 }
 
 // claudeParser reads `claude -p --output-format stream-json --verbose`.
@@ -85,7 +90,9 @@ func (claudeAdapter) newParser(emit func(Event), _ func(string), spent float64) 
 // less spent, what the session had cost before the turn.
 type claudeParser struct {
 	emit        emitter
-	tools       map[string]string // tool_use id -> tool name
+	calls       map[string]Event  // tool_use id -> the call's event
+	failed      map[string]string // tool_use id -> what its error result said
+	denials     map[string]bool   // the tool_use ids of the denials logged
 	result      *claudeResult
 	afterResult bool // an assistant record came after the last result
 	spent       float64
@@ -102,9 +109,28 @@ type claudeResult struct {
 	Usage             claudeUsage     `json:"usage"`
 	PermissionDenials []struct {
 		ToolName  string         `json:"tool_name"`
+		ToolUseID string         `json:"tool_use_id"`
 		ToolInput map[string]any `json:"tool_input"`
 	} `json:"permission_denials"`
 }
+
+// claudeDenial is a system/permission_denied record: claude refused a call.
+// Reason is why, and Message is what it told the model.
+type claudeDenial struct {
+	ToolName  string `json:"tool_name"`
+	ToolUseID string `json:"tool_use_id"`
+	Code      string `json:"decision_reason_code"`
+	Reason    string `json:"decision_reason"`
+	Message   string `json:"message"`
+}
+
+// reissueAsked is the code of a denial that is no judgment on the call: a
+// hook changed the call, or claude put back a cd, after auto mode reviewed
+// it, so claude did not run it and told the model to issue it again.
+const reissueAsked = "auto_mode_reissue_asked"
+
+// maxReason bounds a denial's reason, which is a sentence or two.
+const maxReason = 600
 
 type claudeUsage struct {
 	InputTokens              int64 `json:"input_tokens"`
@@ -113,9 +139,8 @@ type claudeUsage struct {
 	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 }
 
+// claudeRecord is an assistant or a user record.
 type claudeRecord struct {
-	Type    string `json:"type"`
-	Subtype string `json:"subtype"`
 	Message struct {
 		Content []struct {
 			Type      string          `json:"type"`
@@ -131,11 +156,25 @@ type claudeRecord struct {
 }
 
 func (c *claudeParser) line(b []byte) {
-	var rec claudeRecord
-	if json.Unmarshal(b, &rec) != nil {
+	// What message holds depends on the record: an object with the content,
+	// or a denial's words. So only the type is read first.
+	var head struct {
+		Type    string `json:"type"`
+		Subtype string `json:"subtype"`
+	}
+	if json.Unmarshal(b, &head) != nil {
 		return
 	}
-	switch rec.Type {
+	var rec claudeRecord
+	if (head.Type == "assistant" || head.Type == "user") && json.Unmarshal(b, &rec) != nil {
+		return
+	}
+	switch head.Type {
+	case "system":
+		var d claudeDenial
+		if head.Subtype == "permission_denied" && json.Unmarshal(b, &d) == nil {
+			c.denied(d)
+		}
 	case "assistant":
 		if c.result != nil {
 			c.afterResult = true
@@ -147,8 +186,9 @@ func (c *claudeParser) line(b []byte) {
 					c.emit.emit(KindText, "", blk.Text)
 				}
 			case "tool_use":
-				c.tools[blk.ID] = blk.Name
-				c.emit(toolCall(blk.Name, blk.Input))
+				call := toolCall(blk.Name, blk.Input)
+				c.calls[blk.ID] = call
+				c.emit(call)
 			}
 		}
 	case "user":
@@ -156,11 +196,13 @@ func (c *claudeParser) line(b []byte) {
 			if blk.Type != "tool_result" {
 				continue
 			}
-			text := summarizeOutput(contentText(blk.Content))
+			said := contentText(blk.Content)
+			text := summarizeOutput(said)
 			if blk.IsError {
 				text = "error: " + text
+				c.failed[blk.ToolUseID] = clip(oneLine(said), maxReason)
 			}
-			c.emit.emit(KindToolResult, c.tools[blk.ToolUseID], text)
+			c.emit.emit(KindToolResult, c.calls[blk.ToolUseID].Tool, text)
 		}
 	case "result":
 		var r claudeResult
@@ -170,9 +212,45 @@ func (c *claudeParser) line(b []byte) {
 		c.result = &r
 		c.afterResult = false
 		for _, d := range r.PermissionDenials {
-			c.emit.emit(KindError, d.ToolName, "permission denied: "+summarizeArgs(d.ToolInput))
+			// A PreToolUse hook's denial has no record of its own (measured,
+			// 2.1.347): its reason is in the call's result.
+			if _, ok := c.calls[d.ToolUseID]; !ok {
+				c.calls[d.ToolUseID] = toolCall(d.ToolName, d.ToolInput)
+			}
+			c.denied(claudeDenial{ToolName: d.ToolName, ToolUseID: d.ToolUseID, Reason: c.failed[d.ToolUseID]})
 		}
 	}
+}
+
+// denied logs a call that claude refused, once, with the reason and the call:
+// as an error, or as a notice when claude only asked for the call again. The
+// stream reports most denials as they happen, and its result record lists
+// them all.
+func (c *claudeParser) denied(d claudeDenial) {
+	if c.denials[d.ToolUseID] {
+		return
+	}
+	c.denials[d.ToolUseID] = true
+	kind, what, why := KindError, "permission denied", d.Reason
+	if d.Code == reissueAsked {
+		// The reason says "Classifier unavailable", and the message's first
+		// sentence what happened. The rest of the message repeats the call.
+		kind, what = KindNotice, "asked to resend"
+		why, _, _ = strings.Cut(oneLine(d.Message), ". ")
+	}
+	if why == "" {
+		why = d.Message
+	}
+	call := c.calls[d.ToolUseID]
+	text := what + ": "
+	if why = clip(oneLine(why), maxReason); why != "" {
+		text += why + " · "
+	}
+	text += d.ToolName
+	if call.Text != "" {
+		text += ": " + call.Text
+	}
+	c.emit(Event{Time: time.Now(), Kind: kind, Tool: d.ToolName, Text: text, Input: call.Input, Lang: call.Lang})
 }
 
 func (c *claudeParser) finish(exit int, stderr string) (Result, error) {

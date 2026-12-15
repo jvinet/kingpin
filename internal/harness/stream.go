@@ -65,9 +65,6 @@ func toolCallString(tool, raw string) Event {
 	return e
 }
 
-// summarizeArgs renders a tool call's arguments as one short line.
-func summarizeArgs(args map[string]any) string { return toolCall("", args).Text }
-
 // summarizeOutput renders a tool's output as its first non-empty line and a
 // count of the rest.
 func summarizeOutput(s string) string {

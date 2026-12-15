@@ -361,10 +361,10 @@ type Event struct {
 	Round     int    // the round that step began in
 	Task      int    // the brief the sidekick works on, from the delegation to its report
 	Questions int    // the question set a questions or answers event is about
-	Kind      string // text | tool_call | tool_result | usage | error | done
+	Kind      string // text | tool_call | tool_result | usage | notice | error | done
 	Text      string
 	Tool      string
-	Input     string // a tool call's argument whole, when Text cuts it short
+	Input     string // a tool call's argument whole, when Text cuts it short; a denied call's too
 	Lang      string // the language that argument is in: bash for a shell command
 	Usage     *Usage
 }
@@ -1931,11 +1931,24 @@ A headless worker must never wait on a permission prompt:
 - **claude:** `--permission-mode auto --permission-prompts none`. With `none`,
   Claude Code 2.1.337 denies anything that would prompt instead of waiting (its
   help). Measured: a turn wrote a file and ran a shell command under these flags
-  with no prompt, and the `result` record lists `permission_denials`. The adapter
-  logs each denial as an event, so a person sees what a turn was refused. What auto
-  mode denies over a whole run is not known yet
-  ([open decision 5](#open-decisions)). ship_issue.py runs claude with
-  `--permission-mode bypassPermissions`.
+  with no prompt. The adapter logs each denial as an event, with its reason and the
+  refused call, so a person sees what a turn was refused and why, with the tool
+  calls hidden too. It reads them from two places:
+  - A `permission_denied` system record, which the stream carries as the denial
+    happens, with a `decision_reason`.
+  - The `result` record's `permission_denials`, which lists every denial of the turn,
+    with no reasons. A call refused by a PreToolUse hook is only there (measured,
+    2.1.347), so it is logged at the turn's end, with what its tool result said as
+    the reason.
+
+  A denial is an error, except one: the code `auto_mode_reissue_asked` means that
+  auto mode gave no verdict, because a hook changed the call or claude put back a
+  `cd` after the review, and claude told the model to issue the call again. That is
+  no judgment on the call, so it is a notice, "asked to resend". In kingpin's runs up
+  to 2026-12-15, 5 calls were denied: 3 were asked for again, 1 was stopped by a
+  safety check (an `rm` on a path that starts with a variable) and 1 by a hook. What
+  auto mode denies over many more runs is [open decision 5](#open-decisions).
+  ship_issue.py runs claude with `--permission-mode bypassPermissions`.
 - **pi:** it "does not ask for approval before every tool call" (pi 1.8.0's
   `docs/security.md`). Its project-trust question is answered with `--approve`, as
   ship_issue.py does.

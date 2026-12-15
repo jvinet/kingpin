@@ -57,6 +57,32 @@ func TestAToolCallShowsItsCommandWhole(t *testing.T) {
 	}
 }
 
+// A denial's text is its reason, and then the refused command whole, colored,
+// with the tool calls hidden too: the reason does not depend on a tool's
+// result, which t hides.
+func TestADenialShowsItsReasonAndCommand(t *testing.T) {
+	for _, kind := range []string{harness.KindError, harness.KindNotice} {
+		f := newFixture(t).running()
+		f.log(harness.Event{
+			Kind: kind, Turn: 1, Role: profile.Lead, Tool: "Bash",
+			Text:  "permission denied: a dangerous rm · Bash: cp a.go $S/a.bak rm -f $S/*.bak",
+			Input: "cp a.go $S/a.bak\nrm -f $S/*.bak", Lang: "bash",
+		})
+		f.log(harness.Event{Kind: harness.KindToolResult, Turn: 1, Role: profile.Lead, Tool: "Bash", Text: "error: denied"})
+		a := f.app(true, 120, 40)
+		press(a, "t")
+		raw, shown := enterOnLast(t, a)
+		for _, line := range []string{"permission denied: a dangerous rm · Bash: cp a.go $S/a.bak rm -f $S/*.bak", "cp a.go $S/a.bak", "rm -f $S/*.bak"} {
+			if !strings.Contains(shown, "\n"+line+" ") && !strings.Contains(shown, "\n"+line+"\n") {
+				t.Errorf("%s: no line %q in the text:\n%s", kind, line, shown)
+			}
+		}
+		if !strings.Contains(raw, a.st.t.On(colorBlue).Render("rm")) {
+			t.Errorf("%s: the command is not colored", kind)
+		}
+	}
+}
+
 // A short command, whole in its line, is colored too; an event with no
 // language, as a run logged before events carried one, is shown as it is.
 func TestAToolCallWithNoLanguageIsPlain(t *testing.T) {

@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fixtureMeta struct {
@@ -232,6 +234,103 @@ func TestClaudeAssistantAfterLastResultIsUnfinished(t *testing.T) {
 	p.line([]byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"more work"}]}}`))
 	if _, err := p.finish(143, ""); err == nil {
 		t.Fatal("an assistant record after the last result was read as finished")
+	}
+}
+
+// claudeLines feeds stream records to a claude parser, and returns the events.
+func claudeLines(lines ...string) []Event {
+	var events []Event
+	p := claudeAdapter{}.newParser(func(e Event) { events = append(events, e) }, nil, 0)
+	for _, l := range lines {
+		p.line([]byte(l))
+	}
+	return events
+}
+
+// A call that claude refuses is logged once, as it happens, with the reason
+// and the call. The records are from magellan runs on claude 2.1.339 and
+// 2.1.347, cut short.
+func TestClaudeDenials(t *testing.T) {
+	const (
+		safetyUse    = `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cp a.go $S/a.bak\nrm -f $S/*.bak"}}]}}`
+		safetyDenied = `{"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"t1","decision_reason_type":"safetyCheck","decision_reason":"Dangerous rm operation on possibly-empty variable path: $S/*.bak","message":"Permission for this command was denied by a built-in Claude Code safety check, not by the user. The command was NOT run."}`
+		safetyResult = `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"Permission for this command was denied by a built-in Claude Code safety check, not by the user. The command was NOT run."}]}}`
+		safetyEnd    = `{"type":"result","subtype":"success","permission_denials":[{"tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"cp a.go $S/a.bak\nrm -f $S/*.bak"}}]}`
+
+		resendUse    = `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{"command":"gh pr checks 1533"}}]}}`
+		resendDenied = `{"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"t2","decision_reason_type":"classifier","decision_reason_code":"auto_mode_reissue_asked","decision_reason":"Classifier unavailable","message":"The server-side auto mode classifier gave no verdict for Bash: auto mode reviewed this call without its leading cd, and the shell has moved since, so the review does not cover what would run. This is not a judgment that the action is unsafe. In your next response, issue the Bash call once more with exactly this input so auto mode reviews it: {\"command\":\"cd /work && gh pr checks 1533\"}."}`
+		resendEnd    = `{"type":"result","subtype":"success","permission_denials":[{"tool_name":"Bash","tool_use_id":"t2","tool_input":{"command":"gh pr checks 1533"}}]}`
+
+		hookUse    = `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"uv run pre-commit run"}}]}}`
+		hookResult = `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t3","is_error":true,"content":"PreToolUse:Bash hook error: Blocked by hangman: this command does not parse as bash.\nFix the syntax and run it again."}]}}`
+		hookEnd    = `{"type":"result","subtype":"success","permission_denials":[{"tool_name":"Bash","tool_use_id":"t3","tool_input":{"command":"uv run pre-commit run"}}]}`
+	)
+	for _, c := range []struct {
+		name  string
+		lines []string
+		kinds []string // every event's
+		want  Event    // the denial's, without its time
+	}{
+		{
+			"a safety check", []string{safetyUse, safetyDenied, safetyResult, safetyEnd},
+			[]string{KindToolCall, KindError, KindToolResult},
+			Event{Kind: KindError, Tool: "Bash", Lang: "bash", Input: "cp a.go $S/a.bak\nrm -f $S/*.bak",
+				Text: "permission denied: Dangerous rm operation on possibly-empty variable path: $S/*.bak · Bash: cp a.go $S/a.bak rm -f $S/*.bak"},
+		},
+		{
+			"asked to resend: no judgment on the call", []string{resendUse, resendDenied, resendEnd},
+			[]string{KindToolCall, KindNotice},
+			Event{Kind: KindNotice, Tool: "Bash", Lang: "bash",
+				Text: "asked to resend: The server-side auto mode classifier gave no verdict for Bash: auto mode reviewed this call without its leading cd, and the shell has moved since, so the review does not cover what would run · Bash: gh pr checks 1533"},
+		},
+		{
+			"a hook, which only the result record lists", []string{hookUse, hookResult, hookEnd},
+			[]string{KindToolCall, KindToolResult, KindError},
+			Event{Kind: KindError, Tool: "Bash", Lang: "bash",
+				Text: "permission denied: PreToolUse:Bash hook error: Blocked by hangman: this command does not parse as bash. Fix the syntax and run it again. · Bash: uv run pre-commit run"},
+		},
+		{
+			"a denial whose call and reason the stream does not hold", []string{hookEnd},
+			[]string{KindError},
+			Event{Kind: KindError, Tool: "Bash", Lang: "bash", Text: "permission denied: Bash: uv run pre-commit run"},
+		},
+		{
+			"a denial with no reason but its message", []string{hookUse, `{"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"t3","message":"Not allowed here."}`},
+			[]string{KindToolCall, KindError},
+			Event{Kind: KindError, Tool: "Bash", Lang: "bash", Text: "permission denied: Not allowed here. · Bash: uv run pre-commit run"},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			events := claudeLines(c.lines...)
+			if got := kinds(events); !slices.Equal(got, c.kinds) {
+				t.Fatalf("events %v, want %v", got, c.kinds)
+			}
+			got := events[slices.Index(c.kinds, c.want.Kind)]
+			if got.Time.IsZero() {
+				t.Error("the denial has no time")
+			}
+			got.Time = time.Time{}
+			if got != c.want {
+				t.Errorf("got  %+v\nwant %+v", got, c.want)
+			}
+		})
+	}
+}
+
+// Each denied call is logged, however many the result record lists, and one
+// the stream reported is not logged again.
+func TestClaudeDenialsAreLoggedOnceEach(t *testing.T) {
+	const end = `{"type":"result","subtype":"success","permission_denials":[{"tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"one"}},{"tool_name":"Write","tool_use_id":"t2","tool_input":{"file_path":"/etc/two"}}]}`
+	events := claudeLines(
+		`{"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"t1","decision_reason":"no"}`,
+		end, end, // a process can write several results
+	)
+	var got []string
+	for _, e := range events {
+		got = append(got, e.Text)
+	}
+	if want := []string{"permission denied: no · Bash", "permission denied: Write: /etc/two"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

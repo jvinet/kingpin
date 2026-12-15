@@ -42,6 +42,7 @@ func samples() []harness.Event {
 		{Kind: flow.KindWarning, Text: "the sidekick's reply had no status"},
 		{Kind: flow.KindStopped, Text: "max rounds reached (kingpin resume goes on)"},
 		{Kind: harness.KindError, Role: profile.Lead, Text: "429 rate limited"},
+		{Kind: harness.KindNotice, Role: profile.Lead, Tool: "Bash", Text: "asked to resend: no verdict · Bash: gh pr checks 9"},
 		{Kind: flow.KindEnded, Text: "ready"},
 		{Kind: flow.KindSteer, Role: profile.Lead, Tool: flow.SteerWaits, Text: "use the fixture"},
 		{Kind: flow.KindAnswers, Role: profile.Lead, Tool: flow.AnsweredByPerson, Text: "question set 2 answered"},
@@ -150,6 +151,10 @@ func TestKindColumn(t *testing.T) {
 		if style := styleOf(Render(e, 0, true), Tag(e)); !slices.Contains(style, ansiCode[color]) {
 			t.Errorf("%s is %v, not %s", Tag(e), style, ansiCode[color])
 		}
+	}
+	// A notice is no failure, so it does not look like one.
+	if style := styleOf(render(t, harness.KindNotice, "asked to resend"), "notice"); !slices.Equal(style, codes(StyleDim)) {
+		t.Errorf("a notice is %v, not dim", style)
 	}
 	start, end := render(t, flow.KindTurn, "Clarify:"), render(t, flow.KindTurnEnd, "finished")
 	if a, b := styleOf(start, "turn"), styleOf(end, "turn"); a == nil || !slices.Equal(a, b) {

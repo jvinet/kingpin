@@ -36,12 +36,13 @@ type Profile struct {
 	Args    []string `json:"args,omitempty" yaml:"args"`
 }
 
-// Event kinds every adapter emits.
+// Event kinds the adapters emit.
 const (
 	KindText       = "text"
 	KindToolCall   = "tool_call"
 	KindToolResult = "tool_result"
 	KindUsage      = "usage"
+	KindNotice     = "notice" // what the harness did that a person may wonder about, and that is no failure
 	KindError      = "error"
 	KindDone       = "done"
 )
@@ -90,7 +91,8 @@ type Event struct {
 	Text      string `json:"text,omitempty"`
 	Tool      string `json:"tool,omitempty"`
 	// Input is a tool call's argument whole, as the worker wrote it, when
-	// Text cuts it short: Text puts it on one line and clips it. Lang is the
+	// Text cuts it short: Text puts it on one line and clips it. An error or
+	// a notice about a call that did not run carries it too. Lang is the
 	// language the argument is written in, for coloring it: "bash" for a
 	// shell command, and empty when it is not code.
 	Input string `json:"input,omitempty"`
