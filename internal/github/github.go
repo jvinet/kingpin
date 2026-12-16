@@ -1,6 +1,7 @@
 // Package github is the GitHub side of a run, through the gh CLI: the issue,
-// the PR, its changed files, comments and checks. Every call names the
-// repository, so none depends on the directory it runs in.
+// the PR, its changed files, comments, checks, reviews and review threads, and
+// its merge. Every call names the repository, so none depends on the directory
+// it runs in.
 package github
 
 import (
