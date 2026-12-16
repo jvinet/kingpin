@@ -692,6 +692,7 @@ func TestAnExemptFindingBelowTheGateIsListedAsBelowTheGate(t *testing.T) {
 
 // An exempt finding is below the gate in the fix: listed with the findings
 // below the gate, saying why it is there; the next ledger leaves it out.
+// The review comment names the run's --full-reviews, 1, not the default.
 func TestAnExemptFindingIsBelowTheGateInTheFix(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
@@ -750,6 +751,13 @@ func TestAnExemptFindingIsBelowTheGateInTheFix(t *testing.T) {
 		ledger := reviewer3[i:]
 		if !strings.Contains(ledger, "R2-F1 [med]") || strings.Contains(ledger, "R2-F2") {
 			t.Errorf("round 3's ledger:\n%s", ledger)
+		}
+		body, err := os.ReadFile(filepath.Join(d.RoundDir(2), "review.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := strings.Count(string(body), "and round 2 is past --full-reviews 1."); n != 2 {
+			t.Errorf("round 2's review comment names --full-reviews 1 %d times, want 2:\n%s", n, body)
 		}
 	})
 }
