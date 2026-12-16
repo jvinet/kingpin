@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -207,6 +208,108 @@ func TestPushNeverForces(t *testing.T) {
 	run(t, primary, "commit", "--quiet", "--amend", "-m", "one, rewritten")
 	if err := p.Push(ctx, "b"); err == nil {
 		t.Fatal("a non-fast-forward push succeeded")
+	}
+}
+
+func TestBlame(t *testing.T) {
+	ctx := context.Background()
+	isolate(t)
+	dir := t.TempDir()
+	run(t, dir, "init", "--quiet", "-b", "main")
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "f.txt"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commitFile := func(msg string) string {
+		t.Helper()
+		run(t, dir, "add", "f.txt")
+		run(t, dir, "commit", "--quiet", "-m", msg)
+		return run(t, dir, "rev-parse", "HEAD")
+	}
+	want := func(commit, path string, n int, wantSHA string) {
+		t.Helper()
+		got, err := (Repo{Dir: dir}).Blame(ctx, commit, path, n)
+		if err != nil || got != wantSHA {
+			t.Errorf("Blame(%s, %s, %d) = %q, %v; want %q", commit, path, n, got, err, wantSHA)
+		}
+	}
+
+	write("one\ntwo\nthree\n")
+	c1 := commitFile("c1")
+	write("one\nTWO\nthree\n")
+	c2 := commitFile("c2")
+	if c1 == c2 {
+		t.Fatal("the two commits have the same SHA")
+	}
+
+	// Case 1: each line's commit at c2, including the root commit's boundary.
+	want(c2, "f.txt", 1, c1)
+	want(c2, "f.txt", 2, c2)
+	want(c2, "f.txt", 3, c1)
+
+	// Case 2: it reads the commit it is given, not HEAD.
+	if head, err := (Repo{Dir: dir}).Head(ctx); err != nil || head != c2 {
+		t.Fatalf("HEAD = %q, %v; want %q", head, err, c2)
+	}
+	want(c1, "f.txt", 2, c1)
+
+	// Case 3: it reads the commit, not the worktree.
+	write("ONE\ntwo\nthree\n")
+	want(c2, "f.txt", 1, c1)
+
+	// Case 4: whitespace counts as a change.
+	write("one\nTWO\n  three\n")
+	c3 := commitFile("c3")
+	want(c3, "f.txt", 3, c3)
+
+	// Case 5: errors return no commit.
+	for _, c := range []struct {
+		name   string
+		commit string
+		path   string
+		n      int
+		noGit  bool
+	}{
+		{"line 0", c2, "f.txt", 0, true},
+		{"past the end", c2, "f.txt", 4, false},
+		{"missing path", c2, "nosuch.txt", 1, false},
+		{"unknown commit", strings.Repeat("0", 40), "f.txt", 1, false},
+	} {
+		got, err := (Repo{Dir: dir}).Blame(ctx, c.commit, c.path, c.n)
+		if err == nil || got != "" {
+			t.Errorf("%s: Blame = %q, %v; want an error and no commit", c.name, got, err)
+			continue
+		}
+		var ge *Error
+		isGit := errors.As(err, &ge)
+		if c.noGit && isGit {
+			t.Errorf("%s: error is a git error, so git ran: %v", c.name, err)
+		}
+		if c.noGit && err.Error() != "blame f.txt: 0 is not a line number" {
+			t.Errorf("%s: error %q, want the line-number error", c.name, err)
+		}
+		if !c.noGit && !isGit {
+			t.Errorf("%s: error %v is not a *Error from git", c.name, err)
+		}
+	}
+
+	// Only lowercase SHA-1 and SHA-256 object IDs are accepted.
+	for _, c := range []struct {
+		s  string
+		ok bool
+	}{
+		{strings.Repeat("a", 40), true},
+		{strings.Repeat("a", 64), true},
+		{strings.Repeat("A", 40), false},
+		{strings.Repeat("g", 40), false},
+		{strings.Repeat("a", 39), false},
+		{"", false},
+	} {
+		if got := isObjectID(c.s); got != c.ok {
+			t.Errorf("isObjectID(%q) = %v, want %v", c.s, got, c.ok)
+		}
 	}
 }
 
