@@ -367,9 +367,11 @@ func TestWhenKingpinCannotTellAFindingBlocks(t *testing.T) {
 			},
 		},
 		{
-			name:   "git merge-base fails",
+			name:   "git merge-base fails on the previous review's commit",
 			reason: "git merge-base failed",
 			setup: func(_ *testing.T, w *world, _ *run.Dir) {
+				// a line blamed on the base commit, which every commit holds, so the per-place merge-base call cannot fail: only the call on the previous review's commit can.
+				w.repo.blame = map[string]string{"a.go:7": sha("base")}
 				w.repo.ancestorErrFor = X
 				w.repo.ancestorErr = errors.New("git merge-base failed")
 			},
