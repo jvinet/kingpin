@@ -316,11 +316,13 @@ func round1Commit(t *testing.T, w *world, d *run.Dir, commit string) {
 func TestWhenKingpinCannotTellAFindingBlocks(t *testing.T) {
 	X := sha("feat: implement X")
 	for _, c := range []struct {
-		name  string
-		setup func(t *testing.T, w *world, d *run.Dir)
+		name   string
+		reason string
+		setup  func(t *testing.T, w *world, d *run.Dir)
 	}{
 		{
-			name: "the finding names no line",
+			name:   "the finding names no line",
+			reason: "it names no line in a.go",
 			setup: func(_ *testing.T, w *world, _ *run.Dir) {
 				f := candidateFinding()
 				f.Line = 0
@@ -328,7 +330,8 @@ func TestWhenKingpinCannotTellAFindingBlocks(t *testing.T) {
 			},
 		},
 		{
-			name: "its untested entry names no line",
+			name:   "its untested entry names no line",
+			reason: "it names no line in ./a.go",
 			setup: func(_ *testing.T, w *world, _ *run.Dir) {
 				w.agent.untested = map[int][]review.Untested{2: {
 					{Path: "./a.go", Line: 0, What: "the branch for an empty list", Finding: 1},
@@ -336,38 +339,44 @@ func TestWhenKingpinCannotTellAFindingBlocks(t *testing.T) {
 			},
 		},
 		{
-			name: "git does not know the line",
+			name:   "git does not know the line",
+			reason: "no such line a.go:7",
 			setup: func(_ *testing.T, w *world, _ *run.Dir) {
 				w.repo.blame = map[string]string{}
 			},
 		},
 		{
-			name: "round 1 recorded no commit",
+			name:   "round 1 recorded no commit",
+			reason: "the commit round 1's review read is not recorded",
 			setup: func(t *testing.T, w *world, d *run.Dir) {
 				round1Commit(t, w, d, "")
 			},
 		},
 		{
-			name: "round 1's commit is not in this review's history",
+			name:   "round 1's commit is not in this review's history",
+			reason: "is not in the history of",
 			setup: func(t *testing.T, w *world, d *run.Dir) {
 				round1Commit(t, w, d, sha("elsewhere"))
 			},
 		},
 		{
-			name: "git blame fails",
+			name:   "git blame fails",
+			reason: "git blame failed",
 			setup: func(_ *testing.T, w *world, _ *run.Dir) {
 				w.repo.blameErr = errors.New("git blame failed")
 			},
 		},
 		{
-			name: "git merge-base fails",
+			name:   "git merge-base fails",
+			reason: "git merge-base failed",
 			setup: func(_ *testing.T, w *world, _ *run.Dir) {
 				w.repo.ancestorErrFor = X
 				w.repo.ancestorErr = errors.New("git merge-base failed")
 			},
 		},
 		{
-			name: "round 1's review cannot be read",
+			name:   "round 1's review cannot be read",
+			reason: "reading round 1's review",
 			setup: func(t *testing.T, w *world, d *run.Dir) {
 				done := false
 				w.agent.override = func(role, prompt string) (string, bool, bool) {
@@ -383,7 +392,8 @@ func TestWhenKingpinCannotTellAFindingBlocks(t *testing.T) {
 			},
 		},
 		{
-			name: "git merge-base fails on a blamed commit",
+			name:   "git merge-base fails on a blamed commit",
+			reason: "git merge-base failed",
 			setup: func(_ *testing.T, w *world, _ *run.Dir) {
 				w.repo.blame = map[string]string{"a.go:7": sha("fix: round 1")}
 				w.repo.ancestorErrFor = sha("fix: round 1")
@@ -413,9 +423,10 @@ func TestWhenKingpinCannotTellAFindingBlocks(t *testing.T) {
 				}
 				warns := eventsOf(t, d, KindWarning)
 				if !slices.ContainsFunc(warns, func(e harness.Event) bool {
-					return strings.Contains(e.Text, "the full_reviews rule does not apply to R2-F1")
+					return strings.Contains(e.Text, "the full_reviews rule does not apply to R2-F1") &&
+						strings.Contains(e.Text, c.reason)
 				}) {
-					t.Errorf("no warning that the full_reviews rule does not apply to R2-F1: %v", warns)
+					t.Errorf("no warning that the full_reviews rule does not apply to R2-F1 with %q: %v", c.reason, warns)
 				}
 			})
 		})
@@ -456,6 +467,116 @@ func TestFullReviewsAtOrAboveMaxRoundsHoldsAfterAReopen(t *testing.T) {
 		}
 		if len(w.repo.blames) != 0 {
 			t.Errorf("blames = %v, want none in a full round", w.repo.blames)
+		}
+	})
+}
+
+// Only the candidate of a round is exempt, not a bug beside it or a re-listed
+// missing test beside it.
+func TestOnlyTheCandidateOfARoundIsExempt(t *testing.T) {
+	X := sha("feat: implement X")
+	relisted := review.Finding{
+		Severity: "med", Path: "a.go", Line: 9,
+		What: "no test fails when the retry is broken", Trigger: "a retry",
+		Consequence: "a regression there goes unseen", MissingTest: true, Previous: "R1-F1",
+	}
+	for _, c := range []struct {
+		name       string
+		findings   []review.Finding
+		untested   []review.Untested
+		blame      map[string]string
+		wantFirst  bool
+		wantSecond bool
+	}{
+		{
+			name:     "a bug beside a candidate",
+			findings: []review.Finding{bugFinding(), candidateFinding()},
+			untested: func() []review.Untested {
+				u := candidateUntested()
+				u[0].Finding = 2
+				return u
+			}(),
+			blame:      map[string]string{"a.go:7": X, "b.go:2": X},
+			wantFirst:  false,
+			wantSecond: true,
+		},
+		{
+			name:       "a re-listed missing test beside a candidate",
+			findings:   []review.Finding{candidateFinding(), relisted},
+			untested:   append(candidateUntested(), review.Untested{Path: "a.go", Line: 9, What: "the retry path", Finding: 2}),
+			blame:      map[string]string{"a.go:7": X, "a.go:9": X},
+			wantFirst:  true,
+			wantSecond: false,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.gh.checksFor = passing
+				w.agent.findings = map[int][]review.Finding{2: c.findings}
+				w.agent.untested = map[int][]review.Untested{2: c.untested}
+				w.repo.blame = c.blame
+				d := w.newRun(func(st *run.State) {
+					st.Limits.FullReviews = 1
+					st.Limits.MaxRounds = 2
+				})
+				st := mustLoop(t, w, d)
+				if st.Status != run.Stopped || !strings.HasPrefix(st.Reason, "round 2 is needs-work") {
+					t.Fatalf("status %s: %q, want stopped at round 2 is needs-work", st.Status, st.Reason)
+				}
+				rev := roundFindings(t, d, 2)
+				if len(rev.Findings) != 2 || rev.Findings[0].ID != "R2-F1" || rev.Findings[1].ID != "R2-F2" {
+					t.Fatalf("round 2 findings = %+v", rev.Findings)
+				}
+				if rev.Findings[0].Exempt != c.wantFirst || rev.Findings[1].Exempt != c.wantSecond {
+					t.Errorf("round 2 Exempt = [%v, %v], want [%v, %v]",
+						rev.Findings[0].Exempt, rev.Findings[1].Exempt, c.wantFirst, c.wantSecond)
+				}
+			})
+		})
+	}
+}
+
+// An exempt finding below the gate stays below the gate in the fix prompt: no
+// exempt heading and no exempt reason, and not counted among the verdict's
+// exempt findings.
+func TestAnExemptFindingBelowTheGateIsListedAsBelowTheGate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		X := sha("feat: implement X")
+		l := review.Finding{Severity: "low", Path: "a.go", Line: 7,
+			What: "no test fails when the empty-list branch is broken", MissingTest: true}
+		w.agent.findings = map[int][]review.Finding{2: {bugFinding(), l}}
+		w.agent.untested = map[int][]review.Untested{2: {
+			{Path: "./a.go", Line: 7, What: "the branch for an empty list", Finding: 2},
+		}}
+		w.repo.blame = map[string]string{"a.go:7": X}
+		d := w.newRun(func(st *run.State) {
+			st.Limits.FullReviews = 1
+			st.Limits.MaxRounds = 3
+		})
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		rev := roundFindings(t, d, 2)
+		if len(rev.Findings) != 2 || rev.Findings[1].ID != "R2-F2" || !rev.Findings[1].Exempt {
+			t.Fatalf("round 2 findings = %+v, want R2-F2 exempt", rev.Findings)
+		}
+		const wantVerdict = "round 2: needs-work (1 finding blocking; checks: 1 pass)"
+		if got := verdictText(t, d, "round 2:"); got != wantVerdict {
+			t.Errorf("round 2 verdict = %q, want %q", got, wantVerdict)
+		}
+		fix := leadPrompt(t, w, "## Step: fix the review's findings (round 2)")
+		want := "\nThese findings rank below the gate:\n\n- R2-F2 [low] `a.go:7`: "
+		if !strings.Contains(fix, want) {
+			t.Errorf("round 2's fix prompt lacks %q:\n%s", want, fix)
+		}
+		for _, not := range []string{"or do not block", "It does not block"} {
+			if strings.Contains(fix, not) {
+				t.Errorf("round 2's fix prompt mentions %q:\n%s", not, fix)
+			}
 		}
 	})
 }
