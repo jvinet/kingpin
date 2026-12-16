@@ -188,7 +188,8 @@ func (r *Reviewed) Tally() map[string]int {
 	return t
 }
 
-// Blocking returns the findings at or above the gate.
+// Blocking returns the findings that block: those at or above the gate that
+// the full_reviews rule does not exempt.
 func (r *Reviewed) Blocking(blockOn string) []Finding {
 	var out []Finding
 	for _, f := range r.Findings {
@@ -413,7 +414,7 @@ func (c CheckRun) Failed() bool { return c.Bucket == BucketFail || c.Bucket == B
 func (c CheckRun) Pending() bool { return c.Bucket == BucketPending }
 
 // Verdict is the round's outcome, computed by kingpin, never taken from the
-// reviewer: ready when no finding is at or above the gate, every check on
+// reviewer: ready when no finding blocks (Finding.Blocks), every check on
 // the reviewed commit has passed or been skipped, and the pull request merges
 // cleanly into its base branch.
 type Verdict struct {

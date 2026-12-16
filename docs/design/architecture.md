@@ -1825,7 +1825,8 @@ the finding of at least one `untested_paths` entry; a review that breaks this is
 sent back once, like any other problem with the status. The reviewer's prompt
 explains the field the same way in every round, and does not say which rounds are
 full or that a finding may not block. Its sentence on what blocks is "only a
-finding ranked high or med blocks the merge", true in every round.
+finding ranked high or med blocks the merge" at the default `--block-on`, true in
+every round.
 
 Each round's `findings.json` records the commit the review read (`commit`) and
 `exempt: true` on each finding the rule exempts. kingpin decides both once, as it
