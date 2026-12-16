@@ -1,6 +1,7 @@
 package review
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -26,6 +27,147 @@ const goodReview = `{"status":"reviewed",
  "untested_paths":[
   {"path":"a.go","line":10,"what":"the branch for an empty input","finding":2},
   {"path":"c.go","line":7,"what":"the guard against a closed channel","why":"no caller closes it"}]}`
+
+const missingTestBullet = `- missing_test: set "missing_test": true on a finding that is only a missing
+  test: the code does what the issue, the pull request's description and the
+  code's own comments say it does, and the finding is that no test fails when
+  the path is broken. Leave it out when the finding also names wrong behavior,
+  or behavior one of those texts denies: a bug on an untested path is a bug. A
+  finding with missing_test is the finding of at least one entry of
+  untested_paths.
+`
+
+func TestCheckMissingTestNeedsItsUntestedPath(t *testing.T) {
+	ctx := Context{Round: 1, Files: []string{"a.go"}}
+	const findings = `{"severity":"low","path":"a.go","what":"no test for the guard","missing_test":true},` +
+		`{"severity":"med","path":"a.go","what":"nil map write","trigger":"empty input","consequence":"panic"}`
+	review := func(untested string) string {
+		return `{"status":"reviewed","findings":[` + findings + `],` +
+			`"coverage":[{"path":"a.go","findings":2}],` +
+			`"claims_checked":1,"claims_wrong":0,"code_paths":2,"untested_paths":` + untested + `}`
+	}
+
+	// The untested entry names the low finding as listed, which sorts to place 2.
+	rev, problems, warnings := Check(reply(t, "", review(`[{"path":"a.go","what":"the guard","finding":1}]`)), ctx)
+	if len(problems) != 0 || len(warnings) != 0 {
+		t.Fatalf("problems %q, warnings %q", problems, warnings)
+	}
+	if len(rev.Findings) != 2 || rev.Findings[1].Severity != "low" || rev.Findings[1].ID != "R1-F2" || !rev.Findings[1].MissingTest {
+		t.Fatalf("after the sort: %+v", rev.Findings)
+	}
+
+	// Naming the med finding leaves the low finding's missing_test without its path.
+	want := `findings[2]: "missing_test" is set, and no entry of untested_paths names it: give its untested path an entry with "finding": 2, or leave missing_test out`
+	for _, untested := range []string{
+		`[{"path":"a.go","what":"the nil map","finding":2}]`,
+		`[]`,
+	} {
+		_, problems, _ := Check(reply(t, "", review(untested)), ctx)
+		if !slices.Equal(problems, []string{want}) {
+			t.Errorf("untested %s: problems %q, want %q", untested, problems, []string{want})
+		}
+	}
+}
+
+func TestCheckClearsWhatKingpinRecords(t *testing.T) {
+	js := `{"status":"reviewed","commit":"abc",
+ "findings":[{"severity":"med","path":"a.go","what":"nil map write","trigger":"empty input","consequence":"panic","missing_test":true,"exempt":true}],
+ "coverage":[{"path":"a.go","findings":1}],
+ "claims_checked":1,"claims_wrong":0,"code_paths":1,
+ "untested_paths":[{"path":"a.go","what":"the nil map write","finding":1}]}`
+	rev, problems, _ := Check(reply(t, "", js), Context{Round: 1, Files: []string{"a.go"}})
+	if len(problems) != 0 {
+		t.Fatalf("problems %q", problems)
+	}
+	if rev.Commit != "" {
+		t.Errorf("Commit = %q, want empty", rev.Commit)
+	}
+	if len(rev.Findings) != 1 {
+		t.Fatalf("findings: %+v", rev.Findings)
+	}
+	if rev.Findings[0].Exempt {
+		t.Error("Check kept the reviewer's exempt flag")
+	}
+	if !rev.Findings[0].MissingTest {
+		t.Error("Check cleared missing_test")
+	}
+}
+
+func TestExemptFindingsDoNotBlock(t *testing.T) {
+	rev := &Reviewed{Findings: []Finding{
+		{ID: "R3-F1", Severity: "med", Exempt: true},
+		{ID: "R3-F2", Severity: "med"},
+		{ID: "R3-F3", Severity: "low", Exempt: true},
+	}}
+	if rev.Findings[0].Blocks("med") {
+		t.Error("an exempt med finding blocks at med")
+	}
+	if !rev.Findings[1].Blocks("med") {
+		t.Error("a med finding does not block at med")
+	}
+	if got := rev.Blocking("med"); len(got) != 1 || got[0].ID != "R3-F2" {
+		t.Errorf("Blocking(med) = %+v, want R3-F2", got)
+	}
+	if got := rev.Exempt("med"); len(got) != 1 || got[0].ID != "R3-F1" {
+		t.Errorf("Exempt(med) = %+v, want R3-F1", got)
+	}
+	if got := rev.Exempt("low"); len(got) != 2 || got[0].ID != "R3-F1" || got[1].ID != "R3-F3" {
+		t.Errorf("Exempt(low) = %+v, want R3-F1, R3-F3", got)
+	}
+	passing := []CheckRun{{Name: "ci", Bucket: BucketPass}}
+	v := Decide(rev, passing, "med")
+	if v.Ready || len(v.Blocking) != 1 || len(v.Exempt) != 1 {
+		t.Errorf("Decide with a blocking finding: ready %v, blocking %+v, exempt %+v", v.Ready, v.Blocking, v.Exempt)
+	}
+	if len(v.Exempt) == 1 && v.Exempt[0].ID != "R3-F1" {
+		t.Errorf("Decide's exempt: %+v, want R3-F1", v.Exempt)
+	}
+	rev.Findings = append(rev.Findings[:1], rev.Findings[2:]...)
+	v = Decide(rev, passing, "med")
+	if !v.Ready || len(v.Blocking) != 0 {
+		t.Errorf("Decide with no blocking finding: ready %v, blocking %+v", v.Ready, v.Blocking)
+	}
+	if len(v.Exempt) != 1 || v.Exempt[0].ID != "R3-F1" {
+		t.Errorf("Decide's exempt with no blocking finding: %+v, want R3-F1", v.Exempt)
+	}
+}
+
+func TestRecordedFieldsRoundTrip(t *testing.T) {
+	rev := &Reviewed{Commit: "abc123", Findings: []Finding{{ID: "R1-F1", Severity: "med", Path: "a.go", What: "x", MissingTest: true, Exempt: true}}}
+	b, err := json.Marshal(rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"commit"`, `"missing_test"`, `"exempt"`} {
+		if !strings.Contains(string(b), key) {
+			t.Errorf("JSON %s lacks %s", b, key)
+		}
+	}
+	var got Reviewed
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Commit != rev.Commit || len(got.Findings) != 1 || !got.Findings[0].MissingTest || !got.Findings[0].Exempt {
+		t.Errorf("round trip gave %+v, want %+v", got, rev)
+	}
+}
+
+func TestPromptStatesTheMissingTestContract(t *testing.T) {
+	for _, round := range []int{1, 3} {
+		p := Prompt(PromptInput{Round: round, BlockOn: "med"})
+		if !strings.Contains(p, missingTestBullet) {
+			t.Errorf("round %d prompt lacks the missing_test bullet:\n%s", round, p)
+		}
+		if !strings.Contains(p, "only a finding ranked high or med\nblocks the merge.") {
+			t.Errorf("round %d prompt lacks the gate sentence:\n%s", round, p)
+		}
+		for _, forbidden := range []string{"full_reviews", "full-reviews", "full review", "does not block"} {
+			if strings.Contains(p, forbidden) {
+				t.Errorf("round %d prompt mentions %q", round, forbidden)
+			}
+		}
+	}
+}
 
 func TestCheckGoodReview(t *testing.T) {
 	rev, problems, warnings := Check(reply(t, "notes", goodReview), Context{Round: 2, Files: []string{"a.go", "b.go", "c.go"}})
@@ -184,6 +326,50 @@ func TestDecide(t *testing.T) {
 	}
 }
 
+func TestRenderExemptFindings(t *testing.T) {
+	rev, problems, _ := Check(reply(t, "", `{"status":"reviewed",
+ "findings":[
+  {"severity":"med","path":"a.go","line":10,"what":"nil map write","trigger":"empty input","consequence":"panic","missing_test":true},
+  {"severity":"low","path":"a.go","line":20,"what":"stale comment"}],
+ "coverage":[{"path":"a.go","findings":2}],
+ "claims_checked":1,"claims_wrong":0,"code_paths":2,
+ "untested_paths":[{"path":"a.go","line":10,"what":"the branch for an empty input","finding":1}]}`),
+		Context{Round: 3, Files: []string{"a.go"}})
+	if len(problems) != 0 {
+		t.Fatalf("problems %q", problems)
+	}
+	rev.Findings[0].Exempt = true
+	rev.Findings[1].Exempt = true
+	passing := []CheckRun{{Name: "ci", Bucket: BucketPass}}
+	v := Decide(rev, passing, "med")
+	body := RenderReview(Input{Run: "r1", Round: 3, FullReviews: 2, BlockOn: "med", Rev: rev, Verdict: v,
+		HeadSHA: "abcdef1234567890", Reviewer: "`rev`", Checks: passing})
+	for _, want := range []string{
+		"(R3-F1, does not block)",
+		" Does not block: it is only a missing test, on code that round 2's review read, and round 3 is past --full-reviews 2.",
+		"Verdict: **ready-to-merge**.\n1 finding(s) rank high or med and do not block: each is only a missing test, on code that round 2's review read, and round 3 is past --full-reviews 2.\n",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("review comment lacks %q:\n%s", want, body)
+		}
+	}
+	var lowLine string
+	for _, line := range strings.Split(body, "\n") {
+		if strings.Contains(line, "R3-F2") {
+			lowLine = line
+		}
+	}
+	if lowLine == "" {
+		t.Fatalf("no line for R3-F2:\n%s", body)
+	}
+	if !strings.Contains(lowLine, "(R3-F2)") {
+		t.Errorf("the low finding's line lacks (R3-F2): %s", lowLine)
+	}
+	if strings.Contains(strings.ToLower(lowLine), "does not block") {
+		t.Errorf("the exempt finding below the gate was annotated: %s", lowLine)
+	}
+}
+
 func TestGateNames(t *testing.T) {
 	for in, want := range map[string]string{"high": "high", "med": "high or med", "low": "high, med or low"} {
 		if got := GateNames(in); got != want {
@@ -211,6 +397,9 @@ func TestRenderAndMarker(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("review comment lacks %q:\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "do not block") || strings.Contains(body, "does not block") {
+		t.Errorf("a review with no exempt finding mentions exemption:\n%s", body)
 	}
 	if !HasMarker(body, "r1", 1, KindReview) || HasMarker(body, "r1", 2, KindReview) || HasMarker(body, "r2", 1, KindReview) || HasMarker(body, "r1", 1, KindFix) {
 		t.Error("HasMarker matches the wrong run, round or kind")
@@ -263,12 +452,16 @@ func TestTheFixRulesTakeAMissingTestOverTheWholeDiff(t *testing.T) {
   session, and a path it then finds untested is a new finding, at the rank of
   this one. A test for a path the pull request adds or changes never widens a
   fix.
-- Findings ranked below high: fix them only when the fix is a text-only edit (a
-  comment, docstring, doc or message) or a test. Leave the ones that would
-  change behavior or structure alone: they are for a person to decide.
+- Findings ranked below high, and the findings listed as not blocking: fix them
+  only when the fix is a text-only edit (a comment, docstring, doc or message)
+  or a test. Leave the ones that would change behavior or structure alone:
+  they are for a person to decide.
 `
 	if !strings.Contains(rules, want) {
 		t.Errorf("the fix rules:\n%s", rules)
+	}
+	if picked := PickedFixRules("origin/main"); !strings.Contains(picked, "picked these findings, though they do not\n  block.") {
+		t.Errorf("the picked fix rules:\n%s", picked)
 	}
 }
 
