@@ -1155,6 +1155,9 @@ From top to bottom:
   lists its turns, each with its role, how it ended or the brief it worked on, and
   how long it took, and between them the events worth a row of their own: checks,
   a verdict, a push, the PR. Each group shows how far into the run it began.
+  `z` hides it, with the usage under it, so that the events take the whole width,
+  which helps most on a narrow terminal. `[`, `]` and the commands still choose
+  what the events show, and the events' title names it.
 - **The usage**, at the foot of the timeline's frame, under a rule that names its
   columns: a row for each role the run binds, with the tokens it has read and
   written and what it has cost (see **Usage**, below).
@@ -1220,10 +1223,12 @@ go to the previous and the next turn, `enter` opens an event's whole text, `p` a
 `rounds/<n>/`), `/` filters the events or searches an open text, `w` wraps the
 rows, `t` hides the tool calls and their results so that what the workers say
 reads on its own (and shows them again), `u` hides the usage under the timeline
-(and shows it again), `i` or `@` starts a message (`i` opens the
+(and shows it again), `z` hides the timeline, so that the events have the whole
+width and the keys (and shows it again; `tab` has no other pane while it is
+hidden), `i` or `@` starts a message (`i` opens the
 question page instead, while the run waits on answers), and `?` lists every key. After `:`, typed anywhere but in a line of text, come the
 commands: `round 2`, `turn 3`, `brief 1`, a step's name, `all`, `wrap`, `tools`,
-`usage`, `takeover [role]`, `continue`, `cancel`, which asks first, `fix
+`usage`, `timeline`, `takeover [role]`, `continue`, `cancel`, which asks first, `fix
 [findings]` after a ready verdict (see
 [Reopening a run](#reopening-a-run-after-a-ready-verdict)),
 `merge` after a ready verdict (see

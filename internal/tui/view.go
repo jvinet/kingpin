@@ -160,11 +160,21 @@ func (a *App) tooSmallView(minW, minH int) string {
 // navWidth is the timeline pane's width, its frame included.
 func (a *App) navWidth() int { return min(max(a.width*3/10, 32), 44) }
 
+// logWidth is the events pane's width, its frame included: what the
+// timeline leaves, or the whole width while z hides the timeline.
+func (a *App) logWidth() int {
+	if a.hideNav {
+		return a.width
+	}
+	return a.width - a.navWidth()
+}
+
 // paneRows are the rows inside the panes' frames.
 func (a *App) paneRows() int { return max(a.contentRows()-inputRows-2, 1) }
 
 // layout fits the panes, or the open text, to the screen. The timeline's
-// list takes what the usage panel leaves of its pane.
+// list takes what the usage panel leaves of its pane. A hidden timeline
+// keeps its size, so that it comes back as it was.
 func (a *App) layout() {
 	if a.width == 0 || a.height == 0 {
 		return
@@ -173,7 +183,7 @@ func (a *App) layout() {
 	navW := a.navWidth()
 	a.input.setWidth(a.width - 4)
 	a.nav.resize(navW-2, paneRows-a.usageRows(paneRows))
-	a.log.resize(a.width-navW-2, paneRows)
+	a.log.resize(a.logWidth()-2, paneRows)
 	if a.detail != nil {
 		a.detail.resize(a.width-2, paneRows)
 	}
@@ -188,25 +198,32 @@ func (a *App) content() string {
 		body := a.detail.view.View()
 		top = a.box(body, a.width, paneRows+2, a.detailTitle(), keys)
 	} else {
-		navW := a.navWidth()
-		navKeys := keys && a.focus == focusNav
-		body := a.nav.view(navKeys)
-		usage := a.usageRows(paneRows)
-		if usage > 0 {
-			body += "\n" + a.usageView(navW-2, frameColor(navKeys))
+		logKeys := keys && a.focus == focusLog
+		top = a.box(a.log.view(logKeys), a.logWidth(), paneRows+2, a.logTitle(), logKeys)
+		if !a.hideNav {
+			top = lipgloss.JoinHorizontal(lipgloss.Top, a.navBox(paneRows, keys && a.focus == focusNav), top)
 		}
-		left := a.box(body, navW, paneRows+2, a.navTitle(), navKeys)
-		if usage > 0 {
-			// The panel's rule is the line after the list's, under the
-			// frame's top.
-			left = joinRule(left, paneRows-usage+1)
-		}
-		right := a.box(a.log.view(keys && a.focus == focusLog), a.width-navW, paneRows+2, a.logTitle(), keys && a.focus == focusLog)
-		top = lipgloss.JoinHorizontal(lipgloss.Top, left, right)
 	}
 	line := a.input.view(a.width - 4)
 	bottom := a.box(" "+line, a.width, inputRows, a.inputTitle(), a.typing)
 	return top + "\n" + bottom
+}
+
+// navBox is the timeline's frame, with the usage panel at its foot.
+func (a *App) navBox(paneRows int, focused bool) string {
+	navW := a.navWidth()
+	body := a.nav.view(focused)
+	usage := a.usageRows(paneRows)
+	if usage > 0 {
+		body += "\n" + a.usageView(navW-2, frameColor(focused))
+	}
+	box := a.box(body, navW, paneRows+2, a.navTitle(), focused)
+	if usage > 0 {
+		// The panel's rule is the line after the list's, under the
+		// frame's top.
+		box = joinRule(box, paneRows-usage+1)
+	}
+	return box
 }
 
 // frameColor is a frame's color: blue when what it holds has the keys, gray
@@ -447,12 +464,17 @@ func (a *App) shortcuts() []string {
 	if a.log.hideTools {
 		tools = "Show tools"
 	}
+	timeline := "Hide timeline"
+	if a.hideNav {
+		timeline = "Show timeline"
+	}
 	message := "Message"
 	if a.mode == modeAnswering {
 		message = "Answer"
 	}
 	do := []chrome.Shortcut{
 		{Key: "<t>", Desc: tools},
+		{Key: "<z>", Desc: timeline},
 		{Key: "<i>", Desc: message},
 		{Key: "<:>", Desc: "Command"},
 		{Key: "<?>", Desc: "Help"},
@@ -516,6 +538,7 @@ func helpPanel(foreground bool) chrome.HelpPanel {
 			{Key: "<h>/<l>", Desc: "Fold/unfold"},
 			{Key: "<space>", Desc: "Fold or unfold"},
 			{Key: "<u>", Desc: "Show/hide usage"},
+			{Key: "<z>", Desc: "Show/hide pane"},
 			{Key: "<:>round 2", Desc: "Round 2"},
 			{Key: "<:>turn 3", Desc: "Turn 3"},
 			{Key: "<:>brief 1", Desc: "Brief 1"},
@@ -638,6 +661,7 @@ func Keys(foreground bool) []Key {
 		{"enter, p, r, f", "An event's text; a turn's prompt or reply; a round's review"},
 		{"/", "Filter the events"},
 		{"t", "Hide or show the tool calls, to read what the workers say"},
+		{"z", "Hide or show the timeline: the events take the whole width"},
 		commands,
 		{"?", "Every key"},
 	}

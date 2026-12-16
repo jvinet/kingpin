@@ -121,6 +121,7 @@ round 2 to see that round's review and fix.
 | `enter` | Open full event text (syntax-highlighted code and commands) |
 | `p` / `r` / `f` | Open a turn's prompt, reply, or a round's review |
 | `/` / `t` / `u` | Filter events / hide tool calls (shows `· N tools`) / hide usage |
+| `z` | Hide the timeline so the events take the full width (for narrow terminals) |
 | `h` / `l`, `0` / `$`, `w` | Scroll wide lines horizontally / jump start & end / toggle wrap |
 | `i` | Message the lead (`@sidekick …` for the sidekick); shown queued in pink |
 | `Ctrl-C` | Stop current turn (`enter` or a message resumes; second `Ctrl-C` detaches) |

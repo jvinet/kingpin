@@ -36,6 +36,10 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 	states := map[string]func(a *App){
 		"panes":       func(*App) {},
 		"nousage":     func(a *App) { press(a, "u") },
+		"notimeline":  func(a *App) { press(a, "z") },
+		"notl/end":    func(a *App) { press(a, "z", "$") },
+		"notl/wrap":   func(a *App) { press(a, "z", "w") },
+		"notl/tools":  func(a *App) { press(a, "z", "t", "$") },
 		"log":         func(a *App) { press(a, "tab", "w") },
 		"scrolled":    func(a *App) { press(a, "tab", "$") },
 		"tools":       func(a *App) { press(a, "tab", "t") },
@@ -96,6 +100,77 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// z hides the timeline, and the events take the whole width; the events
+// have the keys while it is hidden, and [ and ] still choose what they
+// show. z, or :timeline, shows it again, as it was.
+func TestZHidesTheTimeline(t *testing.T) {
+	f := newFixture(t).shipRun()
+	a := f.app(true, 100, 30)
+	// The row the panes' frames start on, and how many frames start on it.
+	frames := func() (string, int) {
+		t.Helper()
+		for _, r := range screen(a) {
+			if strings.Contains(r, "events[") {
+				return r, strings.Count(r, "╭")
+			}
+		}
+		t.Fatalf("no events pane:\n%s", strings.Join(screen(a), "\n"))
+		return "", 0
+	}
+	if row, n := frames(); n != 2 || !strings.Contains(row, "timeline") {
+		t.Fatalf("before z: %d frames on %q", n, row)
+	}
+	narrow := a.log.width
+	navTop := a.nav.top
+	press(a, "z")
+	if row, n := frames(); n != 1 || strings.Contains(row, "timeline") || !strings.HasPrefix(row, "╭") {
+		t.Errorf("z: %d frames on %q", n, row)
+	}
+	if a.log.width != a.width-2 || a.log.width != narrow+a.navWidth() {
+		t.Errorf("z: the events are %d cells wide, from %d, on %d", a.log.width, narrow, a.width)
+	}
+	if a.focus != focusLog {
+		t.Error("z: the hidden timeline has the keys")
+	}
+	if !strings.Contains(strings.Join(screen(a)[:6], "\n"), "<z>      Show timeline") {
+		t.Errorf("z: the header does not offer to show it:\n%s", strings.Join(screen(a)[:6], "\n"))
+	}
+	// tab has no other pane to go to.
+	press(a, "tab")
+	if a.focus != focusLog || !strings.Contains(a.flash, "z shows it again") {
+		t.Errorf("tab: focus %d, flash %q", a.focus, a.flash)
+	}
+	// j moves in the events, not in the hidden timeline.
+	on, cursor := a.nav.item().id, a.log.cursor
+	press(a, "k")
+	if a.nav.item().id != on || a.log.cursor != cursor-1 {
+		t.Errorf("k: the timeline is on %s, from %s; the events' cursor on %d, from %d", a.nav.item().id, on, a.log.cursor, cursor)
+	}
+	// ] still chooses a turn, and the events' title names it.
+	press(a, "]")
+	if row, _ := frames(); a.nav.item().id != "t1" || !strings.Contains(row, "turn 1 · lead") {
+		t.Errorf("]: on %s, the title %q", a.nav.item().id, row)
+	}
+	// u says where the usage it shows is.
+	press(a, "u", "u")
+	if !strings.Contains(a.flash, "which z shows") {
+		t.Errorf("u twice: %q", a.flash)
+	}
+	if msg := colon(a, "timeline"); msg != "" {
+		t.Fatalf(":timeline: %q", msg)
+	}
+	if row, n := frames(); n != 2 || !strings.Contains(row, "timeline") || a.log.width != narrow {
+		t.Errorf(":timeline: %d frames on %q, the events %d cells wide", n, row, a.log.width)
+	}
+	if a.focus != focusLog || a.nav.item().id != "t1" || a.nav.top != navTop {
+		t.Errorf(":timeline: focus %d, on %s, its top %d from %d", a.focus, a.nav.item().id, a.nav.top, navTop)
+	}
+	press(a, "tab")
+	if a.focus != focusNav {
+		t.Error("tab, with the timeline shown again")
 	}
 }
 
