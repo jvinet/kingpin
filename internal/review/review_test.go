@@ -352,6 +352,21 @@ func TestDecide(t *testing.T) {
 	}
 }
 
+// No review reaches this, since kingpin exempts only a finding with no
+// previous; it pins that the reason a finding does not block wins.
+func TestRenderAnExemptFindingDoesNotNameItsPrevious(t *testing.T) {
+	rev := &Reviewed{Findings: []Finding{{ID: "R3-F1", Severity: "med", Path: "a.go", Line: 10,
+		What: "no test for the guard", MissingTest: true, Exempt: true, Previous: "R2-F1"}}}
+	body := RenderReview(Input{Run: "r1", Round: 3, FullReviews: 2, BlockOn: "med", Rev: rev,
+		Verdict: Decide(rev, nil, "med"), HeadSHA: "abcdef1234567890", Reviewer: "`rev`"})
+	if !strings.Contains(body, "(R3-F1, does not block)") {
+		t.Errorf("review comment lacks the exempt label:\n%s", body)
+	}
+	if strings.Contains(body, "was R2-F1") {
+		t.Errorf("review comment names the previous finding:\n%s", body)
+	}
+}
+
 func TestRenderExemptFindings(t *testing.T) {
 	rev, problems, _ := Check(reply(t, "", `{"status":"reviewed",
  "findings":[

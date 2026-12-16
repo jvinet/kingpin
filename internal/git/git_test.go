@@ -313,6 +313,47 @@ func TestBlame(t *testing.T) {
 	}
 }
 
+func TestBlameRefusesOutputThatIsNotAnObjectID(t *testing.T) {
+	for _, out := range []string{
+		"not-an-id 1 1 1",
+		strings.Repeat("A", 40) + " 1 1 1",
+	} {
+		dir := t.TempDir()
+		script := "#!/bin/sh\nprintf '%s\\n' '" + out + "'\n"
+		if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir)
+		got, err := (Repo{Dir: t.TempDir()}).Blame(context.Background(), "HEAD", "a.go", 1)
+		if err == nil || got != "" {
+			t.Errorf("output %q: Blame = %q, %v; want an error and no commit", out, got, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), "unexpected output") {
+			t.Errorf("output %q: error %q lacks unexpected output", out, err)
+		}
+	}
+}
+
+func TestIsObjectID(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		want bool
+	}{
+		{strings.Repeat("a", 40), true},
+		{strings.Repeat("0", 64), true},
+		{strings.Repeat("a", 39), false},
+		{strings.Repeat("a", 41), false},
+		{strings.Repeat("A", 40), false},
+		{strings.Repeat("a", 39) + "g", false},
+		{"", false},
+	} {
+		if got := isObjectID(c.in); got != c.want {
+			t.Errorf("isObjectID(%q) = %v, want %v", c.in, got, c.want)
+		}
+	}
+}
+
 func TestBranchDetached(t *testing.T) {
 	ctx := context.Background()
 	primary := origin(t)
