@@ -183,8 +183,8 @@ type pendingThread struct {
 
 // Discussion reads everything people wrote on a pull request: every review,
 // review thread and conversation comment, and each reviewer's latest opinion.
-// The query pages each of the four lists separately, so a page costs 1 of the
-// 5,000 points an hour GitHub allows.
+// A call reads a page of each list that has more, and cost 1 of the 5,000
+// points an hour GitHub allows when measured on 2026-12-16.
 func (c *Client) Discussion(ctx context.Context, n int) (Discussion, error) {
 	owner, name, _ := strings.Cut(c.Slug, "/")
 	reviews := listState{active: true}

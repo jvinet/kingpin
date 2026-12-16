@@ -265,6 +265,15 @@ func TestDiscussionReadsTheRestOfAThread(t *testing.T) {
 	if got := threadIDs(d.Threads); !reflect.DeepEqual(got, []string{"T1", "T2"}) {
 		t.Errorf("threads = %v", got)
 	}
+	for i, want := range []struct {
+		path string
+		line int
+	}{{"a.go", 10}, {"b.go", 20}} {
+		th := d.Threads[i]
+		if th.Path != want.path || th.Line != want.line || th.Resolved || th.Outdated {
+			t.Errorf("thread %d = %+v, want path %q line %d, not resolved or outdated", i, th, want.path, want.line)
+		}
+	}
 	if got := remarkIDs(d.Threads[0].Comments); !reflect.DeepEqual(got, []string{"C1", "C2", "C3", "C4"}) {
 		t.Errorf("T1 comments = %v", got)
 	}
