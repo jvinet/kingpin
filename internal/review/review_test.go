@@ -39,16 +39,16 @@ const missingTestBullet = `- missing_test: set "missing_test": true on a finding
 
 func TestCheckMissingTestNeedsItsUntestedPath(t *testing.T) {
 	ctx := Context{Round: 1, Files: []string{"a.go"}}
-	const findings = `{"severity":"low","path":"a.go","what":"no test for the guard","missing_test":true},` +
-		`{"severity":"med","path":"a.go","what":"nil map write","trigger":"empty input","consequence":"panic"}`
-	review := func(untested string) string {
+	review := func(findings, untested string) string {
 		return `{"status":"reviewed","findings":[` + findings + `],` +
 			`"coverage":[{"path":"a.go","findings":2}],` +
 			`"claims_checked":1,"claims_wrong":0,"code_paths":2,"untested_paths":` + untested + `}`
 	}
+	const lowMed = `{"severity":"low","path":"a.go","what":"no test for the guard","missing_test":true},` +
+		`{"severity":"med","path":"a.go","what":"nil map write","trigger":"empty input","consequence":"panic"}`
 
 	// The untested entry names the low finding as listed, which sorts to place 2.
-	rev, problems, warnings := Check(reply(t, "", review(`[{"path":"a.go","what":"the guard","finding":1}]`)), ctx)
+	rev, problems, warnings := Check(reply(t, "", review(lowMed, `[{"path":"a.go","what":"the guard","finding":1}]`)), ctx)
 	if len(problems) != 0 || len(warnings) != 0 {
 		t.Fatalf("problems %q, warnings %q", problems, warnings)
 	}
@@ -56,16 +56,34 @@ func TestCheckMissingTestNeedsItsUntestedPath(t *testing.T) {
 		t.Fatalf("after the sort: %+v", rev.Findings)
 	}
 
-	// Naming the med finding leaves the low finding's missing_test without its path.
-	want := `findings[2]: "missing_test" is set, and no entry of untested_paths names it: give its untested path an entry with "finding": 2, or leave missing_test out`
+	// The problem names the low finding by the reviewer's own place, 1.
+	wantLow := `findings[1] (a.go) has "missing_test" set, and no entry of untested_paths names it: give its untested path an entry with "finding": 1, or leave missing_test out`
 	for _, untested := range []string{
 		`[{"path":"a.go","what":"the nil map","finding":2}]`,
 		`[]`,
 	} {
-		_, problems, _ := Check(reply(t, "", review(untested)), ctx)
-		if !slices.Equal(problems, []string{want}) {
-			t.Errorf("untested %s: problems %q, want %q", untested, problems, []string{want})
+		_, problems, _ := Check(reply(t, "", review(lowMed, untested)), ctx)
+		if !slices.Equal(problems, []string{wantLow}) {
+			t.Errorf("low/med, untested %s: problems %q, want %q", untested, problems, []string{wantLow})
 		}
+	}
+
+	// Listed med first (a.go:5, missing_test), high second (a.go:9, a bug).
+	// The reviewer's place 1 is the med finding, though it sorts to place 2.
+	const medBug = `{"severity":"med","path":"a.go","line":5,"what":"no test for the guard","trigger":"an empty list","consequence":"a regression goes unseen","missing_test":true},` +
+		`{"severity":"high","path":"a.go","line":9,"what":"nil map write","trigger":"empty input","consequence":"panic"}`
+	wantMed := `findings[1] (a.go:5) has "missing_test" set, and no entry of untested_paths names it: give its untested path an entry with "finding": 1, or leave missing_test out`
+	_, problems, _ = Check(reply(t, "", review(medBug, `[{"path":"a.go","line":9,"what":"the nil map","finding":2}]`)), ctx)
+	if !slices.Equal(problems, []string{wantMed}) {
+		t.Errorf("med/high, untested names the bug: problems %q, want %q", problems, []string{wantMed})
+	}
+	// Adding the entry naming the med finding as the reviewer listed it clears it.
+	rev, problems, warnings = Check(reply(t, "", review(medBug, `[{"path":"a.go","line":9,"what":"the nil map","finding":2},{"path":"a.go","line":5,"what":"the guard","finding":1}]`)), ctx)
+	if len(problems) != 0 || len(warnings) != 0 {
+		t.Fatalf("med/high with both entries: problems %q, warnings %q", problems, warnings)
+	}
+	if len(rev.Findings) != 2 || rev.Findings[0].Severity != "high" || rev.Findings[1].Severity != "med" || !rev.Findings[1].MissingTest {
+		t.Errorf("med/high after the sort: %+v", rev.Findings)
 	}
 }
 

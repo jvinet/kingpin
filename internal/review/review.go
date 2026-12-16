@@ -342,7 +342,8 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 			}
 		}
 		if !named {
-			p(`findings[%d]: "missing_test" is set, and no entry of untested_paths names it: give its untested path an entry with "finding": %d, or leave missing_test out`, n, n)
+			listed := order[i] + 1
+			p(`findings[%d] (%s) has "missing_test" set, and no entry of untested_paths names it: give its untested path an entry with "finding": %d, or leave missing_test out`, listed, f.Where(), listed)
 		}
 	}
 	if rev.ClaimsWrong == nil {
