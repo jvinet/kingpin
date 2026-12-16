@@ -1810,7 +1810,9 @@ each, kingpin runs `git blame` at the commit this round's review read, and the
 line passes when the commit blame gives is the commit the previous round's review
 read or an ancestor of it. kingpin decides this from git, never from the
 reviewer. `git blame` runs without `-M`, `-C` or `-w`, so a moved or reindented
-line counts as changed, and its finding blocks. When kingpin cannot tell, the
+line counts as changed, and its finding blocks. `git blame` always follows a file
+renamed whole, so a line of a file that a fix renamed keeps the commit it had, and
+passes: the previous review read it. When kingpin cannot tell, the
 finding blocks, and kingpin logs a warning naming the finding and the reason.
 That covers a place with no line, a line not in the reviewed commit, the previous
 round's review or the commit it read not recorded, that commit not an ancestor of

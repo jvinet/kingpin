@@ -102,9 +102,11 @@ func (r Repo) IsAncestor(ctx context.Context, a, b string) (bool, error) {
 }
 
 // Blame returns the commit that last changed line n (counting from 1) of
-// path, as path is at commit. It reads the commit, not the worktree. It
-// follows no moved or copied line and ignores no whitespace (no -M, -C or
-// -w), so a moved or reindented line is the commit that moved or reindented
+// path, as path is at commit. It reads the commit, not the worktree. Like
+// every git blame, it follows a file renamed whole, so a line keeps its
+// commit across the rename. It follows no line moved or copied within or
+// between files, and ignores no whitespace (no -M, -C or -w), so a moved,
+// copied or reindented line is the commit that moved, copied or reindented
 // it.
 func (r Repo) Blame(ctx context.Context, commit, path string, n int) (string, error) {
 	if n < 1 {
