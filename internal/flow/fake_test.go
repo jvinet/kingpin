@@ -48,6 +48,14 @@ type fakeRepo struct {
 	// merges are the commits that merge the base branch in: commit -> the
 	// base commit it merged.
 	merges map[string]string
+	// blame maps "path:line" to the commit that last changed it, as Blame
+	// answers it; blames records each call. blameErr makes Blame fail.
+	blame    map[string]string
+	blames   []string
+	blameErr error
+	// ancestorErr makes IsAncestor fail when a is ancestorErrFor.
+	ancestorErrFor string
+	ancestorErr    error
 }
 
 func newFakeRepo(branch string) *fakeRepo {
@@ -102,10 +110,28 @@ func (r *fakeRepo) Resolve(_ context.Context, ref string) (string, error) {
 func (r *fakeRepo) IsAncestor(_ context.Context, a, b string) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.ancestorErr != nil && a == r.ancestorErrFor {
+		return false, r.ancestorErr
+	}
 	if b == "HEAD" {
 		b = r.headLocked()
 	}
 	return r.holdsLocked(b, a), nil
+}
+
+// Blame answers from the test's blame map, or fails as git does for a line
+// not in the commit.
+func (r *fakeRepo) Blame(_ context.Context, commit, path string, n int) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.blames = append(r.blames, fmt.Sprintf("%s %s:%d", commit, path, n))
+	if r.blameErr != nil {
+		return "", r.blameErr
+	}
+	if c, ok := r.blame[fmt.Sprintf("%s:%d", path, n)]; ok {
+		return c, nil
+	}
+	return "", fmt.Errorf("fatal: no such line %s:%d in %s", path, n, commit)
 }
 
 // holdsLocked reports whether commit at's history holds commit a.

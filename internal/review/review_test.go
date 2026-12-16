@@ -169,6 +169,14 @@ func TestPromptStatesTheMissingTestContract(t *testing.T) {
 	}
 }
 
+func TestFilePath(t *testing.T) {
+	for in, want := range map[string]string{"./a.go:12": "a.go", "`b.go`": "b.go"} {
+		if got := FilePath(in); got != want {
+			t.Errorf("FilePath(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestCheckGoodReview(t *testing.T) {
 	rev, problems, warnings := Check(reply(t, "notes", goodReview), Context{Round: 2, Files: []string{"a.go", "b.go", "c.go"}})
 	if len(problems) != 0 || len(warnings) != 0 {

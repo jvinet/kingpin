@@ -1026,7 +1026,7 @@ func (l *Loop) review(ctx context.Context) error {
 	if !l.st.RoundReviewed {
 		body := review.RenderReview(review.Input{
 			Run: l.st.ID, Round: round, Rev: rev, Verdict: v, Checks: checks, HeadSHA: l.st.Reviewed,
-			Reviewer: "`" + l.st.Bindings.Reviewer.String() + "`", BlockOn: l.st.Limits.BlockOn, Previous: l.previousFixed(round),
+			Reviewer: "`" + l.st.Bindings.Reviewer.String() + "`", BlockOn: l.st.Limits.BlockOn, FullReviews: l.fullReviews(), Previous: l.previousFixed(round),
 		})
 		if err := os.WriteFile(filepath.Join(l.Dir.RoundDir(round), "review.md"), []byte(body), 0o600); err != nil {
 			return err
@@ -1053,7 +1053,11 @@ func (l *Loop) review(ctx context.Context) error {
 			return err
 		}
 	}
-	text := fmt.Sprintf("round %d: %s (%s blocking; checks: %s", round, v.Label(), plural(len(v.Blocking), "finding", "findings"), checksSummary(checks))
+	text := fmt.Sprintf("round %d: %s (%s blocking", round, v.Label(), plural(len(v.Blocking), "finding", "findings"))
+	if n := len(v.Exempt); n > 0 {
+		text += fmt.Sprintf(", %d not blocking after --full-reviews %d", n, l.fullReviews())
+	}
+	text += "; checks: " + checksSummary(checks)
 	if v.Conflict != "" {
 		text += fmt.Sprintf("; conflicts with %s at %s", l.st.Base, short(v.Conflict))
 	}
@@ -1133,6 +1137,8 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 		return nil, stopf("the reviewer changed the worktree: it was on %s at %s with status %q, and is now on %q at %s with status %q",
 			l.st.Branch, short(l.st.Reviewed), l.st.ReviewStatus, branch, short(head), porcelain)
 	}
+	rev.Commit = l.st.Reviewed
+	l.exempt(ctx, rev, round)
 	dir := l.Dir.RoundDir(round)
 	if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte(rev.Notes), 0o600); err != nil {
 		return nil, err

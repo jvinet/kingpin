@@ -379,6 +379,9 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 
 var lineSuffix = regexp.MustCompile(`:\d+(-\d+)?$`)
 
+// FilePath reads `path:12`, `./path` or a path in backticks as the file it names.
+func FilePath(p string) string { return normPath(p) }
+
 // normPath reads `path:12` as the file it names.
 func normPath(p string) string {
 	p = strings.TrimSpace(strings.Trim(p, "`*_"))

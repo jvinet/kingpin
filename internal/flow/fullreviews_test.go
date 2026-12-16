@@ -1,0 +1,455 @@
+package flow
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+
+	"github.com/jvinet/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/review"
+	"github.com/jvinet/kingpin/internal/run"
+)
+
+// candidateFinding is C: a missing test on a.go:7, with no wrong behavior.
+func candidateFinding() review.Finding {
+	return review.Finding{
+		Severity: "med", Path: "a.go", Line: 7,
+		What:    "no test fails when the empty-list branch is broken",
+		Trigger: "an empty list", Consequence: "a regression there goes unseen",
+		MissingTest: true,
+	}
+}
+
+// candidateUntested is C's untested path; the ./ is on purpose, to exercise
+// review.FilePath.
+func candidateUntested() []review.Untested {
+	return []review.Untested{{Path: "./a.go", Line: 7, What: "the branch for an empty list", Finding: 1}}
+}
+
+// bugFinding is B: a finding that names wrong behavior, not only a missing test.
+func bugFinding() review.Finding {
+	return review.Finding{
+		Severity: "med", Path: "b.go", Line: 2,
+		What: "off by one", Trigger: "two items", Consequence: "one is dropped",
+	}
+}
+
+func roundFindings(t *testing.T, d *run.Dir, round int) *review.Reviewed {
+	t.Helper()
+	rev, err := readFindings(d, round)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rev
+}
+
+// verdictText returns the text of the KindVerdict event that starts with prefix.
+func verdictText(t *testing.T, d *run.Dir, prefix string) string {
+	t.Helper()
+	for _, e := range eventsOf(t, d, KindVerdict) {
+		if strings.HasPrefix(e.Text, prefix) {
+			return e.Text
+		}
+	}
+	t.Fatalf("no verdict event starts with %q", prefix)
+	return ""
+}
+
+// hasVerdictContaining reports whether a KindVerdict event's text contains sub.
+func hasVerdictContaining(t *testing.T, d *run.Dir, sub string) bool {
+	t.Helper()
+	return slices.ContainsFunc(eventsOf(t, d, KindVerdict), func(e harness.Event) bool {
+		return strings.Contains(e.Text, sub)
+	})
+}
+
+// fullReviewsWarnings returns the text of each KindWarning event that mentions
+// full_reviews.
+func fullReviewsWarnings(t *testing.T, d *run.Dir) []string {
+	t.Helper()
+	var out []string
+	for _, e := range eventsOf(t, d, KindWarning) {
+		if strings.Contains(e.Text, "full_reviews") {
+			out = append(out, e.Text)
+		}
+	}
+	return out
+}
+
+// Within the default full_reviews rounds, a missing test blocks; the run then
+// ends ready at round 3, and the rule made no git call.
+func TestAFullRoundBlocksAMissingTest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		X, F1 := sha("feat: implement X"), sha("fix: round 1")
+		w.agent.findings = map[int][]review.Finding{2: {candidateFinding()}}
+		w.agent.untested = map[int][]review.Untested{2: candidateUntested()}
+		w.repo.blame = map[string]string{"a.go:7": X}
+		d := w.newRun(func(st *run.State) {
+			st.Limits.FullReviews = 0
+			st.Limits.MaxRounds = 3
+		})
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		if text := verdictText(t, d, "round 2:"); !strings.Contains(text, "needs-work") {
+			t.Errorf("round 2 verdict = %q, want needs-work", text)
+		}
+		rev := roundFindings(t, d, 2)
+		if rev.Commit != F1 {
+			t.Errorf("round 2 Commit = %q, want %q", rev.Commit, F1)
+		}
+		if len(rev.Findings) != 1 || rev.Findings[0].ID != "R2-F1" || rev.Findings[0].Exempt {
+			t.Errorf("round 2 findings = %+v, want R2-F1 not exempt", rev.Findings)
+		}
+		if len(w.repo.blames) != 0 {
+			t.Errorf("blames = %v, want none in a full round", w.repo.blames)
+		}
+	})
+}
+
+// After full_reviews, a new missing test on code the previous round's review
+// read does not block: it is exempt, recorded so in findings.json, named in
+// the review comment, and counted in the verdict, with no warning.
+func TestAfterFullReviewsAMissingTestOnReviewedCodeDoesNotBlock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		X, F1, F2 := sha("feat: implement X"), sha("fix: round 1"), sha("fix: round 2")
+		w.agent.findings = map[int][]review.Finding{2: {bugFinding()}, 3: {candidateFinding()}}
+		w.agent.untested = map[int][]review.Untested{3: candidateUntested()}
+		w.repo.blame = map[string]string{"a.go:7": X}
+		d := w.newRun(func(st *run.State) {
+			st.Limits.FullReviews = 0
+			st.Limits.MaxRounds = 3
+		})
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		rev2, rev3 := roundFindings(t, d, 2), roundFindings(t, d, 3)
+		if rev2.Commit != F1 || rev3.Commit != F2 {
+			t.Errorf("commits round 2 %q, round 3 %q; want %q, %q", rev2.Commit, rev3.Commit, F1, F2)
+		}
+		if len(rev3.Findings) != 1 || rev3.Findings[0].ID != "R3-F1" || !rev3.Findings[0].Exempt {
+			t.Fatalf("round 3 findings = %+v, want R3-F1 exempt", rev3.Findings)
+		}
+		wantBlames := []string{F2 + " a.go:7", F2 + " a.go:7"}
+		if !slices.Equal(w.repo.blames, wantBlames) {
+			t.Errorf("blames = %q, want %q", w.repo.blames, wantBlames)
+		}
+		body, err := os.ReadFile(filepath.Join(d.RoundDir(3), "review.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), "(R3-F1, does not block)") {
+			t.Errorf("round 3's review comment lacks the non-blocking note:\n%s", body)
+		}
+		if !strings.Contains(string(body), "Does not block: it is only a missing test, on code that round 2's review read, and round 3 is past --full-reviews 2.") {
+			t.Errorf("round 3's review comment lacks the reason and --full-reviews:\n%s", body)
+		}
+		const wantVerdict = "round 3: ready-to-merge (0 findings blocking, 1 not blocking after --full-reviews 2; checks: 1 pass)"
+		if got := verdictText(t, d, "round 3:"); got != wantVerdict {
+			t.Errorf("round 3 verdict = %q, want %q", got, wantVerdict)
+		}
+		if warns := fullReviewsWarnings(t, d); len(warns) != 0 {
+			t.Errorf("warnings mention full_reviews: %q", warns)
+		}
+	})
+}
+
+// A missing test on code changed since the previous round's review blocks,
+// with no warning; on unchanged code it is exempt.
+func TestAMissingTestOnChangedCodeBlocks(t *testing.T) {
+	X, F1 := sha("feat: implement X"), sha("fix: round 1")
+	extra := review.Untested{Path: "b.go", Line: 4, What: "the branch for two items", Finding: 1}
+	for _, c := range []struct {
+		name       string
+		setup      func(w *world)
+		wantExempt bool
+	}{
+		{
+			name: "blamed on the fix commit",
+			setup: func(w *world) {
+				w.repo.blame = map[string]string{"a.go:7": F1}
+			},
+		},
+		{
+			name: "one of two places changed",
+			setup: func(w *world) {
+				w.agent.untested = map[int][]review.Untested{2: append(candidateUntested(), extra)}
+				w.repo.blame = map[string]string{"a.go:7": X, "b.go:4": F1}
+			},
+		},
+		{
+			name: "both places on code the previous round read",
+			setup: func(w *world) {
+				w.agent.untested = map[int][]review.Untested{2: append(candidateUntested(), extra)}
+				w.repo.blame = map[string]string{"a.go:7": X, "b.go:4": X}
+			},
+			wantExempt: true,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.gh.checksFor = passing
+				w.agent.findings = map[int][]review.Finding{2: {candidateFinding()}}
+				w.agent.untested = map[int][]review.Untested{2: candidateUntested()}
+				w.repo.blame = map[string]string{"a.go:7": X}
+				c.setup(w)
+				d := w.newRun(func(st *run.State) {
+					st.Limits.FullReviews = 1
+					st.Limits.MaxRounds = 2
+				})
+				st := mustLoop(t, w, d)
+				rev := roundFindings(t, d, 2)
+				if len(rev.Findings) != 1 || rev.Findings[0].ID != "R2-F1" {
+					t.Fatalf("round 2 findings = %+v", rev.Findings)
+				}
+				if c.wantExempt {
+					if st.Status != run.Ended || !st.Ready || st.Round != 2 {
+						t.Errorf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+					}
+					if !rev.Findings[0].Exempt {
+						t.Error("R2-F1 is not exempt")
+					}
+					return
+				}
+				if st.Status != run.Stopped || !strings.HasPrefix(st.Reason, "round 2 is needs-work") {
+					t.Errorf("status %s: %q, want stopped at round 2 is needs-work", st.Status, st.Reason)
+				}
+				if rev.Findings[0].Exempt {
+					t.Error("R2-F1 is exempt, want it blocking")
+				}
+				if warns := fullReviewsWarnings(t, d); len(warns) != 0 {
+					t.Errorf("changed code warned as cannot tell: %q", warns)
+				}
+			})
+		})
+	}
+}
+
+// A finding that re-lists an earlier finding is not a new missing test.
+func TestARelistedMissingTestBlocks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		X := sha("feat: implement X")
+		c := candidateFinding()
+		c.Previous = "R1-F1"
+		w.agent.findings = map[int][]review.Finding{2: {c}}
+		w.agent.untested = map[int][]review.Untested{2: candidateUntested()}
+		w.repo.blame = map[string]string{"a.go:7": X}
+		d := w.newRun(func(st *run.State) {
+			st.Limits.FullReviews = 1
+			st.Limits.MaxRounds = 2
+		})
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.HasPrefix(st.Reason, "round 2 is needs-work") {
+			t.Fatalf("status %s: %q, want stopped at round 2 is needs-work", st.Status, st.Reason)
+		}
+		rev := roundFindings(t, d, 2)
+		if len(rev.Findings) != 1 || rev.Findings[0].Exempt {
+			t.Errorf("round 2 findings = %+v, want R2-F1 blocking", rev.Findings)
+		}
+	})
+}
+
+// A finding that is not only a missing test blocks.
+func TestAFindingThatIsNotOnlyAMissingTestBlocks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		X := sha("feat: implement X")
+		c := candidateFinding()
+		c.MissingTest = false
+		w.agent.findings = map[int][]review.Finding{2: {c}}
+		w.agent.untested = map[int][]review.Untested{2: candidateUntested()}
+		w.repo.blame = map[string]string{"a.go:7": X}
+		d := w.newRun(func(st *run.State) {
+			st.Limits.FullReviews = 1
+			st.Limits.MaxRounds = 2
+		})
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.HasPrefix(st.Reason, "round 2 is needs-work") {
+			t.Fatalf("status %s: %q, want stopped at round 2 is needs-work", st.Status, st.Reason)
+		}
+		rev := roundFindings(t, d, 2)
+		if len(rev.Findings) != 1 || rev.Findings[0].Exempt {
+			t.Errorf("round 2 findings = %+v, want R2-F1 blocking", rev.Findings)
+		}
+	})
+}
+
+// round1Commit makes round 2's reviewer prompt rewrite round 1's findings.json
+// with commit as its Commit, once, and then let the script answer.
+func round1Commit(t *testing.T, w *world, d *run.Dir, commit string) {
+	done := false
+	w.agent.override = func(role, prompt string) (string, bool, bool) {
+		if role != profile.Reviewer || !strings.Contains(prompt, "round 2") || done {
+			return "", false, false
+		}
+		done = true
+		rev, err := readFindings(d, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rev.Commit = commit
+		if err := d.WriteJSON(filepath.Join(d.RoundDir(1), "findings.json"), rev); err != nil {
+			t.Fatal(err)
+		}
+		return "", false, false
+	}
+}
+
+// When kingpin cannot tell whether the finding is on code the previous
+// round's review read, it blocks and kingpin warns.
+func TestWhenKingpinCannotTellAFindingBlocks(t *testing.T) {
+	X := sha("feat: implement X")
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T, w *world, d *run.Dir)
+	}{
+		{
+			name: "the finding names no line",
+			setup: func(_ *testing.T, w *world, _ *run.Dir) {
+				f := candidateFinding()
+				f.Line = 0
+				w.agent.findings = map[int][]review.Finding{2: {f}}
+			},
+		},
+		{
+			name: "its untested entry names no line",
+			setup: func(_ *testing.T, w *world, _ *run.Dir) {
+				w.agent.untested = map[int][]review.Untested{2: {
+					{Path: "./a.go", Line: 0, What: "the branch for an empty list", Finding: 1},
+				}}
+			},
+		},
+		{
+			name: "git does not know the line",
+			setup: func(_ *testing.T, w *world, _ *run.Dir) {
+				w.repo.blame = map[string]string{}
+			},
+		},
+		{
+			name: "round 1 recorded no commit",
+			setup: func(t *testing.T, w *world, d *run.Dir) {
+				round1Commit(t, w, d, "")
+			},
+		},
+		{
+			name: "round 1's commit is not in this review's history",
+			setup: func(t *testing.T, w *world, d *run.Dir) {
+				round1Commit(t, w, d, sha("elsewhere"))
+			},
+		},
+		{
+			name: "git blame fails",
+			setup: func(_ *testing.T, w *world, _ *run.Dir) {
+				w.repo.blameErr = errors.New("git blame failed")
+			},
+		},
+		{
+			name: "git merge-base fails",
+			setup: func(_ *testing.T, w *world, _ *run.Dir) {
+				w.repo.ancestorErrFor = X
+				w.repo.ancestorErr = errors.New("git merge-base failed")
+			},
+		},
+		{
+			name: "round 1's review cannot be read",
+			setup: func(t *testing.T, w *world, d *run.Dir) {
+				done := false
+				w.agent.override = func(role, prompt string) (string, bool, bool) {
+					if role != profile.Reviewer || !strings.Contains(prompt, "round 2") || done {
+						return "", false, false
+					}
+					done = true
+					if err := os.Remove(filepath.Join(d.RoundDir(1), "findings.json")); err != nil {
+						t.Fatal(err)
+					}
+					return "", false, false
+				}
+			},
+		},
+		{
+			name: "git merge-base fails on a blamed commit",
+			setup: func(_ *testing.T, w *world, _ *run.Dir) {
+				w.repo.blame = map[string]string{"a.go:7": sha("fix: round 1")}
+				w.repo.ancestorErrFor = sha("fix: round 1")
+				w.repo.ancestorErr = errors.New("git merge-base failed")
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.gh.checksFor = passing
+				w.agent.findings = map[int][]review.Finding{2: {candidateFinding()}}
+				w.agent.untested = map[int][]review.Untested{2: candidateUntested()}
+				w.repo.blame = map[string]string{"a.go:7": X}
+				d := w.newRun(func(st *run.State) {
+					st.Limits.FullReviews = 1
+					st.Limits.MaxRounds = 2
+				})
+				c.setup(t, w, d)
+				st := mustLoop(t, w, d)
+				if st.Status != run.Stopped || !strings.HasPrefix(st.Reason, "round 2 is needs-work") {
+					t.Fatalf("status %s: %q, want stopped at round 2 is needs-work", st.Status, st.Reason)
+				}
+				rev := roundFindings(t, d, 2)
+				if len(rev.Findings) != 1 || rev.Findings[0].ID != "R2-F1" || rev.Findings[0].Exempt {
+					t.Errorf("round 2 findings = %+v, want R2-F1 blocking", rev.Findings)
+				}
+				warns := eventsOf(t, d, KindWarning)
+				if !slices.ContainsFunc(warns, func(e harness.Event) bool {
+					return strings.Contains(e.Text, "the full_reviews rule does not apply to R2-F1")
+				}) {
+					t.Errorf("no warning that the full_reviews rule does not apply to R2-F1: %v", warns)
+				}
+			})
+		})
+	}
+}
+
+// A full_reviews limit at or above max_rounds makes every review a full one:
+// no git call, and the missing test blocks.
+func TestFullReviewsAtOrAboveMaxRoundsKeepsEveryRoundFull(t *testing.T) {
+	for _, full := range []int{2, 3} {
+		t.Run(fmt.Sprintf("full_reviews %d", full), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.gh.checksFor = passing
+				X := sha("feat: implement X")
+				w.agent.findings = map[int][]review.Finding{2: {candidateFinding()}}
+				w.agent.untested = map[int][]review.Untested{2: candidateUntested()}
+				w.repo.blame = map[string]string{"a.go:7": X}
+				d := w.newRun(func(st *run.State) {
+					st.Limits.FullReviews = full
+					st.Limits.MaxRounds = 2
+				})
+				st := mustLoop(t, w, d)
+				if st.Status != run.Stopped || !strings.HasPrefix(st.Reason, "round 2 is needs-work") {
+					t.Fatalf("status %s: %q, want stopped at round 2 is needs-work", st.Status, st.Reason)
+				}
+				rev := roundFindings(t, d, 2)
+				if len(rev.Findings) != 1 || rev.Findings[0].Exempt {
+					t.Errorf("round 2 findings = %+v, want R2-F1 blocking", rev.Findings)
+				}
+				if len(w.repo.blames) != 0 {
+					t.Errorf("blames = %v, want none in a full round", w.repo.blames)
+				}
+			})
+		})
+	}
+}
