@@ -400,6 +400,16 @@ func TestWhenKingpinCannotTellAFindingBlocks(t *testing.T) {
 				w.repo.ancestorErr = errors.New("git merge-base failed")
 			},
 		},
+		{
+			name:   "the finding names no line, and git blame fails",
+			reason: "it names no line in a.go",
+			setup: func(_ *testing.T, w *world, _ *run.Dir) {
+				f := candidateFinding()
+				f.Line = 0
+				w.agent.findings = map[int][]review.Finding{2: {f}}
+				w.repo.blameErr = errors.New("git blame failed")
+			},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -471,10 +481,41 @@ func TestFullReviewsAtOrAboveMaxRoundsHoldsAfterAReopen(t *testing.T) {
 	})
 }
 
+// A line changed since the previous review settles it: the finding blocks,
+// and kingpin does not go on to a place it cannot tell, nor warn.
+func TestAChangedLineBlocksWithNoWarning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		F1 := sha("fix: round 1")
+		w.agent.findings = map[int][]review.Finding{2: {candidateFinding()}}
+		w.agent.untested = map[int][]review.Untested{2: {
+			{Path: "./a.go", Line: 7, What: "the branch for an empty list", Finding: 1},
+			{Path: "./a.go", Line: 0, What: "the empty-list guard", Finding: 1},
+		}}
+		w.repo.blame = map[string]string{"a.go:7": F1}
+		d := w.newRun(func(st *run.State) {
+			st.Limits.FullReviews = 1
+			st.Limits.MaxRounds = 2
+		})
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.HasPrefix(st.Reason, "round 2 is needs-work") {
+			t.Fatalf("status %s: %q, want stopped at round 2 is needs-work", st.Status, st.Reason)
+		}
+		rev := roundFindings(t, d, 2)
+		if len(rev.Findings) != 1 || rev.Findings[0].ID != "R2-F1" || rev.Findings[0].Exempt {
+			t.Errorf("round 2 findings = %+v, want R2-F1 blocking", rev.Findings)
+		}
+		if warns := fullReviewsWarnings(t, d); len(warns) != 0 {
+			t.Errorf("warnings mention full_reviews: %q", warns)
+		}
+	})
+}
+
 // Only the candidate of a round is exempt, not a bug beside it or a re-listed
 // missing test beside it.
 func TestOnlyTheCandidateOfARoundIsExempt(t *testing.T) {
-	X := sha("feat: implement X")
+	X, F1 := sha("feat: implement X"), sha("fix: round 1")
 	relisted := review.Finding{
 		Severity: "med", Path: "a.go", Line: 9,
 		What: "no test fails when the retry is broken", Trigger: "a retry",
@@ -508,6 +549,39 @@ func TestOnlyTheCandidateOfARoundIsExempt(t *testing.T) {
 			wantFirst:  true,
 			wantSecond: false,
 		},
+		{
+			name:     "a bug's untested entry on a changed line, beside a candidate",
+			findings: []review.Finding{bugFinding(), candidateFinding()},
+			untested: []review.Untested{
+				{Path: "b.go", Line: 2, What: "the off-by-one path", Finding: 1},
+				{Path: "./a.go", Line: 7, What: "the branch for an empty list", Finding: 2},
+			},
+			blame:      map[string]string{"a.go:7": X, "b.go:2": F1},
+			wantFirst:  false,
+			wantSecond: true,
+		},
+		{
+			name:     "an entry that is no finding, on a changed line, beside a candidate",
+			findings: []review.Finding{bugFinding(), candidateFinding()},
+			untested: []review.Untested{
+				{Path: "./a.go", Line: 7, What: "the branch for an empty list", Finding: 2},
+				{Path: "a.go", Line: 3, What: "the nil guard", Why: "no input reaches it"},
+			},
+			blame:      map[string]string{"a.go:7": X, "a.go:3": F1},
+			wantFirst:  false,
+			wantSecond: true,
+		},
+		{
+			name:     "an entry that is no finding and names no line, beside a candidate",
+			findings: []review.Finding{bugFinding(), candidateFinding()},
+			untested: []review.Untested{
+				{Path: "./a.go", Line: 7, What: "the branch for an empty list", Finding: 2},
+				{Path: "a.go", Line: 0, What: "the nil guard", Why: "no input reaches it"},
+			},
+			blame:      map[string]string{"a.go:7": X},
+			wantFirst:  false,
+			wantSecond: true,
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -532,8 +606,43 @@ func TestOnlyTheCandidateOfARoundIsExempt(t *testing.T) {
 					t.Errorf("round 2 Exempt = [%v, %v], want [%v, %v]",
 						rev.Findings[0].Exempt, rev.Findings[1].Exempt, c.wantFirst, c.wantSecond)
 				}
+				if warns := fullReviewsWarnings(t, d); len(warns) != 0 {
+					t.Errorf("warnings mention full_reviews: %q", warns)
+				}
 			})
 		})
+	}
+}
+
+// Without a candidate the rule returns before its first git call: the loop
+// makes the same calls as in a full round.
+func TestARoundWithNoCandidateMakesNoRuleGitCall(t *testing.T) {
+	runOnce := func(t *testing.T, full int) (ancestors, blames []string) {
+		t.Helper()
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			w.gh.checksFor = passing
+			w.agent.findings = map[int][]review.Finding{2: {bugFinding()}}
+			d := w.newRun(func(st *run.State) {
+				st.Limits.FullReviews = full
+				st.Limits.MaxRounds = 2
+			})
+			st := mustLoop(t, w, d)
+			if st.Status != run.Stopped || !strings.HasPrefix(st.Reason, "round 2 is needs-work") {
+				t.Fatalf("full %d: status %s: %q, want stopped at round 2 is needs-work", full, st.Status, st.Reason)
+			}
+			ancestors = append([]string(nil), w.repo.ancestors...)
+			blames = append([]string(nil), w.repo.blames...)
+		})
+		return ancestors, blames
+	}
+	ancestors1, blames1 := runOnce(t, 1)
+	ancestors2, blames2 := runOnce(t, 2)
+	if len(blames1) != 0 || len(blames2) != 0 {
+		t.Errorf("blames: full 1 %v, full 2 %v; want none", blames1, blames2)
+	}
+	if !slices.Equal(ancestors1, ancestors2) {
+		t.Errorf("ancestors differ: full 1 %v, full 2 %v", ancestors1, ancestors2)
 	}
 }
 

@@ -53,6 +53,8 @@ type fakeRepo struct {
 	blame    map[string]string
 	blames   []string
 	blameErr error
+	// ancestors records each IsAncestor call as "a b".
+	ancestors []string
 	// ancestorErr makes IsAncestor fail when a is ancestorErrFor.
 	ancestorErrFor string
 	ancestorErr    error
@@ -110,6 +112,7 @@ func (r *fakeRepo) Resolve(_ context.Context, ref string) (string, error) {
 func (r *fakeRepo) IsAncestor(_ context.Context, a, b string) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.ancestors = append(r.ancestors, a+" "+b)
 	if r.ancestorErr != nil && a == r.ancestorErrFor {
 		return false, r.ancestorErr
 	}
