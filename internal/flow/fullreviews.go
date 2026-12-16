@@ -32,7 +32,9 @@ func (l *Loop) fullReviews() int {
 // which a missing test on it blocks. When kingpin cannot tell whether a
 // finding meets the rule, the finding blocks and kingpin warns.
 func (l *Loop) exempt(ctx context.Context, rev *review.Reviewed, round int) {
-	if round <= l.fullReviews() {
+	// A full_reviews at or above --max-rounds makes every round a full round,
+	// the review of a fix after a reopen past --max-rounds included.
+	if n := l.fullReviews(); round <= n || n >= l.st.Limits.MaxRounds {
 		return
 	}
 	candidates := false

@@ -422,6 +422,44 @@ func TestWhenKingpinCannotTellAFindingBlocks(t *testing.T) {
 	}
 }
 
+// A full_reviews at or above --max-rounds makes every round a full one,
+// including the review of a fix after a reopen past --max-rounds.
+func TestFullReviewsAtOrAboveMaxRoundsHoldsAfterAReopen(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		X := sha("feat: implement X")
+		w.agent.findings = map[int][]review.Finding{
+			2: {{Severity: "low", Path: "a.go", Line: 5, What: "stale comment"}},
+			3: {candidateFinding()},
+		}
+		w.agent.untested = map[int][]review.Untested{3: candidateUntested()}
+		w.repo.blame = map[string]string{"a.go:7": X}
+		d := w.newRun(func(st *run.State) {
+			st.Limits.FullReviews = 2
+			st.Limits.MaxRounds = 2
+		})
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 2 {
+			t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("R2-F1"), ""); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.HasPrefix(st.Reason, "round 3 is needs-work") {
+			t.Fatalf("status %s: %q, want stopped at round 3 is needs-work", st.Status, st.Reason)
+		}
+		rev := roundFindings(t, d, 3)
+		if len(rev.Findings) != 1 || rev.Findings[0].ID != "R3-F1" || rev.Findings[0].Exempt {
+			t.Errorf("round 3 findings = %+v, want R3-F1 blocking", rev.Findings)
+		}
+		if len(w.repo.blames) != 0 {
+			t.Errorf("blames = %v, want none in a full round", w.repo.blames)
+		}
+	})
+}
+
 // An exempt finding is below the gate in the fix: listed with the findings
 // below the gate, saying why it is there; the next ledger leaves it out.
 func TestAnExemptFindingIsBelowTheGateInTheFix(t *testing.T) {
