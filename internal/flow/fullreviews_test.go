@@ -616,15 +616,25 @@ func TestOnlyTheCandidateOfARoundIsExempt(t *testing.T) {
 	}
 }
 
-// Without a candidate the rule returns before its first git call: the loop
-// makes the same calls as in a full round.
+// Without a candidate (a missing test that re-lists no earlier finding), the
+// rule returns before its first git call: the loop makes the same calls as in
+// a full round.
 func TestARoundWithNoCandidateMakesNoRuleGitCall(t *testing.T) {
-	runOnce := func(t *testing.T, full int) (ancestors, blames []string) {
+	relisted := review.Finding{
+		Severity: "med", Path: "a.go", Line: 9,
+		What: "no test fails when the retry is broken", Trigger: "a retry",
+		Consequence: "a regression there goes unseen", MissingTest: true, Previous: "R1-F1",
+	}
+	runOnce := func(t *testing.T, full int, findings []review.Finding, untested []review.Untested, blame map[string]string) (ancestors, blames []string) {
 		t.Helper()
 		synctest.Test(t, func(t *testing.T) {
 			w := newWorld(t)
 			w.gh.checksFor = passing
-			w.agent.findings = map[int][]review.Finding{2: {bugFinding()}}
+			w.agent.findings = map[int][]review.Finding{2: findings}
+			if untested != nil {
+				w.agent.untested = map[int][]review.Untested{2: untested}
+			}
+			w.repo.blame = blame
 			d := w.newRun(func(st *run.State) {
 				st.Limits.FullReviews = full
 				st.Limits.MaxRounds = 2
@@ -638,13 +648,33 @@ func TestARoundWithNoCandidateMakesNoRuleGitCall(t *testing.T) {
 		})
 		return ancestors, blames
 	}
-	ancestors1, blames1 := runOnce(t, 1)
-	ancestors2, blames2 := runOnce(t, 2)
-	if len(blames1) != 0 || len(blames2) != 0 {
-		t.Errorf("blames: full 1 %v, full 2 %v; want none", blames1, blames2)
-	}
-	if !slices.Equal(ancestors1, ancestors2) {
-		t.Errorf("ancestors differ: full 1 %v, full 2 %v", ancestors1, ancestors2)
+	for _, c := range []struct {
+		name     string
+		findings []review.Finding
+		untested []review.Untested
+		blame    map[string]string
+	}{
+		{
+			name:     "a bug alone",
+			findings: []review.Finding{bugFinding()},
+		},
+		{
+			name:     "a missing test that re-lists an earlier finding",
+			findings: []review.Finding{relisted},
+			untested: []review.Untested{{Path: "a.go", Line: 9, What: "the retry path", Finding: 1}},
+			blame:    map[string]string{"a.go:9": sha("feat: implement X")},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ancestors1, blames1 := runOnce(t, 1, c.findings, c.untested, c.blame)
+			ancestors2, blames2 := runOnce(t, 2, c.findings, c.untested, c.blame)
+			if len(blames1) != 0 || len(blames2) != 0 {
+				t.Errorf("blames: full 1 %v, full 2 %v; want none", blames1, blames2)
+			}
+			if !slices.Equal(ancestors1, ancestors2) {
+				t.Errorf("ancestors differ: full 1 %v, full 2 %v", ancestors1, ancestors2)
+			}
+		})
 	}
 }
 
