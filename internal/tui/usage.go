@@ -143,6 +143,8 @@ func (a *App) toggleUsage() {
 	switch {
 	case a.hideUsage:
 		a.say(chrome.LevelInfo, true, "Usage hidden: the timeline takes its rows. u shows it again.")
+	case a.hideNav:
+		a.say(chrome.LevelInfo, true, "Usage shown under the timeline, which z shows.")
 	case a.usageRows(a.paneRows()) == 0:
 		a.say(chrome.LevelInfo, true, "The usage needs a taller pane. The header's Cost line shows the run's total.")
 	default:

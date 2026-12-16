@@ -138,6 +138,7 @@ type App struct {
 	typing    bool // the input line has the keys
 	showHelp  bool
 	hideUsage bool // u gives the usage panel's rows to the timeline
+	hideNav   bool // z gives the timeline's width to the events
 
 	mode    int
 	running string // the role whose turn runs
@@ -662,6 +663,10 @@ func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	switch k {
 	case "tab", "shift+tab":
+		if a.hideNav {
+			a.say(chrome.LevelInfo, true, "The timeline is hidden: z shows it again.")
+			return nil
+		}
 		a.focus = 1 - a.focus
 	case "[", "]":
 		d := 1
@@ -678,6 +683,8 @@ func (a *App) key(msg tea.KeyPressMsg) tea.Cmd {
 		a.toggleTools()
 	case "u":
 		a.toggleUsage()
+	case "z":
+		a.toggleNav()
 	case "p":
 		a.openTurnFile("prompt.md")
 	case "r":
@@ -1021,6 +1028,19 @@ func (a *App) toggleTools() {
 	}
 }
 
+// toggleNav hides the timeline, which gives its width to the events, or
+// shows it again, and says which. The events have the keys while it is
+// hidden; [ and ] and the commands still move its selection.
+func (a *App) toggleNav() {
+	a.hideNav = !a.hideNav
+	if a.hideNav {
+		a.focus = focusLog
+		a.say(chrome.LevelInfo, true, "Timeline hidden: the events take the whole width. z shows it again.")
+	} else {
+		a.say(chrome.LevelInfo, true, "Timeline shown.")
+	}
+}
+
 // quitKey quits on q when quitting stops nothing.
 func (a *App) quitKey() tea.Cmd {
 	if !a.opts.Foreground || a.loopDone {
@@ -1089,6 +1109,8 @@ func (a *App) runCommand(value string) (string, tea.Cmd) {
 		a.toggleTools()
 	case "usage":
 		a.toggleUsage()
+	case "timeline":
+		a.toggleNav()
 	default:
 		return fmt.Sprintf("unknown command %q (try round 2, turn 3, brief 1, all, tools, takeover, fix, merge, resume, cancel, q)", f[0]), nil
 	}
@@ -1097,7 +1119,7 @@ func (a *App) runCommand(value string) (string, tea.Cmd) {
 
 // suggestCommands completes what is typed after the colon.
 func (a *App) suggestCommands(string) []string {
-	s := []string{"cancel", "help", "quit", "wrap", "tools", "usage", "all"}
+	s := []string{"cancel", "help", "quit", "wrap", "tools", "usage", "timeline", "all"}
 	if a.state.Status == run.Ended && a.state.Ready && a.state.Merged == nil {
 		s = append(s, "fix", "merge")
 	}

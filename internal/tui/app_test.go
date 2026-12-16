@@ -552,6 +552,17 @@ func TestHelpKeysWork(t *testing.T) {
 				t.Errorf("u: the panel shows %q, the timeline has %d of %d rows", usagePanel(a), a.nav.height, a.paneRows())
 			}
 		},
+		"<z>": func(t *testing.T) {
+			a, _ := newApp(t)
+			press(a, "z")
+			if !a.hideNav || a.log.width != a.width-2 {
+				t.Errorf("z: hidden %v, the events %d cells wide", a.hideNav, a.log.width)
+			}
+			press(a, "z")
+			if a.hideNav || a.log.width != a.width-a.navWidth()-2 {
+				t.Errorf("z again: hidden %v, the events %d cells wide", a.hideNav, a.log.width)
+			}
+		},
 		"<:>round 2": func(t *testing.T) {
 			a, _ := newApp(t)
 			command(a, "round 2")
