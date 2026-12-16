@@ -407,7 +407,7 @@ issue.md        the issue's title and body: fetched from GitHub, or as a person 
 sessions.json   role → harness session ID, and what the session had cost when its last turn finished
 events.jsonl    every normalized event, and every decision kingpin makes
 turns/<n>/      one turn: its role, prompt.md, reply.md, and the harness's stream as it came
-rounds/<n>/     the checks and any check fixes, findings.json, the review comment, the fix comment
+rounds/<n>/     the checks and any check fixes, findings.json (the commit the review read and the findings the full_reviews rule exempts), the review comment, the fix comment
 questions/<n>/  the lead's questions (questions.json), the answers kingpin took itself in an unattended run (auto.json), and a person's answers (answers.json)
 inbox/          messages, answers and a cancel request from other kingpin processes
 loop.lock       held by the process running the loop, for as long as it runs; holds its PID
@@ -823,16 +823,18 @@ reason, and `kingpin resume` goes on with it, with new limits or a message for t
 lead when it is given them. Leaving a run, with a second Ctrl-C, `:q` or a closed
 terminal, is such a stop: to abandon a run, cancel it. A run that ended ready is
 the one ended run that can go on: a person can reopen it, for its lead to fix
-findings that rank below the gate, do what the person asks, or merge the base
+findings that did not block, do what the person asks, or merge the base
 branch in (see the next section), until a person merges its PR (see
 [Merging after a ready verdict](#merging-after-a-ready-verdict)).
 
 ### Reopening a run after a ready verdict
 
 A ready verdict ends the run, and the PR waits for a person, who may want more
-before the merge. A ready verdict leaves every finding below `--block-on` open: at
-the default gate, the lows and the nits, and the person may want some of them
-fixed. They may want something the issue did not ask for. And the base branch
+before the merge. A ready verdict leaves every finding below `--block-on` open,
+and the exempt missing tests too: at the default gate, the lows and the nits,
+plus any finding the full_reviews rule exempts, which is a finding below the gate
+in every place that tells the two apart. The person may want some of them fixed.
+They may want something the issue did not ask for. And the base branch
 moves on: once another PR merges into it, this one can conflict with it, and
 GitHub cannot merge it until the base branch is merged in. Before this, a person
 did each of these outside kingpin, or ran `kingpin review <pr> --block-on low`,
@@ -902,13 +904,17 @@ after a needs-work verdict in four ways:
 - The next review's ledger holds the picked findings, beside any blocking ones. So
   that review says whether each one was fixed, and lists one that is still open
   again, at its severity. A picked finding still open is below the gate, so it does
-  not block. The next review's prompt quotes the request, and tells the reviewer
+  not block, unless the full_reviews rule had exempted it: it is listed again with
+  its `previous` set, so the rule does not exempt it, and it blocks. The next
+  review's prompt quotes the request, and tells the reviewer
   that a change it asks for is part of the PR now, though the issue does not ask
   for it, and to review it as the rest.
 
 After the fix, the loop goes on as it does after any fix: checks, then a review at
-the run's `--block-on`. Picking findings does not make later rounds stricter;
-`--block-on low` on the same `resume` does, as it does on any resume. The review
+the run's `--block-on`. Picking findings does not make later rounds stricter,
+except for a picked exempt finding that is still open: it is listed again with its
+`previous` set and blocks. `--block-on low` on the same `resume` does make rounds
+stricter, as it does on any resume. The review
 runs even when the round is at `--max-rounds`, because a fix a person asked for is
 still reviewed. If that review is needs-work, the run stops there, and
 `kingpin resume --max-rounds <n>` goes on.
@@ -1599,17 +1605,20 @@ no stream holds a compaction event.
    where the code under review is checked out; kingpin checks afterwards that the
    branch and the worktree are as they were, and stops the run if they are not.
    kingpin validates the findings, posts them as the round's review comment, and
-   computes the verdict itself. The verdict is ready when no finding is at or above
-   `--block-on`, every check on the reviewed commit has passed or been skipped, and
-   the PR does not conflict with its base branch.
-   With no such finding but checks still pending, kingpin waits for them as in
+   computes the verdict itself. The verdict is ready when no finding blocks, every
+   check on the reviewed commit has passed or been skipped, and the PR does not
+   conflict with its base branch. A finding at or above `--block-on` does not block
+   after the first `--full-reviews` rounds (default 2) when it is a new missing test
+   on code the previous round's review read; see
+   [the review contract](#the-review-contract).
+   With no blocking finding but checks still pending, kingpin waits for them as in
    step 5 before it decides.
-7. **Fix.** If any finding is at or above `--block-on`: lead turns with those
-   findings, the ones below the gate, and the untested paths that the reviewer
-   raised no finding on. The lead checks each finding against the code, fixes it
-   or delegates the fix, and ends with `fixed`. kingpin pushes, and posts the map
-   as the round's fix comment. A `fixed` status can also correct the PR's
-   description, which kingpin then writes again (see
+7. **Fix.** If any finding blocks: lead turns with those findings, the ones below
+   the gate (including the exempt findings, each with its reason), and the untested
+   paths that the reviewer raised no finding on. The lead checks each finding
+   against the code, fixes it or delegates the fix, and ends with `fixed`. kingpin
+   pushes, and posts the map as the round's fix comment. A `fixed` status can also
+   correct the PR's description, which kingpin then writes again (see
    [Correcting the description](#correcting-the-description)).
 8. Back to step 5.
 
@@ -1630,13 +1639,14 @@ A round is one review. The loop stops:
 - on checks still pending at the bound after a review with no blocking finding;
 - after `--max-tasks` delegations.
 
-The first four are ship_issue.py's stop conditions. ship_issue.py also stops on a
-turn that ends `BLOCKED` with a question, where kingpin waits for the answer. Only
-the first ends the run; after any other, `kingpin resume` goes on (see
-[Restarting a run](#restarting-a-run)). After the first, `kingpin resume --fix`
-reopens the run, for its lead to fix findings below the gate that a person picks,
-do what the person asks, or merge the base branch in (see
-[Reopening a run](#reopening-a-run-after-a-ready-verdict)).
+`--full-reviews` (default 2) bounds how many rounds are full reviews, and adds no
+stop of its own. The first four are ship_issue.py's stop conditions. ship_issue.py
+also stops on a turn that ends `BLOCKED` with a question, where kingpin waits for
+the answer. Only the first ends the run; after any other, `kingpin resume` goes on
+(see [Restarting a run](#restarting-a-run)). After the first,
+`kingpin resume --fix` reopens the run, for its lead to fix findings that did not
+block that a person picks, do what the person asks, or merge the base branch in
+(see [Reopening a run](#reopening-a-run-after-a-ready-verdict)).
 
 Agents commit, so they write the commit messages and fix what pre-commit hooks
 reject; kingpin pushes, opens the PR and posts the comments. It merges only when a
@@ -1717,6 +1727,8 @@ checked:
 - a ledger: each round re-checks the previous round's blocking findings against the
   current code, not the lead's fix comment, and lists any still open again at the
   same severity;
+- after `--full-reviews` rounds (default 2), a new missing-test finding on code
+  the previous round's review read does not block;
 - severity follows consequence (high, med, low, nit), and a merge gate,
   `--block-on`, defaults to `med`;
 - a fix makes the narrowest change and touches nothing else, except for a missing
@@ -1759,6 +1771,116 @@ does not close it: if the next reviewer still finds the problem in the code, the
 finding blocks again. So a disagreement between the lead and the reviewer stops the
 run, on a fix that pushes nothing or at `--max-rounds`, and a person settles it,
 with the worktree and both sessions still there.
+
+The problem is that a review samples the space of untested paths: later rounds
+block on code that earlier rounds passed. By 2026-12-16, 42 runs created from
+2026-12-08 to 12-15 had reached a review. The first ready verdict came in round 1
+for 26 runs, in round 2 for 8 and in round 3 for 4; the other 4 were not ready
+within the default `--max-rounds` of 3. Of the 72 blocking findings, 63 said that
+no test fails when a path is broken, in code that behaved as intended. The other
+9 were 5 behavior bugs, 2 wrong operator-facing texts, 1 lint failure and 1
+conflict with the base branch. The fixes held: the lead accepted all 70 blocking
+findings it was sent, and the next review's ledger marked 66 of 68 fixed. A
+blocked run stayed blocked at the same rate. Round 1 blocked 16 of 42 runs; of
+the runs still not ready, round 2 blocked 8 of 16 and round 3 blocked 4 of 8. Of
+the 31 blocking findings raised after round 1, 25 were on code or text that was
+in the PR at round 1 and that round 1 had not blocked on: 21 missing tests, 3
+behavior bugs and 1 stale README paragraph. 3 were on code a fix had added, 2
+were fixes left incomplete, and 1 was a conflict with the base branch. The 29
+reviews of round 2 found 3 of the 5 behavior bugs, and 13 new missing-test
+findings on code that round 1 had read. The 24 reviews of rounds 3 to 6 found no
+bug: 9 new missing-test findings on code already reviewed, 1 incomplete fix, 1
+stale README paragraph and 1 conflict with the base branch.
+
+In the runs created from 2026-12-11, whose reviews list each untested path, round
+1 found 88 blocking untested paths. Later rounds found 43 more on code an earlier
+review had read, 34 of them in round 2. 2 of the 5 bug findings were the finding
+of an `untested_paths` entry, so that link alone does not tell a missing-test
+finding from a bug. That is why the reviewer marks `missing_test`.
+
+The `full_reviews` limit (default 2) bounds how many rounds are full rounds. In
+rounds 1 to `full_reviews`, every finding at or above `--block-on` blocks, as
+before. A value at or above `--max-rounds` makes every round a full round; round
+numbers are the run's own, and a round after a reopen counts like any other. In a
+later round, a finding is exempt and does not block when the reviewer marked it
+`missing_test`, its `previous` is empty, and every line it names was last changed
+in a commit the previous round's review read. The lines are its own `path:line`
+and the `path:line` of each `untested_paths` entry it is the finding of. For
+each, kingpin runs `git blame` at the commit this round's review read, and the
+line passes when the commit blame gives is the commit the previous round's review
+read or an ancestor of it. kingpin decides this from git, never from the
+reviewer. `git blame` runs without `-M`, `-C` or `-w`, so a moved or reindented
+line counts as changed, and its finding blocks. `git blame` always follows a file
+renamed whole, so a line of a file that a fix renamed keeps the commit it had, and
+passes: the previous review read it. When kingpin cannot tell, the
+finding blocks, and kingpin logs a warning naming the finding and the reason.
+That covers a place with no line, a line not in the reviewed commit, the previous
+round's review or the commit it read not recorded, that commit not an ancestor of
+this round's, and any git error. The rule is in `internal/flow/fullreviews.go`.
+
+A finding has an optional `missing_test` boolean. The reviewer sets it when the
+code does what the issue, the PR's description and the code's own comments say,
+and the finding is only that no test fails when the path is broken. A finding
+that also names wrong behavior, or behavior one of those texts denies, does not
+carry it: a bug on an untested path is a bug. A `missing_test` finding must be
+the finding of at least one `untested_paths` entry; a review that breaks this is
+sent back once, like any other problem with the status. The reviewer's prompt
+explains the field the same way in every round, and does not say which rounds are
+full or that a finding may not block. Its sentence on what blocks is "only a
+finding ranked high or med blocks the merge" at the default `--block-on`, true in
+every round.
+
+Each round's `findings.json` records the commit the review read (`commit`) and
+`exempt: true` on each finding the rule exempts. kingpin decides both once, as it
+records the review. A resumed loop reads them back and reaches the same verdict.
+A later `--full-reviews` given on a resume applies to the rounds reviewed after
+it. A review recorded before this change has no `commit`, so the round after it
+cannot tell, and its findings block. The limit is recorded in `run.json`'s limits
+and shown in `kingpin status`'s limits row.
+
+An exempt finding is a finding below the gate, in every place that tells the two
+apart. It is not among the verdict's blocking findings, so a round whose only
+findings at or above the gate are exempt can be ready. The review comment lists
+it with the other findings, marked `does not block`, with the reason (only a
+missing test, on code that round N-1's review read, and round N is past
+`--full-reviews` K), and the verdict part of the comment says how many there
+were. The round's verdict line, in the console, `kingpin watch` and the view,
+gives the count, for example `round 3: ready-to-merge (0 findings blocking, 1
+not blocking after --full-reviews 2; checks: 1 pass)`. When the round has a fix,
+the fix prompt lists it with the findings below the gate, under "These findings
+rank below the gate, or do not block:", with its reason. The rule that a finding
+below the gate gets only a text-only edit or a test now covers the findings
+listed as not blocking too. It is not in the next round's ledger unless a person
+picked it. After a ready verdict, `kingpin resume --fix` and `:fix` can pick it,
+like any finding of the last review; the fix prompt then says the person picked
+findings "though they do not block". A picked exempt finding that the next review
+finds still open is listed again with its `previous` set. The rule exempts only
+new findings, so it blocks, unlike a picked finding that ranks below the gate.
+
+The rule accepts two limits. A run that this rule ends earlier gets fewer
+reviews, and a later review might have found a bug; a person who wants more
+reviews raises `full_reviews`. A fix can weaken or delete a test of a path whose
+code it does not change. A later review then lists that path as untested, on
+unchanged code, and the finding does not block; the rule does not try to catch
+that.
+
+Replayed over those reviews, the rule with `full_reviews` 2 leaves 2 of those 4
+runs not ready within 3 rounds. One was blocked in round 3 by a conflict with the
+base branch, which since 2026-12-15 the loop finds before the checks. The other
+was blocked by an incomplete fix. The rule leaves 5 listed untested paths
+unfixed at a ready verdict.
+
+The cost is a review that did not run. A 25th such review ran later on
+2026-12-16, a round 4. It found that the PR changed what one input does, on a
+line from its first commit, though its description said that behavior stays as
+it was. Three reviews had read the line, and no test covered it. That run had
+only missing-test findings on unchanged code in its round 3, so the rule would
+have ended it ready there, and round 4 would not have run. Before this change,
+the missing-test findings decided how many reviews a run got; now `full_reviews`
+does.
+
+Every line of the PR gets at least one review in which a missing test on it
+blocks, and the lines round 1 read get `full_reviews` of them.
 
 ### Correcting the description
 
@@ -2046,6 +2168,7 @@ prompts: default  # a built-in set, a set in ~/.config/kingpin/prompts/, or a di
 limits:
   max_rounds: 3
   block_on: med
+  full_reviews: 2
   max_check_fixes: 2
   max_tasks: 20
   checks_settle: 60s

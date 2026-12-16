@@ -621,9 +621,15 @@ func TestKillAtEveryPoint(t *testing.T) {
 			}
 			return []review.CheckRun{{Name: "ci", Bucket: review.BucketPass}}
 		}
+		w.agent.findings = map[int][]review.Finding{2: {candidateFinding()}}
+		w.agent.untested = map[int][]review.Untested{2: {
+			{Path: "a.go", Line: 7, What: "the branch for an empty list", Finding: 1},
+		}}
+		w.repo.blame = map[string]string{"a.go:7": sha("feat: the sidekick's part")}
 		return w.newRun(func(st *run.State) {
 			withSidekick(st)
 			st.Unattended = true
+			st.Limits.FullReviews = 1
 		})
 	}
 	var baseline *world
@@ -636,6 +642,13 @@ func TestKillAtEveryPoint(t *testing.T) {
 		}
 		if body := w.gh.prs[0].Body; !strings.HasPrefix(body, "Makes X work, and round 1's fix.\n") {
 			t.Fatalf("baseline: the fix did not correct the description:\n%s", body)
+		}
+		rev, err := readFindings(d, 2)
+		if err != nil || len(rev.Findings) != 1 || rev.Findings[0].ID != "R2-F1" || !rev.Findings[0].Exempt {
+			t.Fatalf("baseline: round 2 findings %+v, %v; want R2-F1 exempt", rev, err)
+		}
+		if !hasVerdictContaining(t, d, "1 not blocking after --full-reviews 1") {
+			t.Fatal("baseline: no verdict event says 1 not blocking after --full-reviews 1")
 		}
 		baseline = w
 	})
@@ -689,6 +702,13 @@ func TestKillAtEveryPoint(t *testing.T) {
 				}
 				if w.removed != 1 {
 					t.Errorf("worktree removed %d times", w.removed)
+				}
+				rev, err := readFindings(d, 2)
+				if err != nil || len(rev.Findings) != 1 || rev.Findings[0].ID != "R2-F1" || !rev.Findings[0].Exempt {
+					t.Errorf("after a crash at %s: round 2 findings %+v, %v; want R2-F1 exempt", crashed, rev, err)
+				}
+				if !hasVerdictContaining(t, d, "1 not blocking after --full-reviews 1") {
+					t.Errorf("after a crash at %s: no verdict event says 1 not blocking after --full-reviews 1", crashed)
 				}
 			})
 		})

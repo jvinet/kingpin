@@ -169,7 +169,7 @@ func (r Reopened) String() string {
 
 // Reopen reopens a run that ended on a ready verdict, for its lead to do
 // what a person decided after reading the last review: fix the findings they
-// picked (PickFindings), though those rank below the gate; do what they
+// picked (PickFindings), though those do not block; do what they
 // asked, request, when it is not ""; and merge the base branch in when the
 // PR now conflicts with it, which Reopen asks GitHub itself. The caller holds
 // the run's lock, and st is the run's state, with any limit the person
@@ -269,7 +269,7 @@ func (l *Loop) reopen(ctx context.Context, r *Reopened) error {
 	l.moveTo(func(p *place) { *p = place{step: StepFix, round: st.Round} })
 	var what []string
 	if len(r.Picked) > 0 {
-		what = append(what, fmt.Sprintf("picked %s from round %d's review, below --block-on %s", ListFindings(r.Picked), st.Round, st.Limits.BlockOn))
+		what = append(what, fmt.Sprintf("picked %s from round %d's review, which did not block (--block-on %s)", ListFindings(r.Picked), st.Round, st.Limits.BlockOn))
 	}
 	if r.Request != "" {
 		what = append(what, "asked: "+oneLine(r.Request))
@@ -289,11 +289,11 @@ func (l *Loop) reopen(ctx context.Context, r *Reopened) error {
 }
 
 // pickedIn returns the findings of a review that a person picked to fix and
-// that rank below the gate: a blocking one is fixed as any blocking one is.
+// that do not block: a blocking one is fixed as any blocking one is.
 func (l *Loop) pickedIn(rev *review.Reviewed) []review.Finding {
 	var out []review.Finding
 	for _, f := range rev.Findings {
-		if slices.Contains(l.st.Picked, f.ID) && !review.Blocks(f.Severity, l.st.Limits.BlockOn) {
+		if slices.Contains(l.st.Picked, f.ID) && !f.Blocks(l.st.Limits.BlockOn) {
 			out = append(out, f)
 		}
 	}

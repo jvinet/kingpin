@@ -192,15 +192,16 @@ func (r *roleFlags) bind(cfg *profile.Config) (profile.Bindings, string, error) 
 
 // limitFlags override the configured limits for one run.
 type limitFlags struct {
-	maxRounds, maxCheckFixes, maxTasks int
-	blockOn                            string
-	checksSettle, checksWait           time.Duration
-	unattended                         bool
+	maxRounds, fullReviews, maxCheckFixes, maxTasks int
+	blockOn                                         string
+	checksSettle, checksWait                        time.Duration
+	unattended                                      bool
 }
 
 func (l *limitFlags) add(fs *flag.FlagSet) {
 	fs.IntVar(&l.maxRounds, "max-rounds", 0, "Stop after n reviews (default 3)")
 	fs.StringVar(&l.blockOn, "block-on", "", "The lowest severity of finding that blocks a ready verdict: high, med or low (default med)")
+	fs.IntVar(&l.fullReviews, "full-reviews", 0, "After n reviews, a new missing test on code already reviewed does not block (default 2)")
 	fs.IntVar(&l.maxCheckFixes, "max-check-fixes", 0, "Stop after n check fixes in a row fail (default 2)")
 	fs.IntVar(&l.maxTasks, "max-tasks", 0, "Stop after n delegations (default 20)")
 	fs.DurationVar(&l.checksSettle, "checks-settle", 0, "How long to wait for a first check (default 60s)")
@@ -209,11 +210,11 @@ func (l *limitFlags) add(fs *flag.FlagSet) {
 }
 
 func (l *limitFlags) limits() (profile.Limits, error) {
-	if l.maxRounds < 0 || l.maxCheckFixes < 0 || l.maxTasks < 0 || l.checksSettle < 0 || l.checksWait < 0 {
+	if l.maxRounds < 0 || l.fullReviews < 0 || l.maxCheckFixes < 0 || l.maxTasks < 0 || l.checksSettle < 0 || l.checksWait < 0 {
 		return profile.Limits{}, errors.New("limits cannot be negative")
 	}
 	o := profile.Limits{
-		MaxRounds: l.maxRounds, BlockOn: l.blockOn, MaxCheckFixes: l.maxCheckFixes, MaxTasks: l.maxTasks,
+		MaxRounds: l.maxRounds, BlockOn: l.blockOn, FullReviews: l.fullReviews, MaxCheckFixes: l.maxCheckFixes, MaxTasks: l.maxTasks,
 		ChecksSettle: profile.Duration(l.checksSettle), ChecksWait: profile.Duration(l.checksWait),
 	}
 	return o, o.Validate()

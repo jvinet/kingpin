@@ -143,7 +143,7 @@ off a terminal), where `/takeover` and `/cancel` replace the `:` commands.
 |---|---|
 | `:round 2`, `:turn 3`, `:brief 1` | Jump directly to a round, turn, or brief |
 | `:takeover` | Open the lead's live session in its own harness until you exit |
-| `:fix [ids\|severity\|none]` | After ready: reopen for findings below the gate (e.g. `:fix R2-F3`, `:fix low`, `:fix`, `:fix none`), an optional extra request, or a base-branch conflict; pushes and re-reviews (`esc` cancels) |
+| `:fix [ids\|severity\|none]` | After ready: reopen for findings that did not block (e.g. `:fix R2-F3`, `:fix low`, `:fix`, `:fix none`), an optional extra request, or a base-branch conflict; pushes and re-reviews (`esc` cancels) |
 | `:merge` | After ready: confirm and merge using your GitHub default method, only while HEAD still matches the reviewed commit and has no conflicts. Never bypasses branch protection; deletes a `ship` branch (`watch` prints `gh pr merge` instead) |
 | `:resume [rounds]` | Continue a stopped run in place (`:resume 5` raises `--max-rounds`; at the round limit, bare `:resume` adds 1 round; a queued message goes to the lead's next turn) |
 | `:cancel` / `:q` | Abandon the run / detach and leave the run resumable |
@@ -262,6 +262,7 @@ used.
 |---|---|---|
 | `max_rounds` | `3` | Stop after this many reviews without a ready verdict. |
 | `block_on` | `med` | Lowest finding severity that blocks a ready verdict: `high`, `med`, or `low`. |
+| `full_reviews` | `2` | Reviews in which every finding at or above `block_on` blocks. In a later round, a new finding that is only a missing test, on code the previous round's review read, does not block; it is reported as a finding below the gate is. A value at or above `max_rounds` makes every review a full one. |
 | `max_check_fixes` | `2` | Stop if checks still fail, or the PR still conflicts with its base branch, after this many consecutive fixes. |
 | `max_tasks` | `20` | Stop after this many delegations to the sidekick. |
 | `checks_settle` | `60s` | After a push, how long to wait for the first check and GitHub's conflict status. If none appear, counts as no checks / merging cleanly. |

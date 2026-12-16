@@ -47,7 +47,10 @@ type Input struct {
 	HeadSHA  string
 	Reviewer string
 	BlockOn  string
-	Previous []Finding
+	// FullReviews is the run's --full-reviews, named in the reason a finding
+	// does not block.
+	FullReviews int
+	Previous    []Finding
 }
 
 // RenderReview renders the round's review comment.
@@ -59,8 +62,12 @@ func RenderReview(in Input) string {
 		b.WriteString("No findings.\n")
 	}
 	for _, f := range in.Rev.Findings {
+		exempt := f.Exempt && Blocks(f.Severity, in.BlockOn)
 		id := f.ID
-		if f.Previous != "" {
+		switch {
+		case exempt:
+			id += ", does not block"
+		case f.Previous != "":
 			id += ", was " + f.Previous
 		}
 		fmt.Fprintf(&b, "- **[%s]** `%s` (%s): %s", f.Severity, f.Where(), id, cell(f.What, false))
@@ -68,6 +75,9 @@ func RenderReview(in Input) string {
 			if strings.TrimSpace(part[1]) != "" {
 				fmt.Fprintf(&b, " %s: %s", part[0], cell(part[1], false))
 			}
+		}
+		if exempt {
+			fmt.Fprintf(&b, " Does not block: it is only a missing test, on code that round %d's review read, and round %d is past --full-reviews %d.", in.Round-1, in.Round, in.FullReviews)
 		}
 		b.WriteString("\n")
 	}
@@ -137,6 +147,10 @@ func RenderReview(in Input) string {
 		b.WriteString(": " + strings.Join(why, "; "))
 	}
 	b.WriteString(".\n")
+	if n := len(in.Verdict.Exempt); n > 0 {
+		fmt.Fprintf(&b, "%d finding(s) rank %s and do not block: each is only a missing test, on code that round %d's review read, and round %d is past --full-reviews %d.\n",
+			n, GateNames(in.BlockOn), in.Round-1, in.Round, in.FullReviews)
+	}
 	footer := fmt.Sprintf("\nReviewed by %s in a fresh session, at `%s`.\n", in.Reviewer, short(in.HeadSHA))
 	if notes := strings.TrimSpace(in.Rev.Notes); notes != "" {
 		room := MaxComment - b.Len() - len(footer) - 200

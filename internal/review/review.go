@@ -72,7 +72,20 @@ type Finding struct {
 	Consequence string `json:"consequence,omitempty"`
 	Evidence    string `json:"evidence,omitempty"`
 	Previous    string `json:"previous,omitempty"` // the earlier finding this re-lists
+	// MissingTest: the reviewer says the finding is only that no test fails when
+	// a path is broken, in code that does what the issue, the PR's description
+	// and the code's comments say. Such a finding is the finding of at least one
+	// untested path.
+	MissingTest bool `json:"missing_test,omitempty"`
+	// Exempt: the full_reviews rule keeps the finding from blocking. kingpin
+	// sets it as it records the review; Check clears what a reviewer gave.
+	Exempt bool `json:"exempt,omitempty"`
 }
+
+// Blocks reports whether the finding blocks a ready verdict under the gate
+// blockOn: a finding at or above the gate does, unless the full_reviews rule
+// exempts it.
+func (f Finding) Blocks(blockOn string) bool { return !f.Exempt && Blocks(f.Severity, blockOn) }
 
 // Where is `path:line`.
 func (f Finding) Where() string {
@@ -138,7 +151,11 @@ type Reviewed struct {
 	// count in its place.
 	Untested []Untested `json:"untested_paths"`
 	Previous []Ledger   `json:"previous,omitempty"`
-	Notes    string     `json:"-"` // the reply's text: the reviewer's notes on its passes
+	// Commit is the commit the review read. kingpin records it with the review;
+	// Check clears what a reviewer gave. "" in a review recorded before
+	// 2026-12-16.
+	Commit string `json:"commit,omitempty"`
+	Notes  string `json:"-"` // the reply's text: the reviewer's notes on its passes
 }
 
 // FindingOf returns the finding an untested path is, and false when it is
@@ -171,11 +188,25 @@ func (r *Reviewed) Tally() map[string]int {
 	return t
 }
 
-// Blocking returns the findings at or above the gate.
+// Blocking returns the findings that block: those at or above the gate that
+// the full_reviews rule does not exempt.
 func (r *Reviewed) Blocking(blockOn string) []Finding {
 	var out []Finding
 	for _, f := range r.Findings {
-		if Blocks(f.Severity, blockOn) {
+		if f.Blocks(blockOn) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// Exempt returns the findings at or above the gate that the full_reviews rule
+// keeps from blocking. A finding below the gate is not in this list: it would
+// not block anyway.
+func (r *Reviewed) Exempt(blockOn string) []Finding {
+	var out []Finding
+	for _, f := range r.Findings {
+		if f.Exempt && Blocks(f.Severity, blockOn) {
 			out = append(out, f)
 		}
 	}
@@ -199,6 +230,7 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 	}
 	shape := r.Decode(rev)
 	rev.Notes = r.Text
+	rev.Commit = ""
 	p := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
 	w := func(format string, a ...any) { warnings = append(warnings, fmt.Sprintf(format, a...)) }
 
@@ -235,6 +267,7 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 			p("findings[%d] (%s): name the trigger and the consequence; drop a finding you cannot trigger", n, f.Severity)
 		}
 		f.ID = fmt.Sprintf("R%d-F%d", c.Round, n)
+		f.Exempt = false
 	}
 
 	covered := map[string]int{}
@@ -296,6 +329,23 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 			p(`untested_paths[%d]: neither a finding nor a reason: give the number of its finding in findings, counting from 1, in "finding", or say in "why" why it is not a finding`, n)
 		}
 	}
+	for i, f := range rev.Findings {
+		if !f.MissingTest {
+			continue
+		}
+		n := i + 1
+		named := false
+		for _, u := range rev.Untested {
+			if u.Finding == n {
+				named = true
+				break
+			}
+		}
+		if !named {
+			listed := order[i] + 1
+			p(`findings[%d] (%s) has "missing_test" set, and no entry of untested_paths names it: give its untested path an entry with "finding": %d, or leave missing_test out`, listed, f.Where(), listed)
+		}
+	}
 	if rev.ClaimsWrong == nil {
 		w("claims_wrong is missing")
 	}
@@ -331,6 +381,9 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 
 var lineSuffix = regexp.MustCompile(`:\d+(-\d+)?$`)
 
+// FilePath reads `path:12`, `./path` or a path in backticks as the file it names.
+func FilePath(p string) string { return normPath(p) }
+
 // normPath reads `path:12` as the file it names.
 func normPath(p string) string {
 	p = strings.TrimSpace(strings.Trim(p, "`*_"))
@@ -362,14 +415,17 @@ func (c CheckRun) Failed() bool { return c.Bucket == BucketFail || c.Bucket == B
 func (c CheckRun) Pending() bool { return c.Bucket == BucketPending }
 
 // Verdict is the round's outcome, computed by kingpin, never taken from the
-// reviewer: ready when no finding is at or above the gate, every check on
+// reviewer: ready when no finding blocks (Finding.Blocks), every check on
 // the reviewed commit has passed or been skipped, and the pull request merges
 // cleanly into its base branch.
 type Verdict struct {
 	Ready    bool
 	Blocking []Finding
-	Failing  []CheckRun
-	Pending  []CheckRun
+	// Exempt is the findings at or above the gate that the full_reviews rule
+	// kept from blocking.
+	Exempt  []Finding
+	Failing []CheckRun
+	Pending []CheckRun
 	// Conflict is the commit of the base branch that the pull request
 	// conflicts with, or "".
 	Conflict string
@@ -386,7 +442,7 @@ func (v Verdict) WithConflict(base string) Verdict {
 
 // Decide computes the verdict.
 func Decide(rev *Reviewed, checks []CheckRun, blockOn string) Verdict {
-	v := Verdict{Blocking: rev.Blocking(blockOn)}
+	v := Verdict{Blocking: rev.Blocking(blockOn), Exempt: rev.Exempt(blockOn)}
 	for _, c := range checks {
 		switch {
 		case c.Failed():

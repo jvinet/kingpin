@@ -165,8 +165,8 @@ findings. Do not propose changes to code the diff does not touch.
 	b.WriteString(SeverityRules)
 	fmt.Fprintf(&b, `
 
-kingpin decides the verdict from your findings: a finding ranked %s blocks
-the merge.
+kingpin decides the verdict from your findings: only a finding ranked %s
+blocks the merge.
 
 ## Your reply
 
@@ -210,6 +210,14 @@ Then end your reply with the status block, the last thing in the reply:
 		map[bool]string{true: `,
   "previous": [{"id": "R1-F1", "state": "fixed"}, {"id": "R1-F2", "state": "still_open"}]`, false: ""}[len(in.Previous) > 0],
 		len(in.Files))
+	b.WriteString(`- missing_test: set "missing_test": true on a finding that is only a missing
+  test: the code does what the issue, the pull request's description and the
+  code's own comments say it does, and the finding is that no test fails when
+  the path is broken. Leave it out when the finding also names wrong behavior,
+  or behavior one of those texts denies: a bug on an untested path is a bug. A
+  finding with missing_test is the finding of at least one entry of
+  untested_paths.
+`)
 	if len(in.Previous) > 0 {
 		b.WriteString("- previous: one entry for each finding the Ledger pass lists above.\n")
 	}
@@ -242,23 +250,25 @@ func RetryPrompt(problems []string) string {
 func FixRules(base, blockOn string) string {
 	return fixRules(base,
 		"A rejection does not close a finding: if\n  the next reviewer still finds the problem in the code, it blocks again.",
-		fmt.Sprintf(`- Findings ranked below %s: fix them only when the fix is a text-only edit (a
-  comment, docstring, doc or message) or a test. Leave the ones that would
-  change behavior or structure alone: they are for a person to decide.`, GateNames(blockOn)))
+		fmt.Sprintf(`- Findings ranked below %s, and the findings listed as not blocking: fix them
+  only when the fix is a text-only edit (a comment, docstring, doc or message)
+  or a test. Leave the ones that would change behavior or structure alone:
+  they are for a person to decide.`, GateNames(blockOn)))
 }
 
 // PickedFixRules are the rules for a fix of findings that a person picked
-// from a review whose verdict was ready, though they rank below the gate.
+// from a review whose verdict was ready, though they do not block.
 // The person has decided, so the rule that keeps a finding below the gate to
 // a text-only fix or a test gives way, and every other finding stays as it
 // is.
 func PickedFixRules(base string) string {
 	return fixRules(base,
 		"The next reviewer checks each one again\n  against the code.",
-		`- A person read the review and picked these findings, though they rank below
-  the gate. The rule that a finding below the gate gets only a text-only fix or
-  a test does not apply to them: fix each one with the change it needs. Leave
-  every other finding of the review alone: the person decided against them.`)
+		`- A person read the review and picked these findings, though they do not
+  block. The rule that a finding that does not block gets only a text-only fix
+  or a test does not apply to them: fix each one with the change it needs.
+  Leave every other finding of the review alone: the person decided against
+  them.`)
 }
 
 func fixRules(base, rejection, below string) string {

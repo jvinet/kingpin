@@ -101,6 +101,42 @@ func (r Repo) IsAncestor(ctx context.Context, a, b string) (bool, error) {
 	return false, err
 }
 
+// Blame returns the commit that last changed line n (counting from 1) of
+// path, as path is at commit. It reads the commit, not the worktree. Like
+// every git blame, it follows a file renamed whole, so a line keeps its
+// commit across the rename. It follows no line moved or copied within or
+// between files, and ignores no whitespace (no -M, -C or -w), so a moved,
+// copied or reindented line is the commit that moved, copied or reindented
+// it.
+func (r Repo) Blame(ctx context.Context, commit, path string, n int) (string, error) {
+	if n < 1 {
+		return "", fmt.Errorf("blame %s: %d is not a line number", path, n)
+	}
+	out, err := r.Run(ctx, "blame", "--porcelain", "-L", fmt.Sprintf("%d,%d", n, n), commit, "--", path)
+	if err != nil {
+		return "", err
+	}
+	firstLine, _, _ := strings.Cut(out, "\n")
+	sha, _, _ := strings.Cut(firstLine, " ")
+	if !isObjectID(sha) {
+		return "", fmt.Errorf("blame %s:%d at %s: unexpected output %q", path, n, commit, firstLine)
+	}
+	return sha, nil
+}
+
+// isObjectID reports whether s is a lowercase SHA-1 or SHA-256 object ID.
+func isObjectID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // OnBranch returns the full SHA of ref when it is a commit between base
 // (exclusive) and HEAD (inclusive).
 func (r Repo) OnBranch(ctx context.Context, base, ref string) (string, bool) {

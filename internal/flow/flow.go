@@ -117,6 +117,8 @@ type Git interface {
 	Resolve(ctx context.Context, ref string) (string, error)
 	// IsAncestor reports whether a is in b's history.
 	IsAncestor(ctx context.Context, a, b string) (bool, error)
+	// Blame returns the commit that last changed line n of path, as path is at commit.
+	Blame(ctx context.Context, commit, path string, n int) (string, error)
 }
 
 // Deps is what a loop runs against. Tests replace every field.

@@ -631,7 +631,7 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 			b.WriteString("\n")
 		}
 		fmt.Fprintf(&b, "Its verdict was ready to merge, and a person then read it and picked these\n"+
-			"findings for you to fix, though they rank below the gate (--block-on %s):\n\n", blockOn)
+			"findings for you to fix, though they do not block (--block-on %s):\n\n", blockOn)
 		for _, f := range picked {
 			b.WriteString(findingLine(f) + "\n")
 		}
@@ -646,19 +646,30 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 		b.WriteString("\n" + l.conflictBlock() + "\n")
 	}
 	var below []review.Finding
+	exemptBelow := false
 	for _, f := range rev.Findings {
-		if !review.Blocks(f.Severity, blockOn) && !slices.Contains(picked, f) {
+		if !f.Blocks(blockOn) && !slices.Contains(picked, f) {
 			below = append(below, f)
+			if f.Exempt && review.Blocks(f.Severity, blockOn) {
+				exemptBelow = true
+			}
 		}
 	}
 	if len(below) > 0 {
-		if decided {
+		switch {
+		case decided:
 			b.WriteString("\nThe person left these findings as they are. Do not fix them:\n\n")
-		} else {
+		case exemptBelow:
+			b.WriteString("\nThese findings rank below the gate, or do not block:\n\n")
+		default:
 			b.WriteString("\nThese findings rank below the gate:\n\n")
 		}
 		for _, f := range below {
-			b.WriteString(findingLine(f) + "\n")
+			line := findingLine(f)
+			if f.Exempt && review.Blocks(f.Severity, blockOn) {
+				line += fmt.Sprintf(" It does not block: it is only a missing test, on code that round %d's review read, and round %d is past --full-reviews %d.", l.st.Round-1, l.st.Round, l.fullReviews())
+			}
+			b.WriteString(line + "\n")
 		}
 	}
 	// The untested paths that are findings are above. The lead gets the rest
