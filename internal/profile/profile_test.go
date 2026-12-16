@@ -1,6 +1,7 @@
 package profile
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,17 +71,54 @@ func TestLoadAndBind(t *testing.T) {
 
 func TestLoadRejects(t *testing.T) {
 	for name, body := range map[string]string{
-		"unknown key":     "rolez:\n  lead: x\n",
-		"unknown harness": "profiles:\n  x: {harness: opencode, model: m}\n",
-		"bad effort":      "profiles:\n  x: {harness: claude, effort: extreme}\n",
-		"bad block_on":    "limits:\n  block_on: nit\n",
-		"bad duration":    "limits:\n  checks_wait: soon\n",
-		"notify string":   "notify: pigeon hook kingpin\n",
-		"notify no prog":  "notify: [\"\", hook, kingpin]\n",
+		"unknown key":           "rolez:\n  lead: x\n",
+		"unknown harness":       "profiles:\n  x: {harness: opencode, model: m}\n",
+		"bad effort":            "profiles:\n  x: {harness: claude, effort: extreme}\n",
+		"bad block_on":          "limits:\n  block_on: nit\n",
+		"negative full_reviews": "limits:\n  full_reviews: -1\n",
+		"bad duration":          "limits:\n  checks_wait: soon\n",
+		"notify string":         "notify: pigeon hook kingpin\n",
+		"notify no prog":        "notify: [\"\", hook, kingpin]\n",
 	} {
 		if _, err := Load(writeConfig(t, body)); err == nil {
 			t.Errorf("%s: Load accepted %q", name, body)
 		}
+	}
+}
+
+func TestFullReviews(t *testing.T) {
+	c, err := Load(writeConfig(t, "limits:\n  full_reviews: 4\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Limits.FullReviews != 4 {
+		t.Fatalf("loaded full_reviews %d, want 4", c.Limits.FullReviews)
+	}
+	if got := c.Limits.WithDefaults().FullReviews; got != 4 {
+		t.Errorf("WithDefaults kept %d, want 4", got)
+	}
+	for _, body := range []string{"", "limits:\n  full_reviews: 0\n"} {
+		c, err := Load(writeConfig(t, body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := c.Limits.WithDefaults().FullReviews; got != 2 {
+			t.Errorf("config %q: WithDefaults full_reviews %d, want 2", body, got)
+		}
+	}
+	l := Limits{FullReviews: 2}
+	if got := l.Override(Limits{FullReviews: 5}); got.FullReviews != 5 {
+		t.Errorf("Override(FullReviews: 5) gave %d, want 5", got.FullReviews)
+	}
+	if got := l.Override(Limits{}); got.FullReviews != 2 {
+		t.Errorf("Override(Limits{}) changed full_reviews to %d, want 2", got.FullReviews)
+	}
+	b, err := json.Marshal(Limits{FullReviews: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"full_reviews":3`) {
+		t.Errorf("JSON %s lacks \"full_reviews\":3", b)
 	}
 }
 

@@ -277,6 +277,17 @@ func TestStatusNamesTheRunByItsCode(t *testing.T) {
 	}
 }
 
+// status lists the run's full_reviews limit among its limits.
+func TestStatusShowsFullReviews(t *testing.T) {
+	d, st := statusRun(t)
+	var out strings.Builder
+	showRun(&out, d, st, console.Plain, 0)
+	want := "max-rounds 3, block-on med, full-reviews 2, max-check-fixes 2, max-tasks 20, checks-settle 1m0s, checks-wait 30m0s"
+	if !strings.Contains(out.String(), want) {
+		t.Errorf("status lacks %q:\n%s", want, out.String())
+	}
+}
+
 // The list puts the newest run first, by when each run was created and not
 // by its ID, and gives each one's code: "-" for a run made before codes.
 func TestStatusListsTheNewestRunFirst(t *testing.T) {

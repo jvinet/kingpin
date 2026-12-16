@@ -136,6 +136,17 @@ func TestCommandPages(t *testing.T) {
 	}
 }
 
+// Each command that takes the limits shows --full-reviews, with its placeholder.
+func TestFullReviewsFlagInHelp(t *testing.T) {
+	t.Setenv("KINGPIN_ROLE", "")
+	for _, name := range []string{"ship", "review", "resume"} {
+		code, out, errOut := kingpinStreams(t, "help", name)
+		if code != 0 || errOut != "" || !regexp.MustCompile(`(?m)^  --full-reviews <n>`).MatchString(out) {
+			t.Errorf("kingpin help %s: exit %d, stderr %q, lacks a line starting\"  --full-reviews <n>\":\n%s", name, code, errOut, out)
+		}
+	}
+}
+
 // A flag's own default shows; a flag whose default comes from the config,
 // whose own is the zero value, says so in its description instead.
 func TestFlagDefaults(t *testing.T) {

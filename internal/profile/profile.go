@@ -51,6 +51,7 @@ type Roles struct {
 type Limits struct {
 	MaxRounds     int      `yaml:"max_rounds" json:"max_rounds"`
 	BlockOn       string   `yaml:"block_on" json:"block_on"`
+	FullReviews   int      `yaml:"full_reviews" json:"full_reviews"`
 	MaxCheckFixes int      `yaml:"max_check_fixes" json:"max_check_fixes"`
 	MaxTasks      int      `yaml:"max_tasks" json:"max_tasks"`
 	ChecksSettle  Duration `yaml:"checks_settle" json:"checks_settle"`
@@ -61,6 +62,7 @@ type Limits struct {
 var DefaultLimits = Limits{
 	MaxRounds:     3,
 	BlockOn:       "med",
+	FullReviews:   2,
 	MaxCheckFixes: 2,
 	MaxTasks:      20,
 	ChecksSettle:  Duration(60 * time.Second),
@@ -79,6 +81,9 @@ func (l Limits) WithDefaults() Limits {
 	}
 	if l.BlockOn != "" {
 		d.BlockOn = l.BlockOn
+	}
+	if l.FullReviews > 0 {
+		d.FullReviews = l.FullReviews
 	}
 	if l.MaxCheckFixes > 0 {
 		d.MaxCheckFixes = l.MaxCheckFixes
@@ -103,6 +108,9 @@ func (l Limits) Override(o Limits) Limits {
 	if o.BlockOn != "" {
 		l.BlockOn = o.BlockOn
 	}
+	if o.FullReviews > 0 {
+		l.FullReviews = o.FullReviews
+	}
 	if o.MaxCheckFixes > 0 {
 		l.MaxCheckFixes = o.MaxCheckFixes
 	}
@@ -123,7 +131,7 @@ func (l Limits) Validate() error {
 	if l.BlockOn != "" && !slices.Contains(BlockOnValues, l.BlockOn) {
 		return fmt.Errorf("block_on %q is not one of %v", l.BlockOn, BlockOnValues)
 	}
-	if l.MaxRounds < 0 || l.MaxCheckFixes < 0 || l.MaxTasks < 0 {
+	if l.MaxRounds < 0 || l.FullReviews < 0 || l.MaxCheckFixes < 0 || l.MaxTasks < 0 {
 		return errors.New("limits cannot be negative")
 	}
 	return nil

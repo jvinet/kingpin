@@ -66,6 +66,7 @@ var placeholders = map[string]string{
 	"prompts":         "set",
 	"max-rounds":      "n",
 	"block-on":        "severity",
+	"full-reviews":    "n",
 	"max-check-fixes": "n",
 	"max-tasks":       "n",
 	"checks-settle":   "duration",
@@ -94,7 +95,7 @@ var (
 			"terminal, on one whose $TERM is dumb or unset, or with --plain, it " +
 			"prints one line per event and reads lines at a prompt.",
 	}
-	limitFlagNames = []string{"max-rounds", "block-on", "max-check-fixes", "max-tasks", "checks-settle", "checks-wait", "unattended"}
+	limitFlagNames = []string{"max-rounds", "block-on", "full-reviews", "max-check-fixes", "max-tasks", "checks-settle", "checks-wait", "unattended"}
 	limitsGroup    = group{
 		title: "Limits",
 		flags: limitFlagNames,

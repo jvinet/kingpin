@@ -12,20 +12,30 @@ import (
 	"github.com/jvinet/kingpin/internal/run"
 )
 
-// shipToTheRoundLimit ships a local issue whose first review finds a med,
-// at --max-rounds 1, so the run stops after that review. It returns the run
-// and what kingpin printed.
-func shipToTheRoundLimit(t *testing.T) (*run.Dir, *run.State, int, string) {
+// shipLocalIssue ships a local issue whose first review finds a med, with
+// extraArgs added to the command line. It returns the run and what kingpin
+// printed.
+func shipLocalIssue(t *testing.T, extraArgs ...string) (*run.Dir, *run.State, int, string) {
 	t.Helper()
 	t.Setenv("FAKE_MED", "1")
 	issue := filepath.Join(t.TempDir(), "issue.md")
 	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet",
-		"--checks-settle", "5s", "--max-rounds", "1")
+	args := []string{"ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet",
+		"--checks-settle", "5s"}
+	args = append(args, extraArgs...)
+	code, out := kingpin(t, args...)
 	dir, st := onlyRun(t)
 	return dir, st, code, out
+}
+
+// shipToTheRoundLimit ships a local issue whose first review finds a med,
+// at --max-rounds 1, so the run stops after that review. It returns the run
+// and what kingpin printed.
+func shipToTheRoundLimit(t *testing.T) (*run.Dir, *run.State, int, string) {
+	t.Helper()
+	return shipLocalIssue(t, "--max-rounds", "1")
 }
 
 // A run that stops at --max-rounds names the --max-rounds that goes on, as
@@ -39,6 +49,9 @@ func TestResumeAfterTheRoundLimit(t *testing.T) {
 		"kingpin resume --run " + st.Code + " --max-rounds 2 goes on with it.\n"
 	if code != 1 || !strings.Contains(out, stopped) {
 		t.Fatalf("ship: exit %d, want 1 and\n%s\ngot:\n%s", code, stopped, out)
+	}
+	if st.Limits.FullReviews != 2 {
+		t.Errorf("ship without --full-reviews: full_reviews %d, want 2", st.Limits.FullReviews)
 	}
 	if code, out := kingpin(t, "status", "--run", st.Code); code != 0 ||
 		!strings.Contains(out, "No loop is running: kingpin resume --run "+st.Code+" --max-rounds 2 goes on.") {
@@ -54,6 +67,71 @@ func TestResumeAfterTheRoundLimit(t *testing.T) {
 	}
 	if code != 0 || st.Status != run.Ended || !st.Ready || st.Round != 2 {
 		t.Fatalf("resume --max-rounds 2: exit %d, %s, ready %v, round %d:\n%s", code, st.Status, st.Ready, st.Round, out)
+	}
+}
+
+// --full-reviews sets the limit at ship and changes it on resume.
+func TestFullReviewsFlag(t *testing.T) {
+	newEnv(t)
+	dir, st, code, out := shipLocalIssue(t, "--max-rounds", "1", "--full-reviews", "3")
+	if code != 1 {
+		t.Fatalf("ship: exit %d:\n%s", code, out)
+	}
+	if st.Limits.FullReviews != 3 {
+		t.Fatalf("ship: full_reviews %d, want 3", st.Limits.FullReviews)
+	}
+	code, out = kingpin(t, "resume", "--run", st.Code, "--max-rounds", "2", "--full-reviews", "5")
+	if code != 0 {
+		t.Fatalf("resume: exit %d:\n%s", code, out)
+	}
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Limits.FullReviews != 5 {
+		t.Errorf("after resume: full_reviews %d, want 5", st.Limits.FullReviews)
+	}
+}
+
+// limits() refuses a negative --full-reviews before validating the other
+// limits.
+func TestLimitFlagsRefuseNegativeFullReviews(t *testing.T) {
+	lf := limitFlags{fullReviews: -1, blockOn: "nit"}
+	if _, err := lf.limits(); err == nil || err.Error() != "limits cannot be negative" {
+		t.Errorf("limits(): %v, want limits cannot be negative", err)
+	}
+}
+
+// A negative --full-reviews is refused on ship, which creates no run, and on
+// resume, which leaves the run's limits as they were.
+func TestNegativeFullReviewsFlag(t *testing.T) {
+	newEnv(t)
+	issue := filepath.Join(t.TempDir(), "issue.md")
+	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := kingpinStreams(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet", "--full-reviews", "-1")
+	if code != 1 || stdout != "" || stderr != "kingpin ship: limits cannot be negative\n" {
+		t.Fatalf("ship --full-reviews -1: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	if ids, err := run.List(run.Root()); err != nil || len(ids) != 0 {
+		t.Fatalf("ship --full-reviews -1 created runs: %v, %v", ids, err)
+	}
+	dir, st, code, out := shipToTheRoundLimit(t)
+	if code != 1 {
+		t.Fatalf("ship: exit %d:\n%s", code, out)
+	}
+	before := st.Limits
+	code, stdout, stderr = kingpinStreams(t, "resume", "--run", st.Code, "--full-reviews", "-1")
+	if code != 1 || stdout != "" || stderr != "kingpin resume: limits cannot be negative\n" {
+		t.Fatalf("resume --full-reviews -1: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Limits != before {
+		t.Errorf("a refused resume changed the limits: %+v, want %+v", st.Limits, before)
 	}
 }
 
