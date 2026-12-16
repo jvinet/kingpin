@@ -820,6 +820,58 @@ func TestAPersonCanPickAnExemptFinding(t *testing.T) {
 	})
 }
 
+// A reopen lists an exempt finding the person did not pick under the person's
+// heading, not with the findings below the gate.
+func TestAReopenListsAnUnpickedExemptFindingAsLeftAlone(t *testing.T) {
+	low := review.Finding{Severity: "low", Path: "b.go", Line: 2, What: "a stale comment", Trigger: "reading it", Consequence: "a wrong belief"}
+	for _, c := range []struct {
+		name    string
+		picks   []string
+		request string
+		mark    string
+	}{
+		{name: "picked another finding", picks: SplitPicks("R2-F2"), mark: "findings for you to fix"},
+		{name: "a request alone", picks: SplitPicks("none"), request: "rename the helper", mark: "## Step: do what a person asked (round 2)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.gh.checksFor = passing
+				X := sha("feat: implement X")
+				w.agent.findings = map[int][]review.Finding{2: {candidateFinding(), low}}
+				w.agent.untested = map[int][]review.Untested{2: candidateUntested()}
+				w.repo.blame = map[string]string{"a.go:7": X}
+				d := w.newRun(func(st *run.State) { st.Limits.FullReviews = 1 })
+				st := mustLoop(t, w, d)
+				if st.Status != run.Ended || !st.Ready || st.Round != 2 {
+					t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+				}
+				rev := roundFindings(t, d, 2)
+				if len(rev.Findings) != 2 || rev.Findings[0].ID != "R2-F1" || rev.Findings[0].Severity != "med" ||
+					rev.Findings[1].ID != "R2-F2" || rev.Findings[1].Severity != "low" {
+					t.Fatalf("round 2 findings = %+v, want med R2-F1 and low R2-F2", rev.Findings)
+				}
+				if !rev.Findings[0].Exempt {
+					t.Fatal("R2-F1 is not exempt")
+				}
+				if _, err := Reopen(t.Context(), d, st, w.deps(), c.picks, c.request); err != nil {
+					t.Fatal(err)
+				}
+				if st = mustLoop(t, w, d); st.Status != run.Ended || !st.Ready || st.Round != 3 {
+					t.Fatalf("after the reopen: %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+				}
+				fix := leadPrompt(t, w, c.mark)
+				if want := "\nThe person left these findings as they are. Do not fix them:\n\n- R2-F1 [med] `a.go:7`"; !strings.Contains(fix, want) {
+					t.Errorf("the fix prompt lacks %q:\n%s", want, fix)
+				}
+				if strings.Contains(fix, "or do not block") {
+					t.Errorf("the fix prompt says findings do not block:\n%s", fix)
+				}
+			})
+		})
+	}
+}
+
 // A full_reviews limit at or above max_rounds makes every review a full one:
 // no git call, and the missing test blocks.
 func TestFullReviewsAtOrAboveMaxRoundsKeepsEveryRoundFull(t *testing.T) {
