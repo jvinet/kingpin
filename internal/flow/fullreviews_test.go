@@ -422,6 +422,136 @@ func TestWhenKingpinCannotTellAFindingBlocks(t *testing.T) {
 	}
 }
 
+// An exempt finding is below the gate in the fix: listed with the findings
+// below the gate, saying why it is there; the next ledger leaves it out.
+func TestAnExemptFindingIsBelowTheGateInTheFix(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		X := sha("feat: implement X")
+		b, c := bugFinding(), candidateFinding()
+		untested := candidateUntested()
+		untested[0].Finding = 2
+		w.agent.findings = map[int][]review.Finding{2: {b, c}}
+		w.agent.untested = map[int][]review.Untested{2: untested}
+		w.repo.blame = map[string]string{"a.go:7": X}
+		d := w.newRun(func(st *run.State) {
+			st.Limits.FullReviews = 1
+			st.Limits.MaxRounds = 3
+		})
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		rev := roundFindings(t, d, 2)
+		if len(rev.Findings) != 2 || rev.Findings[0].ID != "R2-F1" || rev.Findings[0].Exempt ||
+			rev.Findings[1].ID != "R2-F2" || !rev.Findings[1].Exempt {
+			t.Fatalf("round 2 findings = %+v, want R2-F1 blocking and R2-F2 exempt", rev.Findings)
+		}
+		const wantVerdict = "round 2: needs-work (1 finding blocking, 1 not blocking after --full-reviews 1; checks: 1 pass)"
+		if got := verdictText(t, d, "round 2:"); got != wantVerdict {
+			t.Errorf("round 2 verdict = %q, want %q", got, wantVerdict)
+		}
+		fix := leadPrompt(t, w, "## Step: fix the review's findings (round 2)")
+		for _, want := range []string{
+			"block the merge:\n\n- R2-F1 [med] `b.go:2`: off by one",
+			"\nThese findings rank below the gate, or do not block:\n\n- R2-F2 [med] `a.go:7`: " + c.What +
+				" Trigger: " + c.Trigger + " Consequence: " + c.Consequence +
+				" It does not block: it is only a missing test, on code that round 1's review read, and round 2 is past --full-reviews 1.\n",
+			review.FixRules("origin/main", "med"),
+		} {
+			if !strings.Contains(fix, want) {
+				t.Errorf("round 2's fix prompt lacks %q:\n%s", want, fix)
+			}
+		}
+		if !slices.ContainsFunc(eventsOf(t, d, KindTurn), func(e harness.Event) bool {
+			return e.Role == profile.Lead && e.Text == "fix round 2's findings (R2-F1), and end with fixed"
+		}) {
+			t.Error("no lead turn is for fixing only R2-F1")
+		}
+		if slices.ContainsFunc(w.prompts[profile.Lead], func(p string) bool {
+			return strings.Contains(p, "R2-F1, R2-F2")
+		}) {
+			t.Error("a lead prompt names both R2-F1 and R2-F2")
+		}
+		reviewer3 := w.prompts[profile.Reviewer][2]
+		i := strings.Index(reviewer3, "**Ledger.**")
+		if i < 0 {
+			t.Fatalf("round 3's reviewer prompt has no ledger:\n%s", reviewer3)
+		}
+		ledger := reviewer3[i:]
+		if !strings.Contains(ledger, "R2-F1 [med]") || strings.Contains(ledger, "R2-F2") {
+			t.Errorf("round 3's ledger:\n%s", ledger)
+		}
+	})
+}
+
+// After a ready verdict, a person can pick an exempt finding: the fix prompt
+// says it does not block, and the next review's ledger checks it.
+func TestAPersonCanPickAnExemptFinding(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		X := sha("feat: implement X")
+		w.agent.findings = map[int][]review.Finding{2: {candidateFinding()}}
+		w.agent.untested = map[int][]review.Untested{2: candidateUntested()}
+		w.repo.blame = map[string]string{"a.go:7": X}
+		d := w.newRun(func(st *run.State) { st.Limits.FullReviews = 1 })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 2 {
+			t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		rev := roundFindings(t, d, 2)
+		if len(rev.Findings) != 1 || rev.Findings[0].ID != "R2-F1" || !rev.Findings[0].Exempt {
+			t.Fatalf("round 2 findings = %+v, want R2-F1 exempt", rev.Findings)
+		}
+		picked, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("R2-F1"), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ids(picked.Picked); !slices.Equal(got, []string{"R2-F1"}) {
+			t.Errorf("picked = %v, want [R2-F1]", got)
+		}
+		re := eventsOf(t, d, KindReopened)
+		if len(re) != 1 || !strings.Contains(re[0].Text, "picked R2-F1 [med] from round 2's review, which did not block (--block-on med)") {
+			t.Errorf("reopen events = %+v", re)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("after the picked fix: %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		fix := leadPrompt(t, w, "findings for you to fix")
+		for _, want := range []string{
+			"picked these\nfindings for you to fix, though they do not block (--block-on med):\n\n- R2-F1 [med] `a.go:7`",
+			review.PickedFixRules("origin/main"),
+		} {
+			if !strings.Contains(fix, want) {
+				t.Errorf("the fix prompt lacks %q:\n%s", want, fix)
+			}
+		}
+		if strings.Contains(fix, "block the merge") {
+			t.Errorf("the picked fix prompt says findings block the merge:\n%s", fix)
+		}
+		reviewer3 := w.prompts[profile.Reviewer][2]
+		i := strings.Index(reviewer3, "**Ledger.**")
+		if i < 0 {
+			t.Fatalf("round 3's reviewer prompt has no ledger:\n%s", reviewer3)
+		}
+		if !strings.Contains(reviewer3[i:], "R2-F1 [med]") {
+			t.Errorf("round 3's ledger lacks R2-F1:\n%s", reviewer3[i:])
+		}
+		var comment string
+		for _, c := range w.gh.comments {
+			if strings.Contains(c.Body, "round=2 kind=fix-") {
+				comment = c.Body
+			}
+		}
+		if !strings.Contains(comment, "| R2-F1 | fixed in") {
+			t.Errorf("round 2's fix comment:\n%s", comment)
+		}
+	})
+}
+
 // A full_reviews limit at or above max_rounds makes every review a full one:
 // no git call, and the missing test blocks.
 func TestFullReviewsAtOrAboveMaxRoundsKeepsEveryRoundFull(t *testing.T) {

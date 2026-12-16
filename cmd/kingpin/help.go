@@ -157,7 +157,7 @@ var pages = map[string]page{
 			"that stopped at --max-rounds goes on only with a higher --max-rounds: " +
 			"with the same one, it reads the same review and stops again.\n\n" +
 			"After a ready verdict, --fix reopens the run, and its lead fixes findings " +
-			"of the last review that rank below the gate: <findings> is a list of " +
+			"of the last review, which did not block: <findings> is a list of " +
 			"finding IDs, such as R2-F3, and severities, such as low or nit, or all, " +
 			"or none. --message says what else the lead is to do, and the lead " +
 			"answers for it. When the PR now conflicts with its base branch, the lead " +

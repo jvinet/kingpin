@@ -215,7 +215,7 @@ type State struct {
 	// one's brief, and the step does not end while one is left.
 	OpenPieces []int `json:"open_pieces,omitempty"`
 	// Picked are the findings, by their IDs, that a person picked from a
-	// ready review for the lead to fix, though they rank below the gate:
+	// ready review for the lead to fix, though they do not block:
 	// `kingpin resume --fix`, or :fix in the view. An ID names its round, so
 	// they count only in the fix of that round and in the next review's
 	// ledger.

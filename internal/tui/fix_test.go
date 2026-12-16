@@ -205,7 +205,7 @@ func TestFixRefuses(t *testing.T) {
 func TestTheTimelineShowsAReopen(t *testing.T) {
 	f := newFixture(t).shipRun().lowFindings()
 	f.in(flow.StepFix, 2)
-	f.log(harness.Event{Kind: flow.KindReopened, Text: "a person picked R2-F1 [low] and R2-F2 [nit] from round 2's review, below --block-on med, for the lead to fix"})
+	f.log(harness.Event{Kind: flow.KindReopened, Text: "a person picked R2-F1 [low] and R2-F2 [nit] from round 2's review, which did not block (--block-on med), for the lead to fix"})
 	f.log(harness.Event{Kind: flow.KindLoop, Text: "loop started (pid 7) at step fix, round 2"})
 	f.st.Status, f.st.Ready = run.Running, false
 	f.save()

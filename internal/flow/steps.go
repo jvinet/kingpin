@@ -1177,7 +1177,7 @@ func (l *Loop) previousFixed(round int) []review.Finding {
 	}
 	var out []review.Finding
 	for _, f := range prev.Findings {
-		if review.Blocks(f.Severity, l.st.Limits.BlockOn) || slices.Contains(l.st.Picked, f.ID) {
+		if f.Blocks(l.st.Limits.BlockOn) || slices.Contains(l.st.Picked, f.ID) {
 			out = append(out, f)
 		}
 	}
