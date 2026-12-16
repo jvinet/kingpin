@@ -37,6 +37,11 @@ func HasMarker(body, run string, round int, kind string) bool {
 	return false
 }
 
+// Marked reports whether body carries the marker of any kingpin run.
+func Marked(body string) bool {
+	return markerRE.MatchString(body)
+}
+
 // Input is what a review comment is rendered from.
 type Input struct {
 	Run      string

@@ -1036,6 +1036,114 @@ records what GitHub did. `kingpin watch` runs no loop, so there `:merge` shows t
 nothing. The line console exits when its loop returns, so after `--plain`, that
 command is the way too.
 
+### Colleagues' comments
+
+kingpin acts on its own reviewer's findings only, but colleagues review on GitHub
+too: a question on a changed line, a comment in the conversation, or a review that
+requests changes. A pull request can be ready by kingpin's review and still have a
+question from a teammate that nobody answered. `internal/colleagues` decides which
+of those comments are unanswered and keeps the record across reads.
+
+The evidence is three pull requests of a private repository that teammates had
+reviewed, read on 2026-12-16. One was merged with a teammate's comment on a line
+never answered and its thread never resolved; that teammate's review was an
+approval with a summary of 1,419 characters. One, which a kingpin run had opened,
+had three reviews that requested changes, from two teammates, with all their
+findings in summaries of 1,077 to 5,027 characters and none on a line; the first
+had been up for 43 hours when the person answered, in two comments in the
+conversation, and GitHub still reported the requests for changes after that. One
+had a review that requested changes, with a summary of 3,736 characters and three
+comments on lines, none answered.
+
+On each, one GraphQL query returned everything, for 1 of the 5,000 points an hour
+GitHub allows. GitHub marked the teammates and the person `MEMBER`; a CI bot's
+comments had an author of type `Bot` and the association `NONE`.
+
+Measured the same day on public pull requests: in 2 of the first 100 threads of a
+236-thread one, the order the comments were published in is not the order they
+were drafted in, which is why kingpin orders by publication.
+`latestOpinionatedReviews` leaves out a review that was dismissed. GitHub gives no
+line for an outdated thread (172 of 172). 1,244 of 4,888 comment bodies had CRLF
+line ends.
+
+**Who counts.** `colleagues.Read` sorts every GitHub remark into the person, a
+colleague, or nobody. An author GitHub no longer has (`Author` nil) is nobody; a
+remark with `Mine` is the person's, before any check on its author type or
+association. A `Bot` is a colleague only when `bots` names its login, whatever its
+association, and otherwise is nobody; names match in any letter case, with or
+without a `[bot]` suffix on either side. A name in `bots` never matches a `User`,
+because anyone could register an ordinary account with an app's login. GitHub
+marked the teammates and the person `MEMBER`, and a bot's author type was `Bot`
+with association `NONE`, so association alone cannot tell a colleague's bot from a
+stranger's. Among people, `OWNER`, `MEMBER` and `COLLABORATOR` are colleagues, and
+anyone else is nobody.
+
+**What is skipped.** A remark that is minimized, or whose state is `PENDING` or
+`DISMISSED`, counts neither as a question nor as an answer. So does one of the
+person's that `review.Marked` finds: kingpin posts its comments from the person's
+account, so their markers keep them from answering anyone. A colleague's comment
+that carries a marker counts like any other. A thread comment in a draft review is
+`PENDING`, and a `DISMISSED` review no longer stands.
+
+**What is unanswered.** A thread becomes an item once a colleague has a comment in
+it that is not skipped. It is unanswered when it is not resolved and the person's
+last non-skipped comment in it is not after the colleague's last one, so a comment
+in the same second is not an answer. Its author and URL are those of the
+colleague's last comment; its place is `path:line`, or the path alone when GitHub
+gives no line, as it does for an outdated thread; and its text is every
+non-skipped comment by the person and by colleagues, ordered by `At` (a stable
+sort) with the login on a line of its own above the comment. Comments are ordered
+by publication because in 2 of the first 100 threads of a 236-thread public pull
+request the published order was not the order they were drafted in.
+
+A conversation comment is an item for each colleague's comment that is not
+skipped. A review is an item for each colleague's review that is not skipped and
+has a non-blank summary (`Body`). Both are unanswered unless the person's last
+non-skipped comment in the conversation is after them; the person's later review
+does not answer them. A request in `Opinions` stands when its state is
+`CHANGES_REQUESTED` and a colleague wrote it, whatever its minimized flag: only
+who wrote it and that state matter there. Requests are sorted by author so the
+record's wording and `Same` do not depend on GitHub's order.
+
+**IDs.** Every item keeps a number `C1`, `C2`, … across reads, held in the
+record's `IDs` map from GitHub's node ID to the number. Numbers are never reused:
+an item that is gone keeps its number in the map, so a number is never given to
+another item and an item that comes back has its own. An item already in the map
+keeps its number. New items get the next numbers above every number in the map,
+in the order they were written: a thread's is the `At` of its first colleague's
+comment, and a comment's or review's is its own `At`. A stable sort puts threads
+first, then comments, then reviews when times are equal. `Items` holds answered
+ones too, ordered by number, so a later read can show an item that was answered
+between reads.
+
+**The record.** `Record` holds `At`, when GitHub was read (zero when never),
+`Items`, `Requests`, and the `IDs` map. `colleagues.json` in the run directory
+holds it, written atomically through the run directory's `WriteJSON` so a reader
+never sees a half-written file. A missing file is an empty record, since a pull
+request not read yet has nothing to say; a file that does not parse is an error
+that names the file. `Same` compares the items and requests only, treating nil
+and empty alike and ignoring the time and the map, so a caller can tell whether
+what stands has changed between reads.
+
+The text comes from outside and no control character may reach a terminal, so
+`Read` cleans it as it makes the record. A comment's text has `\r\n` turned into
+`\n` first (1,244 of 4,888 public comment bodies had CRLF line ends), then
+control characters shown as their pictures with tabs kept, then is trimmed at
+both ends. A login, a path and a URL are made one line: a tab is a space and a
+newline is its picture, `U+240A`.
+
+**The words.** The package words the record for later surfaces: `Open` returns
+the unanswered items, `Outstanding` says whether an item is open or a request
+stands, `Label` names an item (`C1 bob internal/x.go:336`, `C2 ann's comment`,
+`C3 bob's review`), `Short` is a one-line count, `Sentence` is a sentence
+fragment naming at most its limit of items, and `Text` is an event's text with
+each open item's label, URL and words.
+
+**Accepted limits.** kingpin judges no comment by what it says, so "looks good"
+is unanswered until the person replies, and the person's last word is an answer
+whatever it says. An outsider's comment is not counted or shown. On a pull
+request someone else opened, its author is a colleague like any other.
+
 ### Watching and steering a run
 
 Workers run headless, so no harness interface shows a running turn. A person

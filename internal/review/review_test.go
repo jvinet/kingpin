@@ -445,6 +445,12 @@ func TestRenderAndMarker(t *testing.T) {
 	if !HasMarker(body, "r1", 1, KindReview) || HasMarker(body, "r1", 2, KindReview) || HasMarker(body, "r2", 1, KindReview) || HasMarker(body, "r1", 1, KindFix) {
 		t.Error("HasMarker matches the wrong run, round or kind")
 	}
+	if !Marked("prefix\n" + Marker("other", 4, KindFix) + "\nsuffix") {
+		t.Error("Marked does not find another run's marker")
+	}
+	if Marked("no marker here") || Marked("<!-- kingpin run=r1 round=1 -->") {
+		t.Error("Marked finds a marker where there is none")
+	}
 	// A review with no untested path has no list of them, and one recorded
 	// before reviews listed them has no count either.
 	rev.Untested = []Untested{}
