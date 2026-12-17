@@ -1850,6 +1850,11 @@ measured here. `kingpin review` is refused when origin is not on GitHub; when
 gh fails to answer, the error names `gh auth status --hostname <host>`. The
 banner says which way the run publishes, and why.
 
+kingpin records and shows origin's URL with its credentials removed: all of an
+http(s) URL's userinfo, which can be a token on its own, and another scheme's
+password. So a token in origin's URL reaches no banner, error, run file or
+prompt.
+
 ### Reviewing an existing PR: `kingpin review <pr>`
 
 `kingpin review <pr>` takes an existing PR through steps 5 to 8 of the loop: checks,

@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"io/fs"
 	"math"
 	"os"
 	"os/exec"
@@ -625,5 +626,76 @@ func TestShipABranchRunToReady(t *testing.T) {
 				t.Errorf("%s output names a pull request outside the banner: %q", name, line)
 			}
 		}
+	}
+}
+
+// A branch run whose origin URL carries credentials records and shows the
+// URL without them, and the token reaches no output, run file or prompt.
+func TestOriginsCredentialsAreNotRecorded(t *testing.T) {
+	e := newEnv(t)
+	const tok = "https://oauth2:glpat-SECRET@gitlab.example.com/acme/x.git"
+	const redacted = "https://gitlab.example.com/acme/x.git"
+	const secret = "glpat-SECRET"
+	sh(t, e.primary, "git", "config", "--unset", "url."+e.origin+".insteadOf")
+	sh(t, e.primary, "git", "config", "remote.origin.url", tok)
+	sh(t, e.primary, "git", "config", "url."+e.origin+".insteadOf", tok)
+	issue := filepath.Join(t.TempDir(), "issue.md")
+	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 0 {
+		claudeLog, _ := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
+		t.Fatalf("ship: exit %d:\n%s\nclaude calls:\n%s", code, out, claudeLog)
+	}
+	dir, st := onlyRun(t)
+	if st.Origin != redacted {
+		t.Errorf("run.json origin = %q, want %q", st.Origin, redacted)
+	}
+	if !strings.Contains(out, "origin ("+redacted+") is not on GitHub") {
+		t.Errorf("ship output lacks the redacted origin %q:\n%s", redacted, out)
+	}
+	if strings.Contains(out, secret) {
+		t.Errorf("ship output holds the secret:\n%s", out)
+	}
+
+	statusCode, statusOut := kingpin(t, "status", "--run", st.Code)
+	if statusCode != 0 {
+		t.Fatalf("status: exit %d:\n%s", statusCode, statusOut)
+	}
+	if strings.Contains(statusOut, secret) {
+		t.Errorf("status output holds the secret:\n%s", statusOut)
+	}
+	watchCode, watchOut := kingpin(t, "watch", "--run", st.Code, "--plain", "--no-follow")
+	if watchCode != 0 {
+		t.Fatalf("watch: exit %d:\n%s", watchCode, watchOut)
+	}
+	if strings.Contains(watchOut, secret) {
+		t.Errorf("watch output holds the secret:\n%s", watchOut)
+	}
+	if err := filepath.WalkDir(dir.Path, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(b), secret) {
+			t.Errorf("run file %s holds the secret", path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	claudeLog, err := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(claudeLog), secret) {
+		t.Errorf("claude.log holds the secret")
 	}
 }

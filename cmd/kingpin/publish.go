@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strings"
 
 	"github.com/jvinet/kingpin/internal/git"
 	"github.com/jvinet/kingpin/internal/github"
@@ -26,8 +27,49 @@ func (e usageErr) Error() string { return e.msg }
 // errNoOrigin refuses a repository with no origin.
 var errNoOrigin = errors.New("this repository has no origin: kingpin pushes the run's branch to origin, and runs without a remote are not built yet")
 
-// readOrigin returns origin's URL as configured and as git uses it, or
-// errNoOrigin.
+// redactURL removes the credentials from a URL with a scheme, as git's own
+// messages do: all of an http(s) URL's userinfo, whose user field can itself
+// be a token, and another scheme's password. A URL with no scheme, scp-like
+// or a path, is returned as it is.
+func redactURL(u string) string {
+	i := strings.Index(u, "://")
+	if i <= 0 {
+		return u
+	}
+	for j := 0; j < i; j++ {
+		b := u[j]
+		if (b < 'a' || b > 'z') && (b < 'A' || b > 'Z') && (b < '0' || b > '9') && b != '+' && b != '-' && b != '.' {
+			return u
+		}
+	}
+	rest := u[i+3:]
+	end := strings.IndexAny(rest, "/?#")
+	if end < 0 {
+		end = len(rest)
+	}
+	authority, tail := rest[:end], rest[end:]
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
+		return u
+	}
+	userinfo, host := authority[:at], authority[at+1:]
+	scheme := strings.ToLower(u[:i])
+	if scheme == "http" || scheme == "https" {
+		return u[:i+3] + host + tail
+	}
+	colon := strings.IndexByte(userinfo, ':')
+	if colon < 0 {
+		return u
+	}
+	user := userinfo[:colon]
+	if user == "" {
+		return u[:i+3] + host + tail
+	}
+	return u[:i+3] + user + "@" + host + tail
+}
+
+// readOrigin returns origin's URL as configured and as git uses it, each
+// with its credentials removed (redactURL), or errNoOrigin.
 func readOrigin(ctx context.Context, primary string) (configured, effective string, err error) {
 	configured, effective, err = git.Repo{Dir: primary}.OriginURLs(ctx)
 	if err != nil {
@@ -36,7 +78,7 @@ func readOrigin(ctx context.Context, primary string) (configured, effective stri
 	if configured == "" && effective == "" {
 		return "", "", errNoOrigin
 	}
-	return configured, effective, nil
+	return redactURL(configured), redactURL(effective), nil
 }
 
 // ghHostErr is onGitHub's error when gh fails to answer about host; its

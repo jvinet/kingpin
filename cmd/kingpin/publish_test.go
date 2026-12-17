@@ -46,6 +46,36 @@ func writeLocalIssue(t *testing.T) string {
 	return issue
 }
 
+// redactURL removes credentials from URLs with a scheme, as git's messages
+// do, and leaves other strings untouched.
+func TestRedactURL(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"https://oauth2:glpat-SECRET@gitlab.example.com/acme/x.git", "https://gitlab.example.com/acme/x.git"},
+		{"https://ghp_TOKEN@github.com/o/r.git", "https://github.com/o/r.git"},
+		{"HTTPS://u:p@Host/x", "HTTPS://Host/x"},
+		{"http://u:p@h:8080/x", "http://h:8080/x"},
+		{"https://u:p@h", "https://h"},
+		{"https://u:p@h?x=@", "https://h?x=@"},
+		{"https://a@b@h/r", "https://h/r"},
+		{"https://h/a@b", "https://h/a@b"},
+		{"https://h/x", "https://h/x"},
+		{"ssh://git@example.org/r.git", "ssh://git@example.org/r.git"},
+		{"ssh://git:pw@example.org/r.git", "ssh://git@example.org/r.git"},
+		{"ssh://:pw@h/r", "ssh://h/r"},
+		{"git+ssh://u:p@h/r", "git+ssh://u@h/r"},
+		{"git@github.com:o/r.git", "git@github.com:o/r.git"},
+		{"/srv/git/r.git", "/srv/git/r.git"},
+		{"file:///srv/r.git", "file:///srv/r.git"},
+		{"/tmp/x://u:p@h/r", "/tmp/x://u:p@h/r"},
+		{"://u:p@h/r", "://u:p@h/r"},
+		{"", ""},
+	} {
+		if got := redactURL(c.in); got != c.want {
+			t.Errorf("redactURL(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
 // --publish takes pr or branch; local has its own refusal, and anything
 // else names the value it was given.
 func TestPublishRefusesLocalAndUnknownWays(t *testing.T) {
@@ -247,6 +277,58 @@ func TestAnotherHostIsABranchRun(t *testing.T) {
 	})
 }
 
+func TestShipWayRedactsOrigin(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	const gitlabTok = "https://oauth2:glpat-SECRET@gitlab.example.com/acme/x.git"
+	const gitlabRedacted = "https://gitlab.example.com/acme/x.git"
+	const githubTok = "https://x-access-token:ghp_SECRET@github.com/o/r.git"
+	const githubRedacted = "https://github.com/o/r.git"
+	repo := func(t *testing.T, url string) string {
+		t.Helper()
+		return tempRepoWithOrigin(t, func(dir string) {
+			sh(t, dir, "git", "config", "remote.origin.url", url)
+		})
+	}
+	resetAuth := func() {
+		for _, name := range []string{"gh-auth.json", "gh-auth.exit", "gh.log"} {
+			_ = os.Remove(filepath.Join(e.fakes, name))
+		}
+	}
+	t.Run("branch", func(t *testing.T) {
+		resetAuth()
+		w, err := shipWay(ctx, repo(t, gitlabTok), "")
+		if err != nil || w.publish != run.PublishBranch || w.origin != gitlabRedacted ||
+			w.why != "origin ("+gitlabRedacted+") is not on GitHub" {
+			t.Errorf("shipWay = %+v, %v; want branch origin %s", w, err, gitlabRedacted)
+		}
+	})
+	t.Run("pr", func(t *testing.T) {
+		resetAuth()
+		w, err := shipWay(ctx, repo(t, githubTok), "")
+		if err != nil || w.publish != run.PublishPR || w.origin != githubRedacted ||
+			w.why != "origin ("+githubRedacted+") is on GitHub" {
+			t.Errorf("shipWay = %+v, %v; want pr origin %s", w, err, githubRedacted)
+		}
+	})
+	t.Run("publish pr off GitHub", func(t *testing.T) {
+		resetAuth()
+		_, err := shipWay(ctx, repo(t, gitlabTok), "pr")
+		if err == nil || !strings.Contains(err.Error(), "origin ("+gitlabRedacted+") is not on GitHub") || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("shipWay = %v; want refusal naming %s and no SECRET", err, gitlabRedacted)
+		}
+	})
+	t.Run("no gh", func(t *testing.T) {
+		resetAuth()
+		dir := repo(t, githubTok)
+		t.Setenv("PATH", noGHPath(t))
+		_, err := shipWay(ctx, dir, "")
+		if err == nil || !strings.Contains(err.Error(), "origin ("+githubRedacted+") is on GitHub, and gh is not on PATH") || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("shipWay = %v; want gh-not-on-PATH refusal naming %s and no SECRET", err, githubRedacted)
+		}
+	})
+}
+
 func TestARepositoryWithNoOriginIsRefused(t *testing.T) {
 	e := newEnv(t)
 	sh(t, e.primary, "git", "remote", "remove", "origin")
@@ -368,6 +450,20 @@ func TestReviewIsRefusedWithoutGitHub(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
 		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
 		t.Errorf("review called gh:\n%s", b)
+	}
+}
+
+// A review refusal names origin's URL with its credentials removed.
+func TestReviewRefusalHidesOriginCredentials(t *testing.T) {
+	e := newEnv(t)
+	sh(t, e.primary, "git", "config", "--unset", "url."+e.origin+".insteadOf")
+	sh(t, e.primary, "git", "config", "remote.origin.url", "https://oauth2:glpat-SECRET@gitlab.example.com/acme/x.git")
+	code, out := kingpin(t, "review", "1", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 1 || !strings.Contains(out, "origin (https://gitlab.example.com/acme/x.git) is not on GitHub") {
+		t.Errorf("review: exit %d:\n%s; want exit 1 naming the redacted origin", code, out)
+	}
+	if strings.Contains(out, "SECRET") {
+		t.Errorf("review output holds the origin's credentials:\n%s", out)
 	}
 }
 
