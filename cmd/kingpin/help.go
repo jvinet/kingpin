@@ -163,7 +163,8 @@ var pages = map[string]page{
 			"answers for it. When the PR now conflicts with its base branch, the lead " +
 			"merges the base in, and needs neither findings nor a message for that. " +
 			"The PR must be open and still at the commit that review read. A review " +
-			"of the fix follows, at the run's --block-on.",
+			"of the fix follows, at the run's --block-on: it covers the change since the " +
+			"ready verdict, and a finding on older code does not block unless it ranks high.",
 		groups: []group{
 			{title: "Run", flags: []string{"run", "message", "fix"}},
 			{title: "Limits", flags: limitFlagNames, note: "A limit flag replaces the run's limit from now on."},
