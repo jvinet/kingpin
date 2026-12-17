@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -270,6 +271,47 @@ func checkMergeDialogOnScreen(t *testing.T, a *App, end string) {
 	}
 }
 
+// checkMergeDialogButtons checks the drawn confirm dialog's title and buttons.
+func checkMergeDialogButtons(t *testing.T, a *App) {
+	t.Helper()
+	rows := screen(a)
+	title := false
+	buttons := false
+	mergeRE := regexp.MustCompile(`(^|[^A-Za-z])Merge([^A-Za-z]|$)`)
+	cancelRE := regexp.MustCompile(`(^|[^A-Za-z])Cancel([^A-Za-z]|$)`)
+	for _, r := range rows {
+		if strings.Contains(r, "<Confirm>") {
+			title = true
+		}
+		if mergeRE.MatchString(r) && cancelRE.MatchString(r) {
+			buttons = true
+		}
+	}
+	joined := strings.Join(rows, "\n")
+	if !title {
+		t.Errorf("no <Confirm> title:\n%s", joined)
+	}
+	if !buttons {
+		t.Errorf("no row with both Merge and Cancel:\n%s", joined)
+	}
+}
+
+// mergeDialogWhole reports whether the screen holds the whole merge dialog, as
+// checkMergeDialogOnScreen checks it.
+func mergeDialogWhole(a *App) bool {
+	rows := screen(a)
+	if !strings.Contains(strings.Join(rows, "\n"), "<Confirm>") {
+		return false
+	}
+	buttons := -1
+	for i, r := range rows {
+		if strings.Contains(r, "Cancel") && strings.Contains(r, "Merge") {
+			buttons = i
+		}
+	}
+	return buttons >= 0 && buttons+1 < len(rows) && strings.Contains(rows[buttons+1], "╰")
+}
+
 // :merge names colleagues' unanswered comments before it asks, and still
 // merges on yes.
 func TestMergeNamesUnansweredColleagues(t *testing.T) {
@@ -314,6 +356,19 @@ func TestMergeWithNothingOutstanding(t *testing.T) {
 	}
 }
 
+// When only a request for changes stands, the dialog names it and asks anyway.
+func TestMergeOnlyRequestOutstanding(t *testing.T) {
+	m := mergeApp(t, nil)
+	m.record = colleagues.Record{At: t0, Requests: []colleagues.Request{{Author: "carol"}}}
+	a := m.app
+	a.Update(loopDoneMsg{})
+	mergeColonAndRead(t, a)
+	want := "carol's review requests changes. Merge PR #9 into main anyway? GitHub merges it only at def4567890, the commit round 2's review read."
+	if got := a.modal.Prompt(); got != want {
+		t.Errorf("prompt:\n got %q\nwant %q", got, want)
+	}
+}
+
 // A failed read is said in one safe line, and the dialog still offers Merge.
 func TestMergeReadsColleaguesError(t *testing.T) {
 	m := mergeApp(t, nil)
@@ -339,8 +394,24 @@ func TestMergeReadsColleaguesError(t *testing.T) {
 	m2.readErr = errors.New(strings.Repeat("x", 2000))
 	a2.Update(loopDoneMsg{})
 	mergeColonAndRead(t, a2)
-	if !strings.Contains(a2.modal.Prompt(), "…") {
-		t.Errorf("a long error was not cut: %q", a2.modal.Prompt())
+	const errPrefix = "kingpin could not read the PR's reviews: "
+	const errSuffix = ". Merge PR #9 into main anyway? GitHub merges it only at def4567890, the commit round 2's review read."
+	p2 := a2.modal.Prompt()
+	if !strings.HasPrefix(p2, errPrefix) || !strings.HasSuffix(p2, errSuffix) {
+		t.Fatalf("cut prompt = %q, want prefix %q and suffix %q", p2, errPrefix, errSuffix)
+	}
+	shown := strings.TrimSuffix(strings.TrimPrefix(p2, errPrefix), errSuffix)
+	xs, ok := strings.CutSuffix(shown, "…")
+	if !ok || xs == "" || strings.Trim(xs, "x") != "" {
+		t.Fatalf("shown error = %q, want N x followed by …", shown)
+	}
+	n := len(xs)
+	if (n+1)%10 != 0 {
+		t.Errorf("shown error is %d x + … = %d cells, want a multiple of 10 cells", n, n+1)
+	}
+	wide := errPrefix + strings.Repeat("x", n+10) + "…" + errSuffix
+	if a2.dialogFits(wide) {
+		t.Errorf("the prompt with %d x plus … still fits", n+10)
 	}
 	checkMergeDialogOnScreen(t, a2, "read.")
 }
@@ -375,6 +446,23 @@ func TestMergeNamesAsManyAsFit(t *testing.T) {
 			}
 			checkMergeDialogOnScreen(t, a, "read.")
 		})
+	}
+}
+
+// When only the sentence that names no comment fits, it is shown.
+func TestMergeNamesNoCommentWhenOnlyTheCountFits(t *testing.T) {
+	m := mergeApp(t, nil)
+	m.record = mergeLongListRecord()
+	m.f.st.Base = strings.Repeat("b", 34)
+	m.f.save()
+	m.app.Update(tickMsg{})
+	a := m.app
+	a.Update(tea.WindowSizeMsg{Width: 64, Height: 20})
+	a.Update(loopDoneMsg{})
+	mergeColonAndRead(t, a)
+	want := "40 comments from colleagues are unanswered, and carol's review requests changes. Merge PR #9 into"
+	if got := a.modal.Prompt(); !strings.HasPrefix(got, want) {
+		t.Errorf("prompt = %q, want it to start with %q", got, want)
 	}
 }
 
@@ -434,11 +522,13 @@ func TestMergeDialogResizes(t *testing.T) {
 	a := m.app
 	a.Update(loopDoneMsg{})
 	mergeColonAndRead(t, a)
+	checkMergeDialogButtons(t, a)
 	press(a, "tab")
 	if !a.modal.OKFocused() {
 		t.Fatal("tab did not focus OK")
 	}
 	a.Update(tea.WindowSizeMsg{Width: 64, Height: 20})
+	checkMergeDialogButtons(t, a)
 	p := a.modal.Prompt()
 	if !strings.Contains(p, "C3 bob internal/x2.go:3, and 37 more") || strings.Contains(p, "C4 ") {
 		t.Errorf("at 64x20: %q", p)
@@ -447,6 +537,7 @@ func TestMergeDialogResizes(t *testing.T) {
 		t.Error("resize lost the OK focus")
 	}
 	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	checkMergeDialogButtons(t, a)
 	if p := a.modal.Prompt(); !strings.Contains(p, "C40 bob internal/x39.go:40") || strings.Contains(p, " more") {
 		t.Errorf("back at 120x40: %q", p)
 	}
@@ -469,6 +560,23 @@ func TestMergeDialogResizes(t *testing.T) {
 	a.Update(tea.WindowSizeMsg{Width: 64, Height: 20})
 	if a.modal.Prompt() != cancelPrompt {
 		t.Errorf("a resize changed the cancel dialog's prompt to %q", a.modal.Prompt())
+	}
+}
+
+// A failed read's prompt stays after a resize.
+func TestMergeFailedReadPersistsAcrossResize(t *testing.T) {
+	m := mergeApp(t, nil)
+	m.readErr = errors.New("gh: something went wrong")
+	a := m.app
+	a.Update(loopDoneMsg{})
+	mergeColonAndRead(t, a)
+	const prefix = "kingpin could not read the PR's reviews: "
+	if got := a.modal.Prompt(); !strings.HasPrefix(got, prefix) {
+		t.Fatalf("prompt = %q, want prefix %q", got, prefix)
+	}
+	a.Update(tea.WindowSizeMsg{Width: 64, Height: 20})
+	if got := a.modal.Prompt(); !strings.HasPrefix(got, prefix) {
+		t.Errorf("prompt after resize = %q, want prefix %q", got, prefix)
 	}
 }
 
@@ -501,6 +609,35 @@ func TestMergeWhileReading(t *testing.T) {
 	drain(a, update(a, keyMsg("n")))
 	if msg := colon(a, "fix"); msg != "" || a.mode != modeFix || !a.typing {
 		t.Errorf(":fix after no: message %q, mode %d, typing %v", msg, a.mode, a.typing)
+	}
+}
+
+// The reading, busy and outcome flashes are sticky.
+func TestMergeFlashesAreSticky(t *testing.T) {
+	m := mergeApp(t, nil)
+	m.record = mergeCommentsRecord()
+	a := m.app
+	a.Update(loopDoneMsg{})
+	msg, cmd := mergeColon(a, "")
+	if msg != "" || cmd == nil {
+		t.Fatalf(":merge: message %q, command %v", msg, cmd != nil)
+	}
+	if a.flash != "Reading colleagues' comments on the PR…" || !a.flashEnd.IsZero() {
+		t.Errorf("reading flash = %q, ends %v", a.flash, a.flashEnd)
+	}
+	press(a, "i")
+	update(a, cmd())
+	if a.flash != "Colleagues' comments are read: :merge asks again." || !a.flashEnd.IsZero() {
+		t.Errorf("busy flash = %q, ends %v", a.flash, a.flashEnd)
+	}
+	press(a, "esc")
+	msg, cmd = mergeColon(a, "")
+	if msg != "" || cmd == nil {
+		t.Fatalf("second :merge: message %q, command %v", msg, cmd != nil)
+	}
+	update(a, cmd())
+	if a.flash != a.outcome() || !a.flashEnd.IsZero() {
+		t.Errorf("outcome flash = %q, want %q, ends %v", a.flash, a.outcome(), a.flashEnd)
 	}
 }
 
@@ -716,6 +853,48 @@ func TestMergeFromTheInputLine(t *testing.T) {
 			}
 			if got := a.modal.Prompt(); !strings.HasPrefix(got, "2 comments from colleagues are unanswered") {
 				t.Errorf("prompt = %q", got)
+			}
+		})
+	}
+}
+
+// dialogFits agrees with whether the drawn dialog fits, at each size.
+func TestDialogFitsTheDrawnDialog(t *testing.T) {
+	for _, sz := range []struct {
+		width, height int
+	}{
+		{64, 20}, {80, 24}, {100, 30}, {120, 40},
+	} {
+		t.Run(fmt.Sprintf("%dx%d", sz.width, sz.height), func(t *testing.T) {
+			m := mergeApp(t, nil)
+			a := m.app
+			a.Update(tea.WindowSizeMsg{Width: sz.width, Height: sz.height})
+			a.Update(loopDoneMsg{})
+			firstBad := 0
+			sawFit, sawNot := false, false
+			for k := 1; ; k++ {
+				p := strings.Repeat("word ", k)
+				fits := a.dialogFits(p)
+				if fits {
+					sawFit = true
+				} else {
+					sawNot = true
+					if firstBad == 0 {
+						firstBad = k
+					}
+				}
+				a.ask(p, "Merge", nil)
+				drawn := mergeDialogWhole(a)
+				if drawn != fits {
+					t.Errorf("k=%d: dialogFits=%v, drawn=%v\n%s", k, fits, drawn, strings.Join(screen(a), "\n"))
+				}
+				press(a, "esc")
+				if firstBad > 0 && k >= firstBad+20 {
+					break
+				}
+			}
+			if !sawFit || !sawNot {
+				t.Errorf("fit=%v notFit=%v, want both", sawFit, sawNot)
 			}
 		})
 	}

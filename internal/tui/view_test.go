@@ -753,3 +753,15 @@ func TestTheHeaderWithoutAnIssueOrPR(t *testing.T) {
 		t.Errorf("row = %q, want %q", got, want)
 	}
 }
+
+// At width 300 the PR row is cut to the info panel's cap.
+func TestTheHeaderPanelCap(t *testing.T) {
+	f := newFixture(t).shipRun()
+	saveColleagues(t, f, outstandingColleagues())
+	f.log(harness.Event{Kind: flow.KindVerdict, Text: strings.Repeat("v", 200)})
+	a := f.app(true, 300, 40)
+	lines := a.sizeHeader()
+	if got := ansi.StringWidth(lines[1]); got != 117 {
+		t.Errorf("PR row width = %d, want 117:\n%s", got, ansi.Strip(lines[1]))
+	}
+}
