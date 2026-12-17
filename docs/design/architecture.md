@@ -1960,8 +1960,9 @@ of the base branch brought in is `"older": "base"`. The finding does not block
 (`"exempt_reopen": true`), unless it ranks `high` or re-lists an earlier finding
 (`previous` is set): then it blocks. When kingpin cannot tell, which covers a
 finding with no line (deleted lines), a line git does not know, and any git
-error, the finding blocks. kingpin warns when the rule could have kept it from
-blocking, that is when it ranks at or above `--block-on` and has no `previous`:
+error, the rule does not exempt the finding, so it blocks when it ranks at or
+above `--block-on`. kingpin warns when it ranks at or above `--block-on` and has
+no `previous`, a `high` finding included:
 `review round N: the reopen does not keep R<N>-F1 from blocking: kingpin cannot tell whether it is on code that round M's review found ready (<reason>)`. Checks and
 conflicts block as before.
 

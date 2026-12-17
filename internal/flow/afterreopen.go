@@ -98,8 +98,9 @@ func (l *Loop) scopeSince(ctx context.Context, ready review.Ready) (s *scope, wh
 // in by a merge of the base branch, is recorded as on older code, and does
 // not block unless it ranks high or re-lists an earlier finding: a review
 // found that code ready. kingpin decides it here, once, and findings.json
-// keeps it. It returns the findings it could not place, by index. They block,
-// and kingpin warns for each one that the rule could have kept from blocking.
+// keeps it. It returns the findings it could not place, by index. The rule
+// exempts none of them, and kingpin warns for each one that ranks at or above
+// the gate and has no previous, a high one included.
 func (l *Loop) exemptOlder(ctx context.Context, rev *review.Reviewed, round int, own map[string]bool) map[int]bool {
 	g, ready := l.git(), rev.Change.Ready
 	unplaced := map[int]bool{}
