@@ -952,6 +952,106 @@ func TestAReopenCannotPlaceAFinding(t *testing.T) {
 			}
 		})
 	})
+
+	changeLineBlocks := func(t *testing.T, w *world, d *run.Dir) {
+		t.Helper()
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "round 3 is needs-work, and --max-rounds is 2") {
+			t.Fatalf("status %s: %q, want round 3 needs-work", st.Status, st.Reason)
+		}
+		if ws := roundWarnings(t, d); len(ws) != 0 {
+			t.Errorf("warnings = %q, want none", ws)
+		}
+		rev := roundFindings(t, d, 3)
+		if len(rev.Findings) != 1 || rev.Findings[0].Older != "" || rev.Findings[0].ExemptReopen {
+			t.Errorf("round 3 findings = %+v, want Older empty and ExemptReopen false", rev.Findings)
+		}
+	}
+
+	t.Run("a line of the change after a place with no line", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := med("a.go", 0)
+			f.MissingTest = true
+			w, d, _ := reopenWithOlder(t, []review.Finding{f},
+				[]review.Untested{{Path: "a.go", Line: 3, What: "the guard", Finding: 1}},
+				map[string]string{"a.go:3": sha("fix: round 2")})
+			changeLineBlocks(t, w, d)
+		})
+	})
+
+	t.Run("a line of the change after a line git does not know", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := med("a.go", 3)
+			f.MissingTest = true
+			w, d, _ := reopenWithOlder(t, []review.Finding{f},
+				[]review.Untested{{Path: "a.go", Line: 5, What: "the guard", Finding: 1}},
+				map[string]string{"a.go:5": sha("fix: round 2")})
+			changeLineBlocks(t, w, d)
+		})
+	})
+
+	t.Run("a line of the change after a history error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := med("a.go", 3)
+			f.MissingTest = true
+			w, d, ready := reopenWithOlder(t, []review.Finding{f},
+				[]review.Untested{{Path: "a.go", Line: 5, What: "the guard", Finding: 1}},
+				map[string]string{"a.go:3": older, "a.go:5": sha("fix: round 2")})
+			w.repo.mu.Lock()
+			w.repo.ancestorErrFor = older + " " + ready
+			w.repo.ancestorErr = errors.New("history is unreadable")
+			w.repo.mu.Unlock()
+			changeLineBlocks(t, w, d)
+		})
+	})
+
+	t.Run("a line of the change after a base line", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			d, st := readyRun(t, w)
+			w.agent.findings = map[int][]review.Finding{2: belowTheGate[2], 3: {{
+				Severity: "med", Path: "a.go", Line: 3, What: "the finding",
+				Trigger: "an empty input", Consequence: "it panics", MissingTest: true,
+			}}}
+			w.agent.untested = map[int][]review.Untested{3: {{Path: "a.go", Line: 5, What: "the guard", Finding: 1}}}
+			w.repo.mu.Lock()
+			w.repo.blame = map[string]string{"a.go:3": mainMoved, "a.go:5": sha("fix: round 2")}
+			w.repo.mu.Unlock()
+			moveMain(w)
+			if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "Say so in the help."); err != nil {
+				t.Fatal(err)
+			}
+			changeLineBlocks(t, w, d)
+			shas := w.repo.shas()
+			iReady := slices.Index(shas, sha("fix: round 1")[:10])
+			iFix := slices.Index(shas, sha("fix: round 2")[:10])
+			if iReady < 0 || iFix <= iReady {
+				t.Fatalf("commits = %v, want fix: round 2 after the ready commit", shas)
+			}
+		})
+	})
+
+	t.Run("the last place it cannot place gives the reason", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := med("a.go", 0)
+			f.MissingTest = true
+			w, d, _ := reopenWithOlder(t, []review.Finding{f},
+				[]review.Untested{{Path: "a.go", Line: 4, What: "the guard", Finding: 1}},
+				nil)
+			st := mustLoop(t, w, d)
+			if st.Status != run.Stopped || !strings.Contains(st.Reason, "round 3 is needs-work, and --max-rounds is 2") {
+				t.Fatalf("status %s: %q, want round 3 needs-work", st.Status, st.Reason)
+			}
+			rev := roundFindings(t, d, 3)
+			if len(rev.Findings) != 1 || rev.Findings[0].Older != "" || rev.Findings[0].ExemptReopen {
+				t.Errorf("round 3 findings = %+v, want Older empty and ExemptReopen false", rev.Findings)
+			}
+			want := []string{warningText(fmt.Sprintf("fatal: no such line a.go:4 in %s", rev.Commit))}
+			if ws := roundWarnings(t, d); !slices.Equal(ws, want) {
+				t.Errorf("warnings = %q, want %q", ws, want)
+			}
+		})
+	})
 }
 
 func fullReviewsRun(t *testing.T, w *world) (*run.Dir, *run.State) {
