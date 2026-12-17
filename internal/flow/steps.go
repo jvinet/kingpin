@@ -1057,6 +1057,9 @@ func (l *Loop) review(ctx context.Context) error {
 	if n := len(v.Exempt); n > 0 {
 		text += fmt.Sprintf(", %d not blocking after --full-reviews %d", n, l.fullReviews())
 	}
+	if n := len(v.ExemptReopen); n > 0 {
+		text += fmt.Sprintf(", %d not blocking after the reopen", n)
+	}
 	text += "; checks: " + checksSummary(checks)
 	if v.Conflict != "" {
 		text += fmt.Sprintf("; conflicts with %s at %s", l.st.Base, short(v.Conflict))
@@ -1092,8 +1095,9 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 		BaseSHA: l.baseRef(), HeadSHA: l.st.Reviewed, Issue: l.issueRef(),
 		Previous: l.previousFixed(round), BlockOn: l.st.Limits.BlockOn,
 	}
-	if s := l.changeSince(ctx, round); s != nil {
-		in.Files, in.Change, in.Picked, in.Request = s.files, &s.change, s.picked, s.request
+	sc := l.changeSince(ctx, round)
+	if sc != nil {
+		in.Files, in.Change, in.Picked, in.Request = sc.files, &sc.change, sc.picked, sc.request
 	} else {
 		files, err := gh.Files(ctx, l.st.PR.Number)
 		if err != nil {
@@ -1145,6 +1149,9 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 			l.st.Branch, short(l.st.Reviewed), l.st.ReviewStatus, branch, short(head), porcelain)
 	}
 	rev.Commit, rev.Change = l.st.Reviewed, in.Change
+	if sc != nil {
+		l.exemptOlder(ctx, rev, round, sc.own)
+	}
 	l.exempt(ctx, rev, round)
 	dir := l.Dir.RoundDir(round)
 	if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte(rev.Notes), 0o600); err != nil {

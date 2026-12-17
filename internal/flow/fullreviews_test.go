@@ -470,15 +470,19 @@ func TestFullReviewsAtOrAboveMaxRoundsHoldsAfterAReopen(t *testing.T) {
 			t.Fatal(err)
 		}
 		st = mustLoop(t, w, d)
-		if st.Status != run.Stopped || !strings.HasPrefix(st.Reason, "round 3 is needs-work") {
-			t.Fatalf("status %s: %q, want stopped at round 3 is needs-work", st.Status, st.Reason)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("status %s ready %v round %d: %q, want ready in round 3", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		if got := verdictText(t, d, "round 3:"); !strings.Contains(got, "1 not blocking after the reopen") {
+			t.Errorf("round 3's verdict = %q, want the reopen count", got)
 		}
 		rev := roundFindings(t, d, 3)
-		if len(rev.Findings) != 1 || rev.Findings[0].ID != "R3-F1" || rev.Findings[0].Exempt {
-			t.Errorf("round 3 findings = %+v, want R3-F1 blocking", rev.Findings)
+		if len(rev.Findings) != 1 || rev.Findings[0].ID != "R3-F1" ||
+			!rev.Findings[0].ExemptReopen || rev.Findings[0].Exempt || rev.Findings[0].Older != review.OlderReviewed {
+			t.Errorf("round 3 findings = %+v, want R3-F1 exempt by the reopen rule, not full_reviews", rev.Findings)
 		}
-		if len(w.repo.blames) != 0 {
-			t.Errorf("blames = %v, want none in a full round", w.repo.blames)
+		if !slices.ContainsFunc(w.repo.blames, func(b string) bool { return strings.HasSuffix(b, " a.go:7") }) {
+			t.Errorf("blames = %v, want a blame of a.go:7 by the reopen rule", w.repo.blames)
 		}
 	})
 }

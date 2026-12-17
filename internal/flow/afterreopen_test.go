@@ -559,3 +559,397 @@ func TestAReviewAfterAReopenFallsBackToTheWholePullRequest(t *testing.T) {
 		})
 	})
 }
+
+func reopenWithOlder(t *testing.T, findings []review.Finding, untested []review.Untested, blame map[string]string) (w *world, d *run.Dir, ready string) {
+	t.Helper()
+	w = newWorld(t)
+	d, st := readyRun(t, w)
+	ready = st.Reviewed
+	w.agent.findings = map[int][]review.Finding{2: belowTheGate[2], 3: findings}
+	w.agent.untested = map[int][]review.Untested{3: untested}
+	w.repo.mu.Lock()
+	w.repo.blame = blame
+	w.repo.mu.Unlock()
+	if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "Say so in the help."); err != nil {
+		t.Fatal(err)
+	}
+	return w, d, ready
+}
+
+func roundWarnings(t *testing.T, d *run.Dir) []string {
+	t.Helper()
+	var out []string
+	for _, e := range eventsOf(t, d, KindWarning) {
+		out = append(out, e.Text)
+	}
+	return out
+}
+
+func TestAReopenKeepsAFindingOnTheChangeBlocking(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w, d, _ := reopenWithOlder(t, []review.Finding{{
+			Severity: "med", Path: "a.go", Line: 3, What: "the change's bug",
+			Trigger: "an empty input", Consequence: "it panics",
+		}}, nil, map[string]string{"a.go:3": sha("fix: round 2")})
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "round 3 is needs-work, and --max-rounds is 2") {
+			t.Fatalf("status %s: %q, want round 3 needs-work at --max-rounds 2", st.Status, st.Reason)
+		}
+		rev := roundFindings(t, d, 3)
+		if len(rev.Findings) != 1 || rev.Findings[0].Older != "" || rev.Findings[0].ExemptReopen {
+			t.Errorf("round 3 findings = %+v, want Older empty and ExemptReopen false", rev.Findings)
+		}
+		if ws := roundWarnings(t, d); len(ws) != 0 {
+			t.Errorf("warnings = %q, want none", ws)
+		}
+	})
+}
+
+func TestAReopenExemptsFindingsOnOlderCode(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		older := sha("feat: implement X")
+		w, d, _ := reopenWithOlder(t, []review.Finding{
+			{Severity: "med", Path: "a.go", Line: 3, What: "older med",
+				Trigger: "an empty input", Consequence: "it panics"},
+			{Severity: "low", Path: "a.go", Line: 5, What: "older low"},
+		}, nil, map[string]string{"a.go:3": older, "a.go:5": older})
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		wantVerdict := "round 3: ready-to-merge (0 findings blocking, 1 not blocking after the reopen; checks: 1 pass)"
+		if got := verdictText(t, d, "round 3:"); got != wantVerdict {
+			t.Errorf("round 3's verdict = %q, want %q", got, wantVerdict)
+		}
+		rev := roundFindings(t, d, 3)
+		if len(rev.Findings) != 2 {
+			t.Fatalf("round 3 findings = %+v, want 2", rev.Findings)
+		}
+		for _, f := range rev.Findings {
+			if f.Older != review.OlderReviewed || !f.ExemptReopen {
+				t.Errorf("finding %s = %+v, want Older reviewed and ExemptReopen true", f.ID, f)
+			}
+		}
+		comment := commentOf(w, "round=3 kind=review")
+		for _, want := range []string{
+			"(R3-F1, does not block)",
+			" Does not block: it is on code that round 2's review found ready, not on the change since.",
+			" It is on code that round 2's review found ready.",
+		} {
+			if !strings.Contains(comment, want) {
+				t.Errorf("round 3's review comment lacks %q:\n%s", want, comment)
+			}
+		}
+		if strings.Contains(comment, "(R3-F2, does not block)") {
+			t.Errorf("the low finding is labeled does not block:\n%s", comment)
+		}
+	})
+}
+
+func TestAReopenDoesNotExemptAHighFindingOnOlderCode(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		older := sha("feat: implement X")
+		w, d, _ := reopenWithOlder(t, []review.Finding{{
+			Severity: "high", Path: "a.go", Line: 3, What: "older high bug",
+			Trigger: "an empty input", Consequence: "it panics",
+		}}, nil, map[string]string{"a.go:3": older})
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "round 3 is needs-work, and --max-rounds is 2") {
+			t.Fatalf("status %s: %q, want round 3 needs-work", st.Status, st.Reason)
+		}
+		rev := roundFindings(t, d, 3)
+		if len(rev.Findings) != 1 || rev.Findings[0].Older != review.OlderReviewed || rev.Findings[0].ExemptReopen {
+			t.Errorf("round 3 findings = %+v, want Older reviewed and ExemptReopen false", rev.Findings)
+		}
+		comment := commentOf(w, "round=3 kind=review")
+		if !strings.Contains(comment, " It is on code that round 2's review found ready.") {
+			t.Errorf("round 3's review comment lacks the older note:\n%s", comment)
+		}
+	})
+}
+
+func TestAReopenExemptsAFindingOnTheBaseBranch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := newWorld(t)
+		d, st := readyRun(t, old)
+		old.agent.findings = map[int][]review.Finding{2: belowTheGate[2], 3: {{
+			Severity: "med", Path: "a.go", Line: 3, What: "base's bug",
+			Trigger: "an empty input", Consequence: "it panics",
+		}}}
+		old.agent.untested = map[int][]review.Untested{}
+		old.repo.mu.Lock()
+		old.repo.blame = map[string]string{"a.go:3": mainMoved}
+		old.repo.mu.Unlock()
+		moveMain(old)
+		if _, err := Reopen(t.Context(), d, st, old.deps(), SplitPicks("none"), "Say so in the help."); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, old, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		rev := roundFindings(t, d, 3)
+		if len(rev.Findings) != 1 || rev.Findings[0].Older != review.OlderBase || !rev.Findings[0].ExemptReopen {
+			t.Errorf("round 3 findings = %+v, want Older base and ExemptReopen true", rev.Findings)
+		}
+	})
+}
+
+func TestAReopenDoesNotExemptAFindingOnAMergeResolution(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := newWorld(t)
+		d, st := readyRun(t, old)
+		mergeSHA := sha("Merge origin/main at " + mainMoved[:10])
+		old.agent.findings = map[int][]review.Finding{2: belowTheGate[2], 3: {{
+			Severity: "med", Path: "a.go", Line: 3, What: "merge bug",
+			Trigger: "an empty input", Consequence: "it panics",
+		}}}
+		old.agent.untested = map[int][]review.Untested{}
+		old.repo.mu.Lock()
+		old.repo.blame = map[string]string{"a.go:3": mergeSHA}
+		old.repo.mu.Unlock()
+		moveMain(old)
+		if _, err := Reopen(t.Context(), d, st, old.deps(), SplitPicks("none"), "Say so in the help."); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, old, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "round 3 is needs-work, and --max-rounds is 2") {
+			t.Fatalf("status %s: %q, want round 3 needs-work", st.Status, st.Reason)
+		}
+		rev := roundFindings(t, d, 3)
+		if len(rev.Findings) != 1 || rev.Findings[0].Older != "" || rev.Findings[0].ExemptReopen {
+			t.Errorf("round 3 findings = %+v, want Older empty and ExemptReopen false", rev.Findings)
+		}
+	})
+}
+
+func TestAReopenDoesNotExemptARelistedFindingOnOlderCode(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		older := sha("feat: implement X")
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		st.Limits.BlockOn = "low"
+		w.agent.findings = map[int][]review.Finding{
+			2: belowTheGate[2],
+			3: {{Severity: "low", Path: "a.go", Line: 5, What: "the error names the wrong flag", Previous: "R2-F1"}},
+		}
+		w.agent.untested = map[int][]review.Untested{}
+		w.repo.mu.Lock()
+		w.repo.blame = map[string]string{"a.go:5": older}
+		w.repo.mu.Unlock()
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), ""); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "round 3 is needs-work, and --max-rounds is 2") {
+			t.Fatalf("status %s: %q, want round 3 needs-work", st.Status, st.Reason)
+		}
+		rev := roundFindings(t, d, 3)
+		if len(rev.Findings) != 1 || rev.Findings[0].Older != review.OlderReviewed || rev.Findings[0].ExemptReopen {
+			t.Errorf("round 3 findings = %+v, want Older reviewed and ExemptReopen false", rev.Findings)
+		}
+	})
+}
+
+func TestAReopenCannotPlaceAFinding(t *testing.T) {
+	older := sha("feat: implement X")
+	med := func(path string, line int) review.Finding {
+		return review.Finding{Severity: "med", Path: path, Line: line, What: "the finding",
+			Trigger: "an empty input", Consequence: "it panics"}
+	}
+	warningText := func(why string) string {
+		return fmt.Sprintf("review round 3: the reopen does not keep R3-F1 from blocking: kingpin cannot tell whether it is on code that round 2's review found ready (%s)", why)
+	}
+	for _, tc := range []struct {
+		name        string
+		finding     review.Finding
+		untested    []review.Untested
+		blame       map[string]string
+		blameErr    error
+		ancestorFor func(ready string) string
+		ancestorErr error
+		why         func(rev *review.Reviewed) string
+	}{
+		{
+			name:    "the finding names no line",
+			finding: med("a.go", 0),
+			why:     func(*review.Reviewed) string { return "it names no line in a.go" },
+		},
+		{
+			name: "its untested path names no line",
+			finding: func() review.Finding {
+				f := med("a.go", 3)
+				f.MissingTest = true
+				return f
+			}(),
+			untested: []review.Untested{{Path: "a.go", Line: 0, What: "the guard", Finding: 1}},
+			blame:    map[string]string{"a.go:3": older},
+			why:      func(*review.Reviewed) string { return "it names no line in a.go" },
+		},
+		{
+			name:    "git does not know the line",
+			finding: med("a.go", 3),
+			why: func(rev *review.Reviewed) string {
+				return fmt.Sprintf("fatal: no such line a.go:3 in %s", rev.Commit)
+			},
+		},
+		{
+			name:     "Blame fails",
+			finding:  med("a.go", 3),
+			blameErr: errors.New("blame failed"),
+			why:      func(*review.Reviewed) string { return "blame failed" },
+		},
+		{
+			name:    "IsAncestor of the blamed commit fails",
+			finding: med("a.go", 3),
+			blame:   map[string]string{"a.go:3": older},
+			ancestorFor: func(ready string) string {
+				return older + " " + ready
+			},
+			ancestorErr: errors.New("history is unreadable"),
+			why:         func(*review.Reviewed) string { return "history is unreadable" },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w, d, ready := reopenWithOlder(t, []review.Finding{tc.finding}, tc.untested, tc.blame)
+				w.repo.mu.Lock()
+				if tc.blameErr != nil {
+					w.repo.blameErr = tc.blameErr
+				}
+				if tc.ancestorFor != nil {
+					w.repo.ancestorErrFor = tc.ancestorFor(ready)
+					w.repo.ancestorErr = tc.ancestorErr
+				}
+				w.repo.mu.Unlock()
+				st := mustLoop(t, w, d)
+				if st.Status != run.Stopped || !strings.Contains(st.Reason, "round 3 is needs-work, and --max-rounds is 2") {
+					t.Fatalf("status %s: %q, want round 3 needs-work", st.Status, st.Reason)
+				}
+				rev := roundFindings(t, d, 3)
+				if len(rev.Findings) != 1 || rev.Findings[0].Older != "" || rev.Findings[0].ExemptReopen {
+					t.Errorf("round 3 findings = %+v, want Older empty and ExemptReopen false", rev.Findings)
+				}
+				want := []string{warningText(tc.why(rev))}
+				if ws := roundWarnings(t, d); !slices.Equal(ws, want) {
+					t.Errorf("warnings = %q, want %q", ws, want)
+				}
+			})
+		})
+	}
+
+	t.Run("a high finding that names no line warns too", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w, d, _ := reopenWithOlder(t, []review.Finding{{
+				Severity: "high", Path: "a.go", Line: 0, What: "the finding",
+				Trigger: "an empty input", Consequence: "it panics",
+			}}, nil, nil)
+			st := mustLoop(t, w, d)
+			if st.Status != run.Stopped {
+				t.Fatalf("status %s: %q, want stopped", st.Status, st.Reason)
+			}
+			want := []string{warningText("it names no line in a.go")}
+			if ws := roundWarnings(t, d); !slices.Equal(ws, want) {
+				t.Errorf("warnings = %q, want %q", ws, want)
+			}
+			rev := roundFindings(t, d, 3)
+			if rev.Findings[0].Older != "" || rev.Findings[0].ExemptReopen {
+				t.Errorf("finding = %+v, want Older empty and ExemptReopen false", rev.Findings[0])
+			}
+		})
+	})
+
+	t.Run("a low finding that names no line does not warn", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w, d, _ := reopenWithOlder(t, []review.Finding{{
+				Severity: "low", Path: "a.go", Line: 0, What: "the finding",
+			}}, nil, nil)
+			st := mustLoop(t, w, d)
+			if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+				t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+			}
+			if ws := roundWarnings(t, d); len(ws) != 0 {
+				t.Errorf("warnings = %q, want none", ws)
+			}
+			rev := roundFindings(t, d, 3)
+			if rev.Findings[0].Older != "" || rev.Findings[0].ExemptReopen {
+				t.Errorf("finding = %+v, want Older empty and ExemptReopen false", rev.Findings[0])
+			}
+		})
+	})
+
+	t.Run("a previous finding that names no line does not warn", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			d, st := readyRun(t, w)
+			st.Limits.BlockOn = "low"
+			w.agent.findings = map[int][]review.Finding{
+				2: belowTheGate[2],
+				3: {{Severity: "low", Path: "a.go", Line: 0, What: "stale comment", Previous: "R2-F1"}},
+			}
+			w.agent.untested = map[int][]review.Untested{}
+			if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), ""); err != nil {
+				t.Fatal(err)
+			}
+			st = mustLoop(t, w, d)
+			if st.Status != run.Stopped {
+				t.Fatalf("status %s: %q, want stopped", st.Status, st.Reason)
+			}
+			if ws := roundWarnings(t, d); len(ws) != 0 {
+				t.Errorf("warnings = %q, want none", ws)
+			}
+			rev := roundFindings(t, d, 3)
+			if rev.Findings[0].Older != "" || rev.Findings[0].ExemptReopen {
+				t.Errorf("finding = %+v, want Older empty and ExemptReopen false", rev.Findings[0])
+			}
+		})
+	})
+
+	t.Run("the change's line decides despite an unplaced untested path", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			f := med("a.go", 3)
+			f.MissingTest = true
+			w, d, _ := reopenWithOlder(t, []review.Finding{f},
+				[]review.Untested{{Path: "a.go", Line: 0, What: "the guard", Finding: 1}},
+				map[string]string{"a.go:3": sha("fix: round 2")})
+			st := mustLoop(t, w, d)
+			if st.Status != run.Stopped || !strings.Contains(st.Reason, "round 3 is needs-work") {
+				t.Fatalf("status %s: %q, want round 3 needs-work", st.Status, st.Reason)
+			}
+			if ws := roundWarnings(t, d); len(ws) != 0 {
+				t.Errorf("warnings = %q, want none", ws)
+			}
+			rev := roundFindings(t, d, 3)
+			if rev.Findings[0].Older != "" || rev.Findings[0].ExemptReopen {
+				t.Errorf("finding = %+v, want Older empty and ExemptReopen false", rev.Findings[0])
+			}
+		})
+	})
+
+	t.Run("two places one reviewed and one base is base", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			d, st := readyRun(t, w)
+			w.agent.findings = map[int][]review.Finding{2: belowTheGate[2], 3: {{
+				Severity: "med", Path: "a.go", Line: 3, What: "the finding",
+				Trigger: "an empty input", Consequence: "it panics", MissingTest: true,
+			}}}
+			w.agent.untested = map[int][]review.Untested{3: {{Path: "a.go", Line: 5, What: "the guard", Finding: 1}}}
+			w.repo.mu.Lock()
+			w.repo.blame = map[string]string{"a.go:3": older, "a.go:5": mainMoved}
+			w.repo.mu.Unlock()
+			moveMain(w)
+			if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "Say so in the help."); err != nil {
+				t.Fatal(err)
+			}
+			st = mustLoop(t, w, d)
+			if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+				t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+			}
+			rev := roundFindings(t, d, 3)
+			if len(rev.Findings) != 1 || rev.Findings[0].Older != review.OlderBase || !rev.Findings[0].ExemptReopen {
+				t.Errorf("round 3 findings = %+v, want Older base and ExemptReopen true", rev.Findings)
+			}
+		})
+	})
+}

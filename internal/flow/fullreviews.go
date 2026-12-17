@@ -25,6 +25,19 @@ func (l *Loop) fullReviews() int {
 	return profile.DefaultLimits.FullReviews
 }
 
+// placesOf are the lines that finding i of a review names: its own, and that
+// of each untested path it is the finding of.
+func placesOf(rev *review.Reviewed, i int) []blamePlace {
+	f := rev.Findings[i]
+	places := []blamePlace{{f.Path, f.Line}}
+	for _, u := range rev.Untested {
+		if u.Finding == i+1 {
+			places = append(places, blamePlace{u.Path, u.Line})
+		}
+	}
+	return places
+}
+
 // exempt marks the findings that the full_reviews rule keeps from blocking:
 // after the first fullReviews rounds, a new missing test on a line that the
 // previous round's review read and no fix since has changed does not block.
@@ -74,13 +87,7 @@ func (l *Loop) exempt(ctx context.Context, rev *review.Reviewed, round int) {
 		}
 		why, changed := reason, false
 		if why == "" {
-			places := []blamePlace{{f.Path, f.Line}}
-			for _, u := range rev.Untested {
-				if u.Finding == i+1 {
-					places = append(places, blamePlace{u.Path, u.Line})
-				}
-			}
-			for _, p := range places {
+			for _, p := range placesOf(rev, i) {
 				if p.line < 1 {
 					why = fmt.Sprintf("it names no line in %s", p.path)
 					break
