@@ -686,9 +686,9 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	var rules string
 	switch {
 	case len(picked) > 0:
-		rules = review.PickedFixRules(l.baseRef())
+		rules = review.PickedFixRules(l.baseRef(), nil)
 	case len(v.Blocking) > 0:
-		rules = review.FixRules(l.baseRef(), blockOn)
+		rules = review.FixRules(l.baseRef(), nil, blockOn)
 	case l.requestNow():
 		rules = requestRules
 	}

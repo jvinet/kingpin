@@ -863,7 +863,7 @@ func TestPromptCarriesTheContract(t *testing.T) {
 // base, and says what the pass is, for an author that never saw the passes.
 // A test is also a fix that a finding below the gate can have.
 func TestTheFixRulesTakeAMissingTestOverTheWholeDiff(t *testing.T) {
-	rules := FixRules("origin/release", "high")
+	rules := FixRules("origin/release", nil, "high")
 	want := `  and do not act on other observations you make along the way.
 - A missing test is the exception. When you accept a finding that a code path
   has no test, do the review's Paths pass again over the whole diff
@@ -881,8 +881,50 @@ func TestTheFixRulesTakeAMissingTestOverTheWholeDiff(t *testing.T) {
 	if !strings.Contains(rules, want) {
 		t.Errorf("the fix rules:\n%s", rules)
 	}
-	if picked := PickedFixRules("origin/main"); !strings.Contains(picked, "picked these findings, though they do not\n  block.") {
+	picked := PickedFixRules("origin/main", nil)
+	wantPicked := `- A missing test is the exception. When you accept a finding that a code path
+  has no test, do the review's Paths pass again over the whole diff
+  (git diff origin/main...HEAD): list every new or changed code path with the test that
+  fails when it is broken, and give each path that has none a test, not only
+  the paths the finding names. The next review does that pass from a fresh
+  session, and a path it then finds untested is a new finding, at the rank of
+  this one. A test for a path the pull request adds or changes never widens a
+  fix.
+`
+	if !strings.Contains(picked, wantPicked) {
+		t.Errorf("the picked fix rules lack the missing-test rule over the whole diff:\n%s", picked)
+	}
+	if !strings.Contains(picked, "picked these findings, though they do not\n  block.") {
 		t.Errorf("the picked fix rules:\n%s", picked)
+	}
+}
+
+func TestTheFixRulesTakeAMissingTestOverTheChangeSinceReady(t *testing.T) {
+	since := &Ready{Round: 2, Commit: "abcdef1234567890"}
+	missing := "- A missing test is the exception. When you accept a finding that a code path\n" +
+		"  has no test, do the review's Paths pass again over the change since round 2's\n" +
+		"  review found the pull request ready, this fix included\n" +
+		"  (`git log --first-parent --no-merges -p abcdef1234567890..HEAD`, and\n" +
+		"  `git show --remerge-diff <merge>` for each merge of the base branch since):\n" +
+		"  list every new or changed code path with the test that\n" +
+		"  fails when it is broken, and give each path that has none a test, not only\n" +
+		"  the paths the finding names. The next review does that pass from a fresh\n" +
+		"  session, and a path it then finds untested is a new finding, at the rank of\n" +
+		"  this one. A test for a path the pull request adds or changes never widens a\n" +
+		"  fix.\n"
+	for _, tc := range []struct {
+		name  string
+		rules string
+	}{
+		{"FixRules", FixRules("origin/main", since, "med")},
+		{"PickedFixRules", PickedFixRules("origin/main", since)},
+	} {
+		if !strings.Contains(tc.rules, missing) {
+			t.Errorf("%s lack the missing-test rule over the change:\n%s", tc.name, tc.rules)
+		}
+		if strings.Contains(tc.rules, "git diff origin/main...HEAD") {
+			t.Errorf("%s carry git diff origin/main...HEAD:\n%s", tc.name, tc.rules)
+		}
 	}
 }
 

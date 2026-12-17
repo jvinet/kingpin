@@ -375,7 +375,10 @@ func RetryPrompt(problems []string) string {
 }
 
 // FixRules are the rules a fix follows. base is what the pull request's whole
-// diff is read against.
+// diff is read against. since is the ready verdict a person reopened the run
+// after, or nil when the fix follows a review of the whole pull request: with
+// it, a missing test sends the Paths pass over the change since the ready
+// commit instead.
 //
 // A missing test is the one finding whose fix is not the narrowest change, and
 // a test is a fix that a finding below the gate can have. The rule says what
@@ -385,8 +388,8 @@ func RetryPrompt(problems []string) string {
 // first review had read and no fix had changed, and each needed a third
 // round. In another, the lead left two low findings alone "because they need
 // a new test or a behavior change".
-func FixRules(base, blockOn string) string {
-	return fixRules(base,
+func FixRules(base string, since *Ready, blockOn string) string {
+	return fixRules(base, since,
 		"A rejection does not close a finding: if\n  the next reviewer still finds the problem in the code, it blocks again.",
 		fmt.Sprintf(`- Findings ranked below %s, and the findings listed as not blocking: fix them
   only when the fix is a text-only edit (a comment, docstring, doc or message)
@@ -395,12 +398,13 @@ func FixRules(base, blockOn string) string {
 }
 
 // PickedFixRules are the rules for a fix of findings that a person picked
-// from a review whose verdict was ready, though they do not block.
-// The person has decided, so the rule that keeps a finding below the gate to
-// a text-only fix or a test gives way, and every other finding stays as it
-// is.
-func PickedFixRules(base string) string {
-	return fixRules(base,
+// from a review whose verdict was ready, though they do not block. since is
+// the ready verdict a person reopened the run after, or nil when the fix
+// follows a review of the whole pull request. The person has decided, so the
+// rule that keeps a finding below the gate to a text-only fix or a test gives
+// way, and every other finding stays as it is.
+func PickedFixRules(base string, since *Ready) string {
+	return fixRules(base, since,
 		"The next reviewer checks each one again\n  against the code.",
 		`- A person read the review and picked these findings, though they do not
   block. The rule that a finding that does not block gets only a text-only fix
@@ -409,15 +413,24 @@ func PickedFixRules(base string) string {
   them.`)
 }
 
-func fixRules(base, rejection, below string) string {
+func fixRules(base string, since *Ready, rejection, below string) string {
+	paths := fmt.Sprintf(`over the whole diff
+  (git diff %s...HEAD): list every new or changed code path with the test that`, base)
+	if since != nil {
+		paths = fmt.Sprintf(`over the change since round %d's
+  review found the pull request ready, this fix included
+  (`+"`%s`"+`, and
+  `+"`git show --remerge-diff <merge>`"+` for each merge of the base branch since):
+  list every new or changed code path with the test that`,
+			since.Round, changeLogCmd(since.Commit))
+	}
 	return fmt.Sprintf(`- Check each finding against the code first. A finding can be wrong: reject it
   with your reason, and the evidence. %s
 - Make the narrowest change that resolves each finding you accept. Do not
   restructure, rename, extend or improve anything the finding does not name,
   and do not act on other observations you make along the way.
 - A missing test is the exception. When you accept a finding that a code path
-  has no test, do the review's Paths pass again over the whole diff
-  (git diff %s...HEAD): list every new or changed code path with the test that
+  has no test, do the review's Paths pass again %s
   fails when it is broken, and give each path that has none a test, not only
   the paths the finding names. The next review does that pass from a fresh
   session, and a path it then finds untested is a new finding, at the rank of
@@ -426,7 +439,7 @@ func fixRules(base, rejection, below string) string {
 %s
 - Before you commit, re-read every comment, docstring, doc line, message and
   commit-message sentence you added or changed, and check each claim against
-  the code as it now stands.`, rejection, base, below)
+  the code as it now stands.`, rejection, paths, below)
 }
 
 func checksLine(checks []CheckRun) string {

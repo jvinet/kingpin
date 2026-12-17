@@ -759,7 +759,7 @@ func TestAnExemptFindingIsBelowTheGateInTheFix(t *testing.T) {
 			"\nThese findings rank below the gate, or do not block:\n\n- R2-F2 [med] `a.go:7`: " + c.What +
 				" Trigger: " + c.Trigger + " Consequence: " + c.Consequence +
 				" It does not block: it is only a missing test, on code that round 1's review read, and round 2 is past --full-reviews 1.\n",
-			review.FixRules("origin/main", "med"),
+			review.FixRules("origin/main", nil, "med"),
 		} {
 			if !strings.Contains(fix, want) {
 				t.Errorf("round 2's fix prompt lacks %q:\n%s", want, fix)
@@ -831,7 +831,7 @@ func TestAPersonCanPickAnExemptFinding(t *testing.T) {
 		fix := leadPrompt(t, w, "findings for you to fix")
 		for _, want := range []string{
 			"picked these\nfindings for you to fix, though they do not block (--block-on med):\n\n- R2-F1 [med] `a.go:7`",
-			review.PickedFixRules("origin/main"),
+			review.PickedFixRules("origin/main", nil),
 		} {
 			if !strings.Contains(fix, want) {
 				t.Errorf("the fix prompt lacks %q:\n%s", want, fix)
