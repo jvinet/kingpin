@@ -118,6 +118,14 @@ func TestThreadUnanswered(t *testing.T) {
 			wantUnanswered: false,
 		},
 		{
+			name: "person's comments listed out of order",
+			thread: github.Thread{ID: "T", Comments: []github.Remark{
+				colleague(3), person(5), person(1),
+			}},
+			wantItems:      1,
+			wantUnanswered: false,
+		},
+		{
 			name: "last colleague comment decides",
 			thread: github.Thread{ID: "T", Comments: []github.Remark{
 				colleague(1), person(2), remark("C2", "bob", at(3)),
@@ -461,6 +469,16 @@ func TestWhoCounts(t *testing.T) {
 		r.Author = botAuthor("ci")
 		r.Association = "MEMBER"
 		d := Read(github.Discussion{Comments: []github.Remark{r}}, nil, Record{}, baseTime)
+		if len(d.Items) != 0 {
+			t.Errorf("items = %+v, want none", d.Items)
+		}
+	})
+
+	t.Run("another bot is named", func(t *testing.T) {
+		r := remark("C1", "dependabot[bot]", at(1))
+		r.Author = botAuthor("dependabot[bot]")
+		r.Association = "NONE"
+		d := Read(github.Discussion{Comments: []github.Remark{r}}, []string{"review-bot"}, Record{}, baseTime)
 		if len(d.Items) != 0 {
 			t.Errorf("items = %+v, want none", d.Items)
 		}
