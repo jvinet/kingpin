@@ -95,7 +95,7 @@ func TestReopenDoesWhatAPersonAsked(t *testing.T) {
 			t.Errorf("fix comment:\n%s", c)
 		}
 		rp := w.prompts["reviewer"][reviews]
-		if !strings.Contains(rp, "After round 2's review found the pull request ready, a person asked its author\nfor this, and the fix since then is the author's answer:\n\n> Keep the old flag as an alias.\n> Say so in the help.\n") {
+		if !strings.Contains(rp, "They asked the author for this:\n\n> Keep the old flag as an alias.\n> Say so in the help.\n") {
 			t.Errorf("round 3's review prompt does not hold the request:\n%s", rp)
 		}
 		if strings.Contains(rp, "**Ledger.**") {
@@ -140,6 +140,7 @@ func TestARequestFixedInTheDescription(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
 		d, st := readyRun(t, w)
+		readyCommit := st.Reviewed
 		reviews := len(w.prompts["reviewer"])
 		w.agent.override = func(role, prompt string) (string, bool, bool) {
 			if role == profile.Lead && strings.Contains(prompt, "asked you for this:") {
@@ -164,6 +165,25 @@ func TestARequestFixedInTheDescription(t *testing.T) {
 		}
 		if len(w.prompts["reviewer"]) != reviews+1 {
 			t.Errorf("%d reviews after the fix, want 1", len(w.prompts["reviewer"])-reviews)
+		}
+		rp := w.prompts["reviewer"][reviews]
+		if !strings.Contains(rp, "No commit was made since: a fix changed only the pull request's description.") {
+			t.Errorf("round 3's review prompt lacks the no-commit paragraph:\n%s", rp)
+		}
+		if !strings.Contains(rp, "No commit was made since, so there is no hunk to walk.") {
+			t.Errorf("round 3's review prompt lacks the empty-change Hunks pass:\n%s", rp)
+		}
+		if strings.Contains(rp, "commands above") {
+			t.Errorf("round 3's review prompt names commands above:\n%s", rp)
+		}
+		rev, err := readFindings(d, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := &review.Change{Ready: review.Ready{Round: 2, Commit: readyCommit}}
+		if rev.Change == nil || rev.Change.Ready != want.Ready || rev.Change.Commits != 0 ||
+			rev.Change.Additions != 0 || rev.Change.Deletions != 0 || len(rev.Change.Merges) != 0 {
+			t.Errorf("round 3's change = %+v, want %+v", rev.Change, want)
 		}
 	})
 }

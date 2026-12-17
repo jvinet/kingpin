@@ -68,7 +68,7 @@ func TestAFixPromptSaysAFixCanGoOutOnABrief(t *testing.T) {
 						t.Errorf("%s's prompt speaks of delegating, and the run has no sidekick:\n%s", name, p)
 					}
 				}
-				if rules := "\n" + review.FixRules("origin/main", "med") + "\n\nThen end your turn with `fixed`"; !strings.Contains(fix, rules) {
+				if rules := "\n" + review.FixRules("origin/main", nil, "med") + "\n\nThen end your turn with `fixed`"; !strings.Contains(fix, rules) {
 					t.Errorf("the fix's prompt lacks the fix rules for this run's base and gate:\n%s", fix)
 				}
 			})

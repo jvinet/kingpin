@@ -57,15 +57,21 @@ type Input struct {
 func RenderReview(in Input) string {
 	var b strings.Builder
 	b.WriteString(Marker(in.Run, in.Round, KindReview) + "\n")
-	fmt.Fprintf(&b, "## kingpin review, round %d: %s\n\n### Findings\n\n", in.Round, in.Verdict.Label())
+	fmt.Fprintf(&b, "## kingpin review, round %d: %s\n\n", in.Round, in.Verdict.Label())
+	if in.Rev.Change != nil {
+		fmt.Fprintf(&b, "This review covers the change since round %d's review found the pull request ready, at `%s`: %s.\n\n",
+			in.Rev.Change.Round, short(in.Rev.Change.Commit), in.Rev.Change.String())
+	}
+	b.WriteString("### Findings\n\n")
 	if len(in.Rev.Findings) == 0 {
 		b.WriteString("No findings.\n")
 	}
 	for _, f := range in.Rev.Findings {
 		exempt := f.Exempt && Blocks(f.Severity, in.BlockOn)
+		reopenExempt := f.ExemptReopen && Blocks(f.Severity, in.BlockOn)
 		id := f.ID
 		switch {
-		case exempt:
+		case exempt || reopenExempt:
 			id += ", does not block"
 		case f.Previous != "":
 			id += ", was " + f.Previous
@@ -76,8 +82,14 @@ func RenderReview(in Input) string {
 				fmt.Fprintf(&b, " %s: %s", part[0], cell(part[1], false))
 			}
 		}
-		if exempt {
+		note := in.Rev.OlderNote(f)
+		switch {
+		case exempt:
 			fmt.Fprintf(&b, " Does not block: it is only a missing test, on code that round %d's review read, and round %d is past --full-reviews %d.", in.Round-1, in.Round, in.FullReviews)
+		case reopenExempt:
+			fmt.Fprintf(&b, " Does not block: it is %s, not on the change since.", note)
+		case note != "":
+			fmt.Fprintf(&b, " It is %s.", note)
 		}
 		b.WriteString("\n")
 	}
@@ -150,6 +162,10 @@ func RenderReview(in Input) string {
 	if n := len(in.Verdict.Exempt); n > 0 {
 		fmt.Fprintf(&b, "%d finding(s) rank %s and do not block: each is only a missing test, on code that round %d's review read, and round %d is past --full-reviews %d.\n",
 			n, GateNames(in.BlockOn), in.Round-1, in.Round, in.FullReviews)
+	}
+	if n := len(in.Verdict.ExemptReopen); n > 0 {
+		fmt.Fprintf(&b, "%d finding(s) rank %s and do not block: each is outside the change this review covers.\n",
+			n, GateNames(in.BlockOn))
 	}
 	footer := fmt.Sprintf("\nReviewed by %s in a fresh session, at `%s`.\n", in.Reviewer, short(in.HeadSHA))
 	if notes := strings.TrimSpace(in.Rev.Notes); notes != "" {

@@ -130,6 +130,7 @@ func TestReopenFixesThePickedFindings(t *testing.T) {
 		w := newWorld(t)
 		w.agent.untested = map[int][]review.Untested{2: {{Path: "a.go", Line: 9, What: "the retry path", Why: "no input reaches it"}}}
 		d, st := readyRun(t, w)
+		readyCommit := st.Reviewed
 		pushes, reviews := w.repo.pushes, len(w.prompts["reviewer"])
 
 		picked, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), "")
@@ -171,7 +172,7 @@ func TestReopenFixesThePickedFindings(t *testing.T) {
 		for _, want := range []string{
 			"picked these\nfindings for you to fix, though they do not block (--block-on med):\n\n- R2-F1 [low] `a.go:5`",
 			"The person left these findings as they are. Do not fix them:\n\n- R2-F2 [nit] `b.go:1`",
-			review.PickedFixRules("origin/main"),
+			review.PickedFixRules("origin/main", &review.Ready{Round: 2, Commit: readyCommit}),
 			"one entry for each finding the person picked",
 		} {
 			if !strings.Contains(fix, want) {

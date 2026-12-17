@@ -136,6 +136,25 @@ func TestCommandPages(t *testing.T) {
 	}
 }
 
+// The resume page says what the review after a reopen covers and when a finding
+// on older code blocks.
+func TestResumeHelpSaysWhatTheReviewCovers(t *testing.T) {
+	t.Setenv("KINGPIN_ROLE", "")
+	code, out, errOut := kingpinStreams(t, "resume", "--help")
+	if code != 0 || errOut != "" {
+		t.Fatalf("kingpin resume --help: exit %d, stderr %q", code, errOut)
+	}
+	flat := strings.Join(strings.Fields(out), " ")
+	for _, want := range []string{
+		"covers the change since the ready verdict",
+		"a finding on older code does not block unless it ranks high or re-lists an earlier finding",
+	} {
+		if !strings.Contains(flat, want) {
+			t.Errorf("kingpin resume --help lacks %q:\n%s", want, out)
+		}
+	}
+}
+
 // Each command that takes the limits shows --full-reviews, with its placeholder.
 func TestFullReviewsFlagInHelp(t *testing.T) {
 	t.Setenv("KINGPIN_ROLE", "")

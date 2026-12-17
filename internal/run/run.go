@@ -218,17 +218,24 @@ type State struct {
 	// ready review for the lead to fix, though they do not block:
 	// `kingpin resume --fix`, or :fix in the view. An ID names its round, so
 	// they count only in the fix of that round and in the next review's
-	// ledger.
+	// ledger; every review of the change since then is told of them too.
 	Picked []string `json:"picked,omitempty"`
 	// Request is what a person asked the lead to do as they reopened a run
 	// that ended ready: the text typed after :fix, or --message with
 	// `kingpin resume --fix`. The lead answers for it in its fix, as the
-	// item "request", and the next review is told of it.
+	// item "request", and every review of the change since then is told of
+	// it.
 	Request *Request `json:"request,omitempty"`
 	// Conflict is the commit of the base branch that the PR conflicts with,
 	// as kingpin fetched it from origin, while the fix that merges it in is
 	// still to be pushed. The lead answers for it as the item "conflict".
 	Conflict string `json:"conflict,omitempty"`
+	// Reopened is the ready review that a person last reopened the run after:
+	// its round, and the commit it read. Every review since covers the change
+	// since that commit. A later reopen replaces it. It is nil in a run that
+	// was never reopened, and in one last reopened by a kingpin that did not
+	// record it.
+	Reopened *review.Ready `json:"reopened,omitempty"`
 	// Merged is the merge of the run's PR, once a person merged it with
 	// :merge in the view after a ready verdict, or :merge found it merged.
 	// The run has ended, and stays ended: nothing reopens it.

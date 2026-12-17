@@ -36,6 +36,7 @@ func TestResumeFixAfterAReadyVerdict(t *testing.T) {
 	if st.Status != run.Ended || !st.Ready || st.Round != 1 {
 		t.Fatalf("status %s, ready %v, round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
 	}
+	readyCommit := st.Reviewed
 
 	// A plain resume says how to reopen it.
 	code, out := kingpin(t, "resume", "--run", st.Code)
@@ -67,6 +68,37 @@ func TestResumeFixAfterAReadyVerdict(t *testing.T) {
 	}
 	if st.Status != run.Ended || !st.Ready || st.Round != 2 || !strings.Contains(out, "ready to merge: https://github.com/o/r/pull/1, round 2") {
 		t.Fatalf("after the fix: %s, ready %v, round %d: %s\n%s", st.Status, st.Ready, st.Round, st.Reason, out)
+	}
+	if st.Reopened == nil || *st.Reopened != (review.Ready{Round: 1, Commit: readyCommit}) {
+		t.Errorf("Reopened = %+v, want round 1 at %s", st.Reopened, readyCommit)
+	}
+	var round2 string
+	for _, p := range promptsOf(t, dir, st, "## What you review") {
+		if strings.Contains(p, "round 2. A program reads") {
+			round2 = p
+		}
+	}
+	if round2 == "" {
+		t.Fatal("no round 2 review prompt")
+	}
+	for _, want := range []string{
+		"`git log --first-parent --no-merges -p " + readyCommit + "..HEAD`",
+		"The change touches these 1 files:\n\n- feature.txt (+1/-1)\n",
+	} {
+		if !strings.Contains(round2, want) {
+			t.Errorf("round 2's review prompt lacks %q:\n%s", want, round2)
+		}
+	}
+	if strings.Contains(round2, "git diff origin/main...HEAD") {
+		t.Errorf("round 2's review prompt has git diff origin/main...HEAD:\n%s", round2)
+	}
+	var rev2 review.Reviewed
+	if err := dir.ReadJSON(filepath.Join(dir.RoundDir(2), "findings.json"), &rev2); err != nil {
+		t.Fatal(err)
+	}
+	if rev2.Change == nil || rev2.Change.Ready != (review.Ready{Round: 1, Commit: readyCommit}) ||
+		rev2.Change.Commits != 1 || rev2.Change.Additions != 1 || rev2.Change.Deletions != 1 || len(rev2.Change.Merges) != 0 {
+		t.Errorf("round 2's change = %+v, want round 1 at %s, 1 commit (+1/-1)", rev2.Change, readyCommit)
 	}
 	// The fix is on origin, and the run's end removed the worktree and the
 	// local branch again.
@@ -101,6 +133,9 @@ func TestResumeFixAfterAReadyVerdict(t *testing.T) {
 			kinds = append(kinds, "review 2")
 			if !strings.Contains(c.Body, "### The findings the previous round's fix was for\n\n- R1-F1 [low] `feature.txt:1`: fixed") {
 				t.Errorf("round 2's review does not say R1-F1 is fixed:\n%s", c.Body)
+			}
+			if want := "This review covers the change since round 1's review found the pull request ready, at `" + readyCommit[:10] + "`: 1 commit, 2 changed lines (+1/-1)."; !strings.Contains(c.Body, want) {
+				t.Errorf("round 2's review comment lacks %q:\n%s", want, c.Body)
 			}
 		case strings.Contains(c.Body, "## kingpin: fixes for the findings a person picked from round 1's review"):
 			kinds = append(kinds, "fix")
@@ -160,7 +195,7 @@ func TestResumeFixNoneDoesWhatAPersonAsks(t *testing.T) {
 	if steers := promptsOf(t, dir, st, "## A person's messages for you"); len(steers) != 0 {
 		t.Errorf("the request was also a steer: %q", steers)
 	}
-	if reviews := promptsOf(t, dir, st, "a person asked its author\nfor this"); len(reviews) != 1 || !strings.Contains(reviews[0], "round 2") {
+	if reviews := promptsOf(t, dir, st, "They asked the author for this:"); len(reviews) != 1 || !strings.Contains(reviews[0], "round 2") || !strings.Contains(reviews[0], "> "+asked) {
 		t.Errorf("round 2's review was not told of the request: %d prompts", len(reviews))
 	}
 }
@@ -172,7 +207,9 @@ func TestResumeFixNoneDoesWhatAPersonAsks(t *testing.T) {
 // and reviewed.
 func TestResumeFixNoneMergesMainInWhenThePRConflicts(t *testing.T) {
 	e := newEnv(t)
+	t.Setenv("FAKE_MED_AFTER_REOPEN", "1")
 	dir, st := shipToReady(t)
+	readyCommit := st.Reviewed
 	other := filepath.Join(t.TempDir(), "other")
 	sh(t, e.primary, "git", "clone", "--quiet", e.origin, other)
 	if err := os.WriteFile(filepath.Join(other, "feature.txt"), []byte("main's own feature\n"), 0o600); err != nil {
@@ -207,6 +244,82 @@ func TestResumeFixNoneMergesMainInWhenThePRConflicts(t *testing.T) {
 	}
 	if fixes := promptsOf(t, dir, st, "## Step: merge origin/main in (round 1)"); len(fixes) != 1 || !strings.Contains(fixes[0], "which is now at "+main[:10]) {
 		t.Errorf("the merge prompts: %q", fixes)
+	}
+	merge := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "refs/heads/"+st.Branch)
+	var round2 string
+	for _, p := range promptsOf(t, dir, st, "## What you review") {
+		if strings.Contains(p, "round 2. A program reads") {
+			round2 = p
+		}
+	}
+	if round2 == "" {
+		t.Fatal("no round 2 review prompt")
+	}
+	if want := "`git show --remerge-diff " + merge + "`"; !strings.Contains(round2, want) {
+		t.Errorf("round 2's review prompt lacks %q:\n%s", want, round2)
+	}
+	if strings.Contains(round2, "git log --first-parent --no-merges") {
+		t.Errorf("round 2's review prompt has git log first-parent:\n%s", round2)
+	}
+	numstat := sh(t, e.primary, "git", "--git-dir", e.origin, "log", "--first-parent",
+		"--diff-merges=remerge", "--numstat", "--format=", readyCommit+".."+merge)
+	if numstat != "0\t4\tfeature.txt" {
+		t.Errorf("the merge's conflict resolution numstat = %q, want %q", numstat, "0\t4\tfeature.txt")
+	}
+	const wantLine = "- feature.txt (+0/-4)"
+	if want := "The change touches these 1 files:\n\n" + wantLine + "\n"; !strings.Contains(round2, want) {
+		t.Errorf("round 2's review prompt lacks %q (numstat %q):\n%s", want, numstat, round2)
+	}
+	var rev2 review.Reviewed
+	if err := dir.ReadJSON(filepath.Join(dir.RoundDir(2), "findings.json"), &rev2); err != nil {
+		t.Fatal(err)
+	}
+	if len(rev2.Findings) != 1 || rev2.Findings[0].ID != "R2-F1" ||
+		rev2.Findings[0].Older != review.OlderReviewed || !rev2.Findings[0].ExemptReopen {
+		t.Errorf("round 2 findings = %+v, want R2-F1 Older reviewed and ExemptReopen true", rev2.Findings)
+	}
+	if !strings.Contains(out, "(0 findings blocking, 1 not blocking after the reopen; checks:") {
+		t.Errorf("resume output lacks the reopen verdict count:\n%s", out)
+	}
+	comment := ""
+	for _, c := range loadGHFrom(t, e).Comments["1"] {
+		if review.HasMarker(c.Body, st.ID, 2, review.KindReview) {
+			comment = c.Body
+		}
+	}
+	for _, want := range []string{
+		"(R2-F1, does not block)",
+		"Does not block: it is on code that round 1's review found ready, not on the change since.",
+	} {
+		if !strings.Contains(comment, want) {
+			t.Errorf("round 2's review comment lacks %q:\n%s", want, comment)
+		}
+	}
+}
+
+func TestAFindingOnTheReopensChangeBlocks(t *testing.T) {
+	newEnv(t)
+	t.Setenv("FAKE_LOW", "1")
+	t.Setenv("FAKE_MED_AFTER_REOPEN", "1")
+	dir, st := shipToReady(t)
+	code, out := kingpin(t, "resume", "--run", st.Code, "--fix", "low", "--max-rounds", "2")
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Status != run.Stopped || !strings.HasPrefix(st.Reason, "round 2 is needs-work, and --max-rounds is 2") {
+		t.Fatalf("resume: exit %d, status %s, reason %q:\n%s", code, st.Status, st.Reason, out)
+	}
+	var rev2 review.Reviewed
+	if err := dir.ReadJSON(filepath.Join(dir.RoundDir(2), "findings.json"), &rev2); err != nil {
+		t.Fatal(err)
+	}
+	if len(rev2.Findings) != 1 || rev2.Findings[0].ID != "R2-F1" ||
+		rev2.Findings[0].Older != "" || rev2.Findings[0].ExemptReopen {
+		t.Errorf("round 2 findings = %+v, want R2-F1 with Older empty and ExemptReopen false", rev2.Findings)
+	}
+	if strings.Contains(out, "kingpin cannot tell") {
+		t.Errorf("resume output says kingpin cannot tell:\n%s", out)
 	}
 }
 

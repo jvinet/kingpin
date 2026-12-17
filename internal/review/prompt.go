@@ -32,22 +32,42 @@ const AngleBrackets = "In any Markdown you write, put anything in angle brackets
 
 // Passes are the review's bounded passes, the same for the reviewer and for
 // the lead before it declares done. diffCmd is how to read the whole change.
-func Passes(diffCmd string) string {
-	return fmt.Sprintf(`1. **Intent.** Read the issue and the PR description. Decisions under
+func Passes(diffCmd string) string { return passes(diffCmd, nil) }
+
+func passes(diffCmd string, change *Change) string {
+	intent := `Read the issue and the PR description.`
+	hunks := fmt.Sprintf(`Walk the whole diff (%s) file by file, and read every hunk before
+   you judge anything.`, diffCmd)
+	claims := `the PR body`
+	paths := `List every new or changed code path (function, branch, condition,
+   error path)`
+	if change != nil {
+		intent = `Read the issue, the PR description, and what the person reopened
+   the run for, above.`
+		hunks = `Walk the whole change, with the commands above, and read every
+   hunk before you judge anything.`
+		if change.empty() {
+			hunks = `No commit was made since, so there is no hunk to walk.`
+		}
+		claims = `the PR
+   description where a fix since then changed it (the fix's comment on the pull
+   request says when it did)`
+		paths = `List every code path the change adds or changes (function, branch,
+   condition, error path)`
+	}
+	return fmt.Sprintf(`1. **Intent.** %s Decisions under
    "## Decisions" are choices a person made or accepted: work that follows one
    is not a departure from the issue.
-2. **Hunks.** Walk the whole diff (%s) file by file, and read every hunk before
-   you judge anything.
+2. **Hunks.** %s
 3. **Claims.** Enumerate every factual claim the change adds or changes in
-   prose: comments, docstrings, docs, log and error messages, the PR body,
+   prose: comments, docstrings, docs, log and error messages, %s,
    commit messages. Numbers, file and line citations, issue citations, names of
    columns, keys, flags and functions, described behavior. Check each one
    against the code and the repository. Count the claims you checked and the
    wrong ones.
-4. **Paths.** List every new or changed code path (function, branch, condition,
-   error path) and name the test that fails when it is broken. A test that
+4. **Paths.** %s and name the test that fails when it is broken. A test that
    only runs the path does not count. A path with no such test is untested.
-   Count the paths, and list the untested ones.`, diffCmd)
+   Count the paths, and list the untested ones.`, intent, hunks, claims, paths)
 }
 
 // LeadBar is what the lead applies to its own work before it ends with done,
@@ -87,8 +107,16 @@ type PromptInput struct {
 	Checks   []CheckRun
 	Previous []Finding // the findings the previous round's fix was for
 	BlockOn  string
+	// Change is what a review after a reopen covers; nil when the review covers
+	// the whole pull request. With it, Files are the files the change touches.
+	Change *Change
+	// Picked are the ready review's findings that a person picked for the
+	// author to fix as they reopened the run. Only a prompt with Change names them.
+	Picked []Finding
 	// Request is what a person asked the lead to do after the previous
-	// round's ready verdict, or "": the previous round's fix did it.
+	// round's ready verdict, or "": the previous round's fix did it. With
+	// Change, it is what the person asked as they reopened the run after round
+	// Change.Round's review, however many rounds ago that was.
 	Request string
 }
 
@@ -97,6 +125,114 @@ type File struct {
 	Path      string
 	Additions int
 	Deletions int
+}
+
+// changeLogCmd is the git command that reads the author's own commits since a
+// ready verdict, the change a review after a reopen covers.
+func changeLogCmd(readyCommit string) string {
+	return "git log --first-parent --no-merges -p " + readyCommit + "..HEAD"
+}
+
+// findingEntry is a finding in the form the Ledger and the picked findings
+// list use.
+func findingEntry(f Finding) string {
+	return fmt.Sprintf("%s [%s] `%s`: %s", f.ID, f.Severity, f.Where(), oneLine(f.What))
+}
+
+// whatYouReview states what the review covers, from the top of the section
+// through the checkout paragraph.
+func whatYouReview(in PromptInput) string {
+	if in.Change == nil {
+		return fmt.Sprintf(`The ENTIRE pull request as it stands now, on every round: every hunk of the
+diff between its base and its head. Do not limit yourself to the commits added
+since an earlier round.
+
+The pull request is checked out in your working directory: branch %s at
+commit %s. Read the change with `+"`git diff %s...HEAD`"+` and the files as they
+are in the working directory. Read the PR's description with
+`+"`gh pr view %d`"+`.`, in.Branch, short(in.HeadSHA), in.BaseSHA, in.PR)
+	}
+
+	var b strings.Builder
+	c := in.Change
+	fmt.Fprintf(&b, `The change since round %d's review found this pull request ready to merge, and
+all of it. That review read commit %s.`, c.Round, short(c.Commit))
+	if c.empty() {
+		b.WriteString(`
+
+No commit was made since: a fix changed only the pull request's description.
+`)
+	} else {
+		b.WriteString(" The change is:\n\n")
+		if c.Commits > 0 {
+			fmt.Fprintf(&b, "- the author's own commits on the branch since then:\n  `%s`\n", changeLogCmd(c.Commit))
+		}
+		if len(c.Merges) > 0 {
+			b.WriteString(`- the conflict resolution of each merge of the base branch since then. The rest
+  of what a merge brings in is the base branch's code, which is not part of the
+  pull request:
+`)
+			for _, m := range c.Merges {
+				fmt.Fprintf(&b, "  - `git show --remerge-diff %s`\n", m)
+			}
+		}
+	}
+	b.WriteString(`
+Fixes of failing checks, and of the findings of any review since, are part of
+the change too.
+
+The rest of the pull request had a review that found it ready. Read it only to
+judge the change: what the change calls, what calls the change, and what the
+change makes untrue.
+
+`)
+	b.WriteString(reopenReason(in))
+	if c.empty() {
+		fmt.Fprintf(&b, `
+
+The pull request is checked out in your working directory: branch %s at
+commit %s. With no commit to read, read the PR's description with
+`+"`gh pr view %d`"+`, and the files as they are in the working directory.`, in.Branch, short(in.HeadSHA), in.PR)
+	} else {
+		fmt.Fprintf(&b, `
+
+The pull request is checked out in your working directory: branch %s at
+commit %s. Read the change with the commands above, and the files as they
+are in the working directory: a later commit can change what an earlier one
+added. Read the PR's description with `+"`gh pr view %d`"+`.`, in.Branch, short(in.HeadSHA), in.PR)
+	}
+	return b.String()
+}
+
+// reopenReason says why a person reopened the run, from the findings they
+// picked and what they asked for.
+func reopenReason(in PromptInput) string {
+	picked, request := in.Picked, strings.TrimSpace(in.Request)
+	switch {
+	case len(picked) == 0 && request == "":
+		return "A person reopened the run after that review, to have the base branch merged in."
+	case len(picked) == 0:
+		return "A person reopened the run after that review. They asked the author for this:\n\n" +
+			Quote(request) + "\n\n" +
+			"A change the request asks for is part of the pull request now, though the issue\n" +
+			"does not ask for it: review it as you review the rest of the change."
+	}
+	var lines []string
+	for _, f := range picked {
+		lines = append(lines, "- "+findingEntry(f))
+	}
+	var parts []string
+	parts = append(parts,
+		"A person reopened the run after that review. They picked these of its findings\nfor the author to fix:",
+		strings.Join(lines, "\n"))
+	if request != "" {
+		parts = append(parts,
+			"They asked the author for this:",
+			Quote(request),
+			"A change the request asks for is part of the pull request now, though the issue\n"+
+				"does not ask for it: review it as you review the rest of the change.")
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // Prompt is the reviewer's whole prompt: the review contract, the same for
@@ -112,14 +248,9 @@ func Prompt(in PromptInput) string {
 
 ## What you review
 
-The ENTIRE pull request as it stands now, on every round: every hunk of the
-diff between its base and its head. Do not limit yourself to the commits added
-since an earlier round.
-
-The pull request is checked out in your working directory: branch %s at
-commit %s. Read the change with `+"`git diff %s...HEAD`"+` and the files as they
-are in the working directory. Read the PR's description with
-`+"`gh pr view %d`"+`.
+`, in.PR, in.URL, in.Round)
+	b.WriteString(whatYouReview(in))
+	fmt.Fprintf(&b, `
 
 Do not change anything. Do not edit, create or delete files in the repository;
 do not commit, stash, check out another commit or branch, or push. kingpin
@@ -128,40 +259,58 @@ were, and stops the run if they are not. Do not post anything to GitHub:
 kingpin posts your review. Put any scratch file in a temporary directory
 outside the repository.
 
-The pull request changes these %d files:
-
-`, in.PR, in.URL, in.Round, in.Branch, short, in.BaseSHA, in.PR, len(in.Files))
+`)
+	if in.Change != nil {
+		fmt.Fprintf(&b, "The change touches these %d files:\n\n", len(in.Files))
+	} else {
+		fmt.Fprintf(&b, "The pull request changes these %d files:\n\n", len(in.Files))
+	}
 	for _, f := range in.Files {
 		fmt.Fprintf(&b, "- %s (+%d/-%d)\n", f.Path, f.Additions, f.Deletions)
 	}
 	if len(in.Files) == 0 {
-		b.WriteString("- (no files reported)\n")
+		if in.Change != nil {
+			b.WriteString("- (none)\n")
+		} else {
+			b.WriteString("- (no files reported)\n")
+		}
 	}
 	fmt.Fprintf(&b, "\nThe issue: %s.\n\nThe checks on %s: %s\n", in.Issue, short, checksLine(in.Checks))
-	if r := strings.TrimSpace(in.Request); r != "" {
-		fmt.Fprintf(&b, "\nAfter round %d's review found the pull request ready, a person asked its author\n"+
-			"for this, and the fix since then is the author's answer:\n\n%s\n\n"+
-			"A change the request asks for is part of the pull request now, though the\n"+
-			"issue does not ask for it: review it as you review the rest.\n", in.Round-1, Quote(r))
+	if in.Change == nil {
+		if r := strings.TrimSpace(in.Request); r != "" {
+			fmt.Fprintf(&b, "\nAfter round %d's review found the pull request ready, a person asked its author\n"+
+				"for this, and the fix since then is the author's answer:\n\n%s\n\n"+
+				"A change the request asks for is part of the pull request now, though the\n"+
+				"issue does not ask for it: review it as you review the rest.\n", in.Round-1, Quote(r))
+		}
 	}
 	b.WriteString("\n## Passes\n\nDo these passes, in order, and report the counts and the list they produce:\n\n")
-	b.WriteString(Passes("git diff " + in.BaseSHA + "...HEAD"))
+	b.WriteString(passes("git diff "+in.BaseSHA+"...HEAD", in.Change))
 	if len(in.Previous) > 0 {
 		b.WriteString("\n5. **Ledger.** The previous round's fix was for the findings below. Check each one\n" +
 			"   against the CURRENT code, not against the author's fix comment, and mark it\n" +
 			"   fixed or still_open. List a still-open finding again as a current finding,\n" +
 			"   at the same severity, with \"previous\" set to its ID.\n\n")
 		for _, f := range in.Previous {
-			fmt.Fprintf(&b, "   - %s [%s] `%s`: %s\n", f.ID, f.Severity, f.Where(), oneLine(f.What))
+			fmt.Fprintf(&b, "   - %s\n", findingEntry(f))
 		}
 	}
 	b.WriteString(`
 Every finding must survive your own check against the real code: name the
 concrete input or state that triggers it and the consequence. Drop anything
 you cannot trigger. An empty list is a normal result: do not manufacture
-findings. Do not propose changes to code the diff does not touch.
-
+findings. `)
+	if in.Change != nil {
+		b.WriteString(`Put a finding at the line of the change that causes it. When the
+change makes a line elsewhere wrong, such as a caller, name that line in
+` + "`what`" + `. When deleted lines cause it, give the file, leave ` + "`line`" + ` out, and name
+the deleted lines in ` + "`what`" + `. Do not propose changes to code the change does
+not touch.
 `)
+	} else {
+		b.WriteString("Do not propose changes to code the diff does not touch.\n")
+	}
+	b.WriteString("\n")
 	b.WriteString(SeverityRules)
 	fmt.Fprintf(&b, `
 
@@ -237,7 +386,12 @@ func RetryPrompt(problems []string) string {
 }
 
 // FixRules are the rules a fix follows. base is what the pull request's whole
-// diff is read against.
+// diff is read against. since is the ready verdict a person reopened the run
+// after, in the fix that reopen starts and in a fix after a review of the
+// change since then; it is nil after a needs-work review of the whole pull
+// request, and in a run whose reopen recorded no ready verdict. With it, a
+// missing test sends the Paths pass over the change since the ready commit
+// instead.
 //
 // A missing test is the one finding whose fix is not the narrowest change, and
 // a test is a fix that a finding below the gate can have. The rule says what
@@ -247,8 +401,8 @@ func RetryPrompt(problems []string) string {
 // first review had read and no fix had changed, and each needed a third
 // round. In another, the lead left two low findings alone "because they need
 // a new test or a behavior change".
-func FixRules(base, blockOn string) string {
-	return fixRules(base,
+func FixRules(base string, since *Ready, blockOn string) string {
+	return fixRules(base, since,
 		"A rejection does not close a finding: if\n  the next reviewer still finds the problem in the code, it blocks again.",
 		fmt.Sprintf(`- Findings ranked below %s, and the findings listed as not blocking: fix them
   only when the fix is a text-only edit (a comment, docstring, doc or message)
@@ -257,12 +411,14 @@ func FixRules(base, blockOn string) string {
 }
 
 // PickedFixRules are the rules for a fix of findings that a person picked
-// from a review whose verdict was ready, though they do not block.
-// The person has decided, so the rule that keeps a finding below the gate to
-// a text-only fix or a test gives way, and every other finding stays as it
-// is.
-func PickedFixRules(base string) string {
-	return fixRules(base,
+// from a review whose verdict was ready, though they do not block. since is
+// that ready verdict, which the person reopened the run after, whether or not
+// its review covered the whole pull request; it is nil only in a run whose
+// reopen recorded no ready verdict. The person has decided, so the
+// rule that keeps a finding below the gate to a text-only fix or a test gives
+// way, and every other finding stays as it is.
+func PickedFixRules(base string, since *Ready) string {
+	return fixRules(base, since,
 		"The next reviewer checks each one again\n  against the code.",
 		`- A person read the review and picked these findings, though they do not
   block. The rule that a finding that does not block gets only a text-only fix
@@ -271,15 +427,24 @@ func PickedFixRules(base string) string {
   them.`)
 }
 
-func fixRules(base, rejection, below string) string {
+func fixRules(base string, since *Ready, rejection, below string) string {
+	paths := fmt.Sprintf(`over the whole diff
+  (git diff %s...HEAD): list every new or changed code path with the test that`, base)
+	if since != nil {
+		paths = fmt.Sprintf(`over the change since round %d's
+  review found the pull request ready, this fix included
+  (`+"`%s`"+`, and
+  `+"`git show --remerge-diff <merge>`"+` for each merge of the base branch since):
+  list every new or changed code path with the test that`,
+			since.Round, changeLogCmd(since.Commit))
+	}
 	return fmt.Sprintf(`- Check each finding against the code first. A finding can be wrong: reject it
   with your reason, and the evidence. %s
 - Make the narrowest change that resolves each finding you accept. Do not
   restructure, rename, extend or improve anything the finding does not name,
   and do not act on other observations you make along the way.
 - A missing test is the exception. When you accept a finding that a code path
-  has no test, do the review's Paths pass again over the whole diff
-  (git diff %s...HEAD): list every new or changed code path with the test that
+  has no test, do the review's Paths pass again %s
   fails when it is broken, and give each path that has none a test, not only
   the paths the finding names. The next review does that pass from a fresh
   session, and a path it then finds untested is a new finding, at the rank of
@@ -288,7 +453,7 @@ func fixRules(base, rejection, below string) string {
 %s
 - Before you commit, re-read every comment, docstring, doc line, message and
   commit-message sentence you added or changed, and check each claim against
-  the code as it now stands.`, rejection, base, below)
+  the code as it now stands.`, rejection, paths, below)
 }
 
 func checksLine(checks []CheckRun) string {
