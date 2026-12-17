@@ -114,12 +114,20 @@ func fakeReply(role, prompt string) (string, error) {
 		if m := reviewRound.FindStringSubmatch(prompt); m != nil && m[1] == "1" {
 			// $FAKE_LOW: round 1 finds one low, which does not block at the
 			// default --block-on. $FAKE_MED: one med, which does.
+			// $FAKE_MED_AFTER_REOPEN: a review of the change since a ready
+			// verdict finds one med on feature.txt:1.
 			for _, sev := range []string{"low", "med"} {
 				if os.Getenv("FAKE_"+strings.ToUpper(sev)) != "" {
 					rev.Findings = []review.Finding{{Severity: sev, Path: "feature.txt", Line: 1, What: "the line has no full stop",
 						Trigger: "read feature.txt", Consequence: "the sentence never ends"}}
 				}
 			}
+		}
+		if os.Getenv("FAKE_MED_AFTER_REOPEN") != "" && strings.Contains(prompt, "The change since round") {
+			rev.Findings = append(rev.Findings, review.Finding{
+				Severity: "med", Path: "feature.txt", Line: 1, What: "the line has no full stop",
+				Trigger: "read feature.txt", Consequence: "the sentence never ends",
+			})
 		}
 		for _, f := range names {
 			c := review.Coverage{Path: f}
