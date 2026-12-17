@@ -1819,8 +1819,12 @@ finding from a bug. That is why the reviewer marks `missing_test`.
 
 The `full_reviews` limit (default 2) bounds how many rounds are full rounds. In
 rounds 1 to `full_reviews`, every finding at or above `--block-on` blocks, as
-before. A value at or above `--max-rounds` makes every round a full round; round
-numbers are the run's own, and a round after a reopen counts like any other. In a
+before, except where the reopen rule applies: after a reopen, a finding on older
+code does not block unless it ranks high or re-lists an earlier finding (see
+[Reviewing the change since a ready verdict](#reviewing-the-change-since-a-ready-verdict)).
+A value at or above `--max-rounds` makes every round a full round; round numbers
+are the run's own, and a round after a reopen counts like any other, with the
+reopen rule applied in it as in any review after a reopen. In a
 later round, a finding is exempt and does not block when the reviewer marked it
 `missing_test`, its `previous` is empty, and every line it names was last changed
 in a commit the previous round's review read. The lines are its own `path:line`
