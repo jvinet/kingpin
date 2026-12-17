@@ -420,6 +420,10 @@ func (l *Loop) clarify(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	guide, err := l.reviewGuide(ctx)
+	if err != nil {
+		return err
+	}
 	rs, _ := status.CheckReady(r, sidekick)
 	turn := l.st.Turn.N
 	l.addDecisions(rs.Decisions)
@@ -433,7 +437,7 @@ func (l *Loop) clarify(ctx context.Context) error {
 	l.st.ClarifyTasks = l.st.Tasks
 	// The step first: the prompt names the piece kingpin asks for in it.
 	l.st.Step = StepImplement
-	l.st.LeadInput = l.withSet(l.implementPrompt())
+	l.st.LeadInput = l.withSet(l.implementPrompt(strings.TrimSpace(guide) != ""))
 	if err := l.save(); err != nil {
 		return err
 	}
@@ -1068,6 +1072,25 @@ func (l *Loop) review(ctx context.Context) error {
 	return l.decide(ctx, rev, v)
 }
 
+// reviewGuide returns the repository's review guide as the base branch has
+// it, and "" when the base branch has none. A pull request cannot change the
+// guide its own review reads. A git error is a warning, and the review or the
+// lead's bar goes on without the guide: the guide helps a review, and a run
+// does not stop for it. A loop that is stopped while it reads the guide
+// returns the context's error, as at any other point, and reads the guide
+// again when it resumes.
+func (l *Loop) reviewGuide(ctx context.Context) (string, error) {
+	text, err := l.git().FileAt(ctx, l.baseRef(), review.GuideFile)
+	switch {
+	case err == nil:
+		return text, nil
+	case ctx.Err() != nil:
+		return "", ctx.Err()
+	}
+	l.warn("reading %s from %s: %v: going on without the repository's review guide", review.GuideFile, l.baseRef(), err)
+	return "", nil
+}
+
 // runReview runs the reviewer in a fresh session on the pull request, or on
 // the change since a ready verdict after a reopen, checks its reply against
 // the contract, and checks that it changed nothing.
@@ -1114,7 +1137,11 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 	for _, f := range in.Files {
 		paths = append(paths, f.Path)
 	}
-	rctx := review.Context{Round: round, Files: paths, Previous: in.Previous, Change: in.Change != nil}
+	rctx := review.Context{Round: round, Files: paths, Previous: in.Previous, Change: in.Change != nil,
+		Request: strings.TrimSpace(in.Request) != ""}
+	if in.Guide, err = l.reviewGuide(ctx); err != nil {
+		return nil, err
+	}
 	reply, err := l.exchange(ctx, turnSpec{
 		role:    profile.Reviewer,
 		purpose: fmt.Sprintf("review round %d of %s", round, l.prURL()),

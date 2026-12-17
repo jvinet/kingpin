@@ -171,7 +171,9 @@ func (r Reopened) String() string {
 // what a person decided after reading the last review: fix the findings they
 // picked (PickFindings), though those do not block; do what they
 // asked, request, when it is not ""; and merge the base branch in when the
-// PR now conflicts with it, which Reopen asks GitHub itself. The caller holds
+// PR now conflicts with it, which Reopen asks GitHub itself. Reopen records
+// what the person asked among the run's decisions, as a person's decision,
+// which goes into the PR's "## Decisions" with the fix. The caller holds
 // the run's lock, and st is the run's state, with any limit the person
 // changed. Reopen changes nothing until the PR is open and still at the
 // commit that the review read, there is something for the lead to do, and
@@ -258,6 +260,10 @@ func (l *Loop) reopen(ctx context.Context, r *Reopened) error {
 	st.Reopened = &review.Ready{Round: st.Round, Commit: st.Reviewed}
 	if r.Request != "" {
 		st.Request = &run.Request{Round: st.Round, Text: r.Request}
+		st.Decisions = append(st.Decisions, run.Decision{
+			Decision: fmt.Sprintf("After round %d's review found the pull request ready, a person asked for this: %s", st.Round, r.Request),
+			By:       run.ByPerson,
+		})
 	}
 	st.Step, st.FixBase, st.Failing = StepFix, st.Reviewed, nil
 	st.Turn, st.CleanAsked = nil, false

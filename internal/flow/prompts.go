@@ -313,7 +313,9 @@ func (l *Loop) clarifyPrompt() string {
 	return b.String()
 }
 
-func (l *Loop) implementPrompt() string {
+// implementPrompt is the implement step's prompt. guide reports whether the
+// base branch has a review guide.
+func (l *Loop) implementPrompt(guide bool) string {
 	var b strings.Builder
 	n := l.asking()
 	b.WriteString("## Step: Implement\n\nImplement your plan.")
@@ -329,7 +331,7 @@ func (l *Loop) implementPrompt() string {
 			"command that shows it passing.")
 	}
 	b.WriteString(" Commit as you go.\n\n")
-	b.WriteString(review.LeadBar(l.baseRef(), l.st.Limits.BlockOn))
+	b.WriteString(review.LeadBar(l.baseRef(), l.st.Limits.BlockOn, guide))
 	if n > 0 {
 		b.WriteString("\n\nWhen no piece of your plan waits on a brief, and the work meets the bar, end\nyour turn with `done`:\n\n")
 	} else {

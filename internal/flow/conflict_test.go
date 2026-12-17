@@ -2,6 +2,8 @@ package flow
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -49,6 +51,7 @@ func TestReopenDoesWhatAPersonAsked(t *testing.T) {
 		w.agent.untested = map[int][]review.Untested{2: {{Path: "a.go", Line: 9, What: "the retry path", Why: "no input reaches it"}}}
 		d, st := readyRun(t, w)
 		pushes, reviews := w.repo.pushes, len(w.prompts["reviewer"])
+		decisions := len(st.Decisions)
 
 		const asked = "Keep the old flag as an alias.\nSay so in the help."
 		r, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "  "+asked+"\n")
@@ -65,6 +68,15 @@ func TestReopenDoesWhatAPersonAsked(t *testing.T) {
 		}
 		if re := eventsOf(t, d, KindReopened); len(re) != 1 || re[0].Text != "a person asked: Keep the old flag as an alias. Say so in the help." {
 			t.Errorf("reopen events: %+v", re)
+		}
+		wantDecision := run.Decision{
+			Decision: "After round 2's review found the pull request ready, a person asked for this: Keep the old flag as an alias.\nSay so in the help.",
+			By:       run.ByPerson,
+		}
+		if len(st.Decisions) != decisions+1 {
+			t.Errorf("decisions: %d, want %d", len(st.Decisions), decisions+1)
+		} else if st.Decisions[decisions] != wantDecision {
+			t.Errorf("the request's decision = %+v, want %+v", st.Decisions[decisions], wantDecision)
 		}
 
 		st = mustLoop(t, w, d)
@@ -100,6 +112,156 @@ func TestReopenDoesWhatAPersonAsked(t *testing.T) {
 		}
 		if strings.Contains(rp, "**Ledger.**") {
 			t.Errorf("round 3's review prompt has a ledger, and no finding was picked:\n%s", rp)
+		}
+		if pr, _ := w.gh.PR(t.Context(), w.gh.prs[0].Number); !strings.Contains(pr.Body, "- After round 2's review found the pull request ready, a person asked for this: Keep the old flag as an alias. Say so in the help. _A person's decision._") {
+			t.Errorf("the PR body lacks the request among the decisions:\n%s", pr.Body)
+		}
+	})
+}
+
+// A person's request is recorded among the PR's decisions, so a review whose
+// prompt does not quote the request finds the requested change stated in
+// "decisions": here a review of the whole pull request, which follows when
+// kingpin cannot work out the change since the ready verdict, in a later round
+// and after a later reopen.
+func TestALaterReviewFindsTheRequestInTheDecisions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		w.agent.findings = maps.Clone(w.agent.findings)
+		w.agent.findings[3] = []review.Finding{{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"}}
+		w.agent.findings[4] = []review.Finding{{Severity: "low", Path: "a.go", Line: 5, What: "the error names the wrong flag"}}
+		w.agent.findings[5] = []review.Finding{}
+		const what = "an empty name is now an error"
+		w.agent.behaviors = map[int][]review.Behavior{
+			3: {{Path: "a.go", Line: 9, What: what, Stated: "request"}},
+			4: {{Path: "a.go", Line: 9, What: what, Stated: "decisions"}},
+			5: {{Path: "a.go", Line: 9, What: what, Stated: "decisions"}},
+		}
+		st.Limits.MaxRounds = 5
+		// Once round 3's review has run, git cannot list the change, so
+		// every later review covers the whole pull request.
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Reviewer && strings.Contains(prompt, ", round 3. A program reads") {
+				w.repo.mu.Lock()
+				w.repo.changeErr = errors.New("git cannot list the change")
+				w.repo.mu.Unlock()
+			}
+			return "", false, false
+		}
+		reviews := len(w.prompts[profile.Reviewer])
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "Make an empty name an error."); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 4 {
+			t.Fatalf("after the first loop: %s in round %d (ready %v): %s", st.Status, st.Round, st.Ready, st.Reason)
+		}
+		if n := len(w.prompts[profile.Reviewer]); n != reviews+2 {
+			t.Errorf("reviewer prompts %d (was %d), want 2 more", n, reviews)
+		}
+		rev, err := readFindings(d, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rev.Behaviors) != 1 || rev.Behaviors[0].Stated != "decisions" {
+			t.Errorf("round 4's changed behaviors: %+v", rev.Behaviors)
+		}
+		const decision = "After round 2's review found the pull request ready, a person asked for this: Make an empty name an error. _A person's decision._"
+		for _, round := range []int{3, 4} {
+			if body := w.agent.bodyAt[round]; !strings.Contains(body, decision) {
+				t.Errorf("round %d's review ran without the request in the PR's decisions:\n%s", round, body)
+			}
+		}
+		if r3 := w.prompts[profile.Reviewer][reviews]; !strings.Contains(r3, "> Make an empty name an error.") {
+			t.Errorf("round 3's review prompt does not quote the request:\n%s", r3)
+		}
+		r4 := w.prompts[profile.Reviewer][reviews+1]
+		if !strings.Contains(r4, "The ENTIRE pull request") || strings.Contains(r4, "Make an empty name an error.") {
+			t.Errorf("round 4's review prompt is not a whole-PR review that quotes no request:\n%s", r4)
+		}
+		if _, err := Reopen(t.Context(), d, w.state(d), w.deps(), SplitPicks("low"), ""); err != nil {
+			t.Fatal(err)
+		}
+		st = w.state(d)
+		if st.Request != nil {
+			t.Errorf("after the second reopen: request %+v, want nil", st.Request)
+		}
+		found := false
+		for _, dec := range st.Decisions {
+			if dec.Decision == "After round 2's review found the pull request ready, a person asked for this: Make an empty name an error." {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("after the second reopen: decisions %+v lack the first request", st.Decisions)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 5 {
+			t.Fatalf("after the second loop: %s in round %d (ready %v): %s", st.Status, st.Round, st.Ready, st.Reason)
+		}
+		if r5 := w.prompts[profile.Reviewer][reviews+2]; !strings.Contains(r5, "The ENTIRE pull request") || strings.Contains(r5, "Make an empty name an error.") {
+			t.Errorf("round 5's review prompt is not a whole-PR review that quotes no request:\n%s", r5)
+		}
+		if !strings.Contains(w.agent.bodyAt[5], decision) {
+			t.Errorf("round 5's review ran without the request in the PR's decisions:\n%s", w.agent.bodyAt[5])
+		}
+	})
+}
+
+// A change the person's request asks for is stated by the request, and the
+// review of its fix accepts it without a correction.
+func TestARequestedChangeIsStatedByTheRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.agent.behaviors = map[int][]review.Behavior{3: {{Path: "a.go", Line: 9, What: "an empty name is now an error", Stated: "request"}}}
+		d, st := readyRun(t, w)
+		reviews := len(w.prompts[profile.Reviewer])
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "Make an empty name an error."); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("after the fix: %s in round %d (ready %v): %s", st.Status, st.Round, st.Ready, st.Reason)
+		}
+		if n := len(w.prompts[profile.Reviewer]); n != reviews+1 {
+			t.Errorf("reviews %d (was %d), want 1 more", n, reviews)
+		}
+		rev, err := readFindings(d, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rev.Behaviors) != 1 || rev.Behaviors[0].Stated != "request" {
+			t.Errorf("findings.json's changed behaviors: %+v", rev.Behaviors)
+		}
+	})
+}
+
+// In an ordinary review, whose prompt quotes no request, "request" is no
+// place a change can be stated; the review is sent back, and two invalid
+// replies stop the run.
+func TestARequestIsNoStatedPlaceInAnOrdinaryReview(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		w.agent.behaviors = map[int][]review.Behavior{1: {{Path: "a.go", Line: 9, What: "x", Stated: "request"}}}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status == run.Ended && st.Ready {
+			t.Fatalf("the run ended ready with request as a stated place: %s", st.Reason)
+		}
+		if st.Status != run.Stopped {
+			t.Errorf("status %q, want %s", st.Status, run.Stopped)
+		}
+		found := false
+		for _, p := range w.prompts[profile.Reviewer][1:] {
+			if strings.Contains(p, `"stated" is "request"`) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no reviewer prompt after the first names request as no place: %q", w.prompts[profile.Reviewer])
 		}
 	})
 }

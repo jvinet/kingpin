@@ -181,7 +181,7 @@ func TestTheReviewAfterAReopenMustCoverTheChangesFiles(t *testing.T) {
 				return reply("First reply.", review.Reviewed{
 					Status: "reviewed", Findings: []review.Finding{},
 					Coverage:      []review.Coverage{{Path: "a.go"}, {Path: "b.go"}},
-					ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: []review.Untested{},
+					ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: []review.Untested{}, Behaviors: []review.Behavior{},
 					Previous: []review.Ledger{{ID: "R2-F1", State: review.StateFixed}},
 				}), false, true
 			}
@@ -417,7 +417,7 @@ func TestAReviewAfterAReopenWarnsOfCoverageOutsideTheChange(t *testing.T) {
 				return reply("First reply.", review.Reviewed{
 					Status: "reviewed", Findings: []review.Finding{},
 					Coverage:      []review.Coverage{{Path: "c.go"}, {Path: "z.go"}},
-					ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: []review.Untested{},
+					ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: []review.Untested{}, Behaviors: []review.Behavior{},
 					Previous: []review.Ledger{{ID: "R2-F1", State: review.StateFixed}},
 				}), false, true
 			}

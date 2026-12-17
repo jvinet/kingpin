@@ -127,6 +127,23 @@ func (r Repo) Blame(ctx context.Context, commit, path string, n int) (string, er
 	return sha, nil
 }
 
+// FileAt returns the content of path as commit-ish ref has it, trimmed as Run
+// trims its output, and "" when ref has no regular file at path: no entry, or
+// a directory, a submodule or a symlink there. A symlink is no file: its blob
+// is the path it points to, not that file's text. It reads the commit, not
+// the worktree. ls-tree's --format needs git 2.36 or later.
+func (r Repo) FileAt(ctx context.Context, ref, path string) (string, error) {
+	out, err := r.Run(ctx, "ls-tree", "--full-tree", "--format=%(objectmode) %(objectname)", ref, "--", path)
+	if err != nil {
+		return "", err
+	}
+	mode, obj, _ := strings.Cut(out, " ")
+	if mode != "100644" && mode != "100755" {
+		return "", nil
+	}
+	return r.Run(ctx, "cat-file", "blob", obj)
+}
+
 // isObjectID reports whether s is a lowercase SHA-1 or SHA-256 object ID.
 func isObjectID(s string) bool {
 	if len(s) != 40 && len(s) != 64 {

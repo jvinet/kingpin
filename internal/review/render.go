@@ -136,8 +136,12 @@ func RenderReview(in Input) string {
 	if in.Rev.Untested != nil {
 		untested = fmt.Sprint(len(in.Rev.Untested))
 	}
-	fmt.Fprintf(&b, "\nPasses: claims checked %s (wrong %s); code paths %s (untested %s).\n",
-		count(in.Rev.ClaimsChecked), count(in.Rev.ClaimsWrong), count(in.Rev.CodePaths), untested)
+	behaviors := "?"
+	if in.Rev.Behaviors != nil {
+		behaviors = fmt.Sprintf("%d (not stated %d)", len(in.Rev.Behaviors), len(in.Rev.Unstated()))
+	}
+	fmt.Fprintf(&b, "\nPasses: claims checked %s (wrong %s); code paths %s (untested %s); behaviors changed %s.\n",
+		count(in.Rev.ClaimsChecked), count(in.Rev.ClaimsWrong), count(in.Rev.CodePaths), untested, behaviors)
 	fmt.Fprintf(&b, "Checks on `%s`: %s\n\n", short(in.HeadSHA), checksLine(in.Checks))
 	t := in.Rev.Tally()
 	fmt.Fprintf(&b, "Summary: high %d · med %d · low %d · nit %d\n\n", t["high"], t["med"], t["low"], t["nit"])

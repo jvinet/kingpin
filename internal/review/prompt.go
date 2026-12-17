@@ -30,6 +30,15 @@ const AngleBrackets = "In any Markdown you write, put anything in angle brackets
 	"placeholder (`<repo>`, `rounds_<a>_<b>`), a generic type (`List<String>`) or a\n" +
 	"tag. Markdown takes it for HTML, which GitHub hides."
 
+// GuideFile is the repository's own review guide, at its root: what its
+// reviews must always check. kingpin reads it from the base branch, never
+// from the pull request, so a pull request cannot change the guide its own
+// review reads.
+const GuideFile = "REVIEW.md"
+
+// MaxGuide is how many characters of the guide the reviewer's prompt quotes.
+const MaxGuide = 20000
+
 // Passes are the review's bounded passes, the same for the reviewer and for
 // the lead before it declares done. diffCmd is how to read the whole change.
 func Passes(diffCmd string) string { return passes(diffCmd, nil) }
@@ -41,6 +50,7 @@ func passes(diffCmd string, change *Change) string {
 	claims := `the PR body`
 	paths := `List every new or changed code path (function, branch, condition,
    error path)`
+	from, fromCode := "the base branch", "the base branch's code"
 	if change != nil {
 		intent = `Read the issue, the PR description, and what the person reopened
    the run for, above.`
@@ -54,6 +64,8 @@ func passes(diffCmd string, change *Change) string {
    request says when it did)`
 		paths = `List every code path the change adds or changes (function, branch,
    condition, error path)`
+		from = fmt.Sprintf("the commit that round %d's review read", change.Round)
+		fromCode = "that commit's code"
 	}
 	return fmt.Sprintf(`1. **Intent.** %s Decisions under
    "## Decisions" are choices a person made or accepted: work that follows one
@@ -67,12 +79,50 @@ func passes(diffCmd string, change *Change) string {
    wrong ones.
 4. **Paths.** %s and name the test that fails when it is broken. A test that
    only runs the path does not count. A path with no such test is untested.
-   Count the paths, and list the untested ones.`, intent, hunks, claims, paths)
+   Count the paths, and list the untested ones.
+5. **Behavior.** List each way the change makes the program behave differently
+   from %s, and check each one against the
+   issue, the PR description, its Decisions and the code's own comments. A
+   difference that none of them states, or that one of them denies, is a
+   finding. Look at least at these:
+   - **Inputs.** For each new or changed condition, branch, pattern, threshold,
+     default, query or ordering, name the inputs that now get a different
+     result, and what they get.
+   - **Callers and twins.** When the change alters what a function, method,
+     field or column means, returns or raises, read its callers, also those the
+     diff does not touch. When the repository has another implementation of
+     the same rule, in another module or language, check that the two still
+     agree.
+   - **Failure.** For each new call that can fail, such as a read, a request, a
+     parse or a write, name what else stops when it fails: the rest of its
+     block, loop, job or task.
+   - **Restart.** When the change reads a stream, a cursor, pages or a
+     checkpoint, follow a read that stops part way and starts again.
+   - **Real input.** When the change alters how input is matched, classified or
+     parsed, and the repository keeps recorded real input or says how to replay
+     it, run %s (for example from git archive, in a
+     temporary directory) and the change's over it, and explain each result
+     that differs.
+   - **Doc or code.** When a comment or a doc and the code disagree, decide
+     which one is wrong before you file it. When the text says what the change
+     was meant to do, the code is the finding.
+   Count the behaviors you list, and those that no text states.`, intent, hunks, claims, paths, from, fromCode)
 }
 
 // LeadBar is what the lead applies to its own work before it ends with done,
 // so the lead, the sidekick and the reviewer work to one definition of done.
-func LeadBar(base, blockOn string) string {
+// guide reports whether the base branch has a GuideFile.
+func LeadBar(base, blockOn string, guide bool) string {
+	guideNote := ""
+	if guide {
+		guideNote = fmt.Sprintf(`
+The base branch keeps a %s: the repository's own list of what its
+reviews check, which the reviewer gets with the passes. Read it as the
+reviewer gets it, with `+"`git show %s:%s`"+`, and apply its checks with
+the passes before you end with done. Where it ranks findings its own way, the
+severity rules below apply.
+`, GuideFile, base, GuideFile)
+	}
 	return fmt.Sprintf(`## What done means
 
 Passing tests are only the floor, and what a sidekick's report says it
@@ -80,18 +130,21 @@ verified is its own claim. Before you end with done, review the branch the way
 the reviewer will, from the code:
 
 %s
-
+%s
 %s
 
 Fix, or delegate the fix of, every problem you find that ranks %s: the
 reviewer checks the same things from a fresh session, and a finding at or above
-that gate costs a whole review round. Then map each requirement of the issue to
+that gate costs a whole review round. State each change in behavior you mean
+to make in your summary or your decisions, which kingpin puts in the pull
+request's description: the reviewer's Behavior pass makes a finding of each
+change that no text states. Then map each requirement of the issue to
 the commits that meet it and the test that shows it, or to your reason for
 having no test, and report your Paths pass: the number of code paths, and each
 path you leave untested, with your reason. The reviewer ranks an untested path
 med unless there is a reason it is no finding: for example, breaking the path
 changes nothing a caller can observe, or no input reaches it. That its trigger
-is unlikely is not a reason.`, Passes("git diff "+base+"...HEAD"), SeverityRules, GateNames(blockOn))
+is unlikely is not a reason.`, Passes("git diff "+base+"...HEAD"), guideNote, SeverityRules, GateNames(blockOn))
 }
 
 // PromptInput is what the reviewer's prompt is built from.
@@ -118,6 +171,9 @@ type PromptInput struct {
 	// Change, it is what the person asked as they reopened the run after round
 	// Change.Round's review, however many rounds ago that was.
 	Request string
+	// Guide is GuideFile as the base branch has it, or "" when the base
+	// branch has none.
+	Guide string
 }
 
 // File is one changed file.
@@ -284,10 +340,13 @@ outside the repository.
 				"issue does not ask for it: review it as you review the rest.\n", in.Round-1, Quote(r))
 		}
 	}
-	b.WriteString("\n## Passes\n\nDo these passes, in order, and report the counts and the list they produce:\n\n")
+	if g := strings.TrimSpace(in.Guide); g != "" {
+		b.WriteString(guideSection(g, in.BaseSHA))
+	}
+	b.WriteString("\n## Passes\n\nDo these passes, in order, and report the counts and the lists they produce:\n\n")
 	b.WriteString(passes("git diff "+in.BaseSHA+"...HEAD", in.Change))
 	if len(in.Previous) > 0 {
-		b.WriteString("\n5. **Ledger.** The previous round's fix was for the findings below. Check each one\n" +
+		b.WriteString("\n6. **Ledger.** The previous round's fix was for the findings below. Check each one\n" +
 			"   against the CURRENT code, not against the author's fix comment, and mark it\n" +
 			"   fixed or still_open. List a still-open finding again as a current finding,\n" +
 			"   at the same severity, with \"previous\" set to its ID.\n\n")
@@ -308,7 +367,11 @@ the deleted lines in ` + "`what`" + `. Do not propose changes to code the change
 not touch.
 `)
 	} else {
-		b.WriteString("Do not propose changes to code the diff does not touch.\n")
+		b.WriteString(`A finding is about what the change does: put it at the line of the
+change that causes it, and name in "what" each line outside the diff that the
+change makes wrong, such as a caller, a twin or a doc. Do not propose other
+changes to code the diff does not touch.
+`)
 	}
 	b.WriteString("\n")
 	b.WriteString(SeverityRules)
@@ -339,6 +402,10 @@ Then end your reply with the status block, the last thing in the reply:
   "untested_paths": [
     {"path": "dir/file.go", "line": 42, "what": "the branch for an empty list", "finding": 1},
     {"path": "dir/file.go", "line": 88, "what": "the guard against a nil map", "why": "why it is not a finding"}
+  ],
+  "changed_behaviors": [
+    {"path": "dir/file.go", "line": 42, "what": "an empty list now returns an error, where it returned nil", "finding": 1},
+    {"path": "dir/file.go", "line": 60, "what": "a name with a trailing dot now matches", "stated": "description"}
   ]%s
 }
 `+"```"+`
@@ -359,6 +426,19 @@ Then end your reply with the status block, the last thing in the reply:
 		map[bool]string{true: `,
   "previous": [{"id": "R1-F1", "state": "fixed"}, {"id": "R1-F2", "state": "still_open"}]`, false: ""}[len(in.Previous) > 0],
 		len(in.Files))
+	b.WriteString(`- changed_behaviors: one entry for EVERY change in behavior the Behavior pass
+  lists; [] when the change alters no behavior. In "what", name the input and
+  what it now gets. When the issue, the description, its Decisions or the
+  code's comments state the change and none of them denies it, give in
+  "stated" where: "issue", "description", "decisions" or "comments".
+  Otherwise the change is a finding: give its number in findings, counting
+  from 1, in "finding". Give one of the two, never both. Such a finding is
+  never only a missing test: leave missing_test out of it.
+`)
+	if strings.TrimSpace(in.Request) != "" {
+		b.WriteString("  A change the person's request above asks for is stated there: give\n" +
+			"  \"stated\": \"request\".\n")
+	}
 	b.WriteString(`- missing_test: set "missing_test": true on a finding that is only a missing
   test: the code does what the issue, the pull request's description and the
   code's own comments say it does, and the finding is that no test fails when
@@ -369,6 +449,33 @@ Then end your reply with the status block, the last thing in the reply:
 `)
 	if len(in.Previous) > 0 {
 		b.WriteString("- previous: one entry for each finding the Ledger pass lists above.\n")
+	}
+	return b.String()
+}
+
+// guideSection quotes the repository's review guide, cut at MaxGuide
+// characters. base is the ref it was read from.
+func guideSection(guide, base string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `
+## The repository's review guide
+
+The base branch keeps a %s: the repository's own list of what its reviews
+check. kingpin quotes it as %s has it, so a change the pull request makes to
+it is not in this quote. Apply its checks with the passes below. kingpin's
+severity rules, its gate and the status block still decide: where the guide
+ranks findings its own way, or says what to post and when, follow kingpin's
+rules.
+
+`, GuideFile, base)
+	r := []rune(guide)
+	cut := len(r) > MaxGuide
+	if cut {
+		guide = string(r[:MaxGuide])
+	}
+	b.WriteString(Quote(guide) + "\n")
+	if cut {
+		fmt.Fprintf(&b, "\nkingpin cut the guide here: it has %d characters, and this prompt quotes the\nfirst %d. Read the rest with `git show %s:%s`.\n", len(r), MaxGuide, base, GuideFile)
 	}
 	return b.String()
 }

@@ -40,8 +40,9 @@ effort):
 - **lead** — plans the work, asks you what it cannot decide, delegates briefs,
   verifies what comes back, and handles review fixes.
 - **sidekick** *(optional)* — implements and tests the briefs the lead sends it.
-- **reviewer** — reviews the PR in a fresh session every round; after a
-  reopen, it reviews the change since the ready verdict.
+- **reviewer** — reviews the PR in a fresh session every round, with the
+  repository's own `REVIEW.md` when its base branch has one; after a reopen,
+  it reviews the change since the ready verdict.
 
 ```
 issue ──▶ worktree ──▶ clarify (lead ⇄ you) ──▶ implement (lead ⇄ sidekick)
@@ -69,7 +70,8 @@ total      47.4M  222.8k  $18.42
 
 ## Quick start
 
-Requires `git`, `gh` (signed in), and the harnesses your profiles use on `PATH`.
+Requires `git` (2.36 or later to read a repository's `REVIEW.md`), `gh`
+(signed in), and the harnesses your profiles use on `PATH`.
 
 ```sh
 make install    # installs into ~/.local/bin (override with INSTALL_DIR=<dir>)

@@ -447,7 +447,7 @@ func TestACorrectedReviewIsAskedForItsNotesAgain(t *testing.T) {
 				sent = true
 				n, z := 3, 0
 				return reply("Pass 1: the first notes.", review.Reviewed{Status: "reviewed", Findings: []review.Finding{},
-					ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: []review.Untested{}}), false, true
+					ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: []review.Untested{}, Behaviors: []review.Behavior{}}), false, true
 			}
 			return "", false, false
 		}

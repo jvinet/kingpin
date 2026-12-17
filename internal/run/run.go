@@ -224,7 +224,9 @@ type State struct {
 	// that ended ready: the text typed after :fix, or --message with
 	// `kingpin resume --fix`. The lead answers for it in its fix, as the
 	// item "request", and every review of the change since then is told of
-	// it.
+	// it. kingpin also records the request among Decisions, so a review of
+	// the whole pull request, or one after a later reopen, reads it in the
+	// PR's description.
 	Request *Request `json:"request,omitempty"`
 	// Conflict is the commit of the base branch that the PR conflicts with,
 	// as kingpin fetched it from origin, while the fix that merges it in is

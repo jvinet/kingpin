@@ -110,7 +110,7 @@ func fakeReply(role, prompt string) (string, error) {
 			}
 			names = strings.Fields(files)
 		}
-		rev := review.Reviewed{Status: "reviewed", Findings: []review.Finding{}, Untested: []review.Untested{}}
+		rev := review.Reviewed{Status: "reviewed", Findings: []review.Finding{}, Untested: []review.Untested{}, Behaviors: []review.Behavior{}}
 		if m := reviewRound.FindStringSubmatch(prompt); m != nil && m[1] == "1" {
 			// $FAKE_LOW: round 1 finds one low, which does not block at the
 			// default --block-on. $FAKE_MED: one med, which does.

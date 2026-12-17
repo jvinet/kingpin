@@ -62,6 +62,16 @@ type fakeRepo struct {
 	blame    map[string]string
 	blames   []string
 	blameErr error
+	// files maps "ref:path" to the file's content as ref has it, as FileAt
+	// answers it; fileAts records each call as "ref:path". fileErr makes
+	// FileAt fail.
+	files   map[string]string
+	fileAts []string
+	fileErr error
+	// onFileAt, when set, is called with the number of each FileAt call
+	// (from 1) before FileAt answers, outside the lock; a test cancels the
+	// loop's context there, as a SIGTERM during the git call would.
+	onFileAt func(n int)
 	// ancestors records each IsAncestor call as "a b".
 	ancestors []string
 	// ancestorErr makes IsAncestor fail when a is ancestorErrFor.
@@ -218,6 +228,27 @@ func (r *fakeRepo) Blame(_ context.Context, commit, path string, n int) (string,
 		return c, nil
 	}
 	return "", fmt.Errorf("fatal: no such line %s:%d in %s", path, n, commit)
+}
+
+// FileAt answers from the test's files map, or "" when it has no entry.
+func (r *fakeRepo) FileAt(ctx context.Context, ref, path string) (string, error) {
+	r.mu.Lock()
+	r.fileAts = append(r.fileAts, ref+":"+path)
+	n := len(r.fileAts)
+	hook := r.onFileAt
+	r.mu.Unlock()
+	if hook != nil {
+		hook(n)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.fileErr != nil {
+		return "", r.fileErr
+	}
+	return r.files[ref+":"+path], nil
 }
 
 // holdsLocked reports whether commit at's history holds commit a.
@@ -476,6 +507,17 @@ func (g *fakeGH) EditBody(_ context.Context, n int, body string) error {
 		}
 	}
 	return fmt.Errorf("no PR %d", n)
+}
+
+// firstBody is the first PR's body, for a test that records what a review
+// saw in the PR's description.
+func (g *fakeGH) firstBody() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.prs) == 0 {
+		return ""
+	}
+	return g.prs[0].Body
 }
 
 func (g *fakeGH) Files(context.Context, int) ([]review.File, error) {
@@ -858,6 +900,10 @@ type script struct {
 	// round -> the untested paths the reviewer lists in that round; default:
 	// none.
 	untested map[int][]review.Untested
+	// round -> the changes in behavior the reviewer lists in that round; default: none.
+	behaviors map[int][]review.Behavior
+	// bodyAt maps the round of each review to the PR body when it ran.
+	bodyAt   map[int]string
 	round    int
 	fixRound string
 	// describe: the lead's fix of a review's findings corrects the pull
@@ -1094,6 +1140,10 @@ func (sc *script) reviewer(prompt string) string {
 	if m := roundRE.FindStringSubmatch(prompt); m != nil {
 		sc.round, _ = strconv.Atoi(m[1])
 	}
+	if sc.bodyAt == nil {
+		sc.bodyAt = map[int]string{}
+	}
+	sc.bodyAt[sc.round] = sc.w.gh.firstBody()
 	findings, ok := sc.findings[sc.round]
 	if !ok && sc.round == 1 {
 		findings = []review.Finding{{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"}}
@@ -1111,7 +1161,11 @@ func (sc *script) reviewer(prompt string) string {
 	if untested == nil {
 		untested = []review.Untested{}
 	}
-	rev := review.Reviewed{Status: "reviewed", Findings: findings, Coverage: cov, ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: untested}
+	behaviors := sc.behaviors[sc.round]
+	if behaviors == nil {
+		behaviors = []review.Behavior{}
+	}
+	rev := review.Reviewed{Status: "reviewed", Findings: findings, Coverage: cov, ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: untested, Behaviors: behaviors}
 	for _, l := range sc.ledger {
 		rev.Previous = append(rev.Previous, review.Ledger{ID: l.ID, State: review.StateFixed})
 	}

@@ -27,7 +27,11 @@ const goodReview = `{"status":"reviewed",
  "claims_checked":4,"claims_wrong":0,"code_paths":3,
  "untested_paths":[
   {"path":"a.go","line":10,"what":"the branch for an empty input","finding":2},
-  {"path":"c.go","line":7,"what":"the guard against a closed channel","why":"no caller closes it"}]}`
+  {"path":"c.go","line":7,"what":"the guard against a closed channel","why":"no caller closes it"}],
+ "changed_behaviors":[
+  {"path":"a.go","line":10,"what":"an empty input now panics","finding":2},
+  {"path":"b.go","line":3,"what":"a blank line is now kept","stated":"description"},
+  {"path":"c.go","line":7,"what":"a closed channel now ends the loop","stated":"comments"}]}`
 
 const missingTestBullet = `- missing_test: set "missing_test": true on a finding that is only a missing
   test: the code does what the issue, the pull request's description and the
@@ -43,7 +47,8 @@ func TestCheckMissingTestNeedsItsUntestedPath(t *testing.T) {
 	review := func(findings, untested string) string {
 		return `{"status":"reviewed","findings":[` + findings + `],` +
 			`"coverage":[{"path":"a.go","findings":2}],` +
-			`"claims_checked":1,"claims_wrong":0,"code_paths":2,"untested_paths":` + untested + `}`
+			`"claims_checked":1,"claims_wrong":0,"code_paths":2,"untested_paths":` + untested + `,` +
+			`"changed_behaviors":[]}`
 	}
 	const lowMed = `{"severity":"low","path":"a.go","what":"no test for the guard","missing_test":true},` +
 		`{"severity":"med","path":"a.go","what":"nil map write","trigger":"empty input","consequence":"panic"}`
@@ -94,7 +99,8 @@ func TestCheckClearsWhatKingpinRecords(t *testing.T) {
  "findings":[{"severity":"med","path":"a.go","what":"nil map write","trigger":"empty input","consequence":"panic","missing_test":true,"exempt":true,"older":"reviewed","exempt_reopen":true}],
  "coverage":[{"path":"a.go","findings":1}],
  "claims_checked":1,"claims_wrong":0,"code_paths":1,
- "untested_paths":[{"path":"a.go","what":"the nil map write","finding":1}]}`
+ "untested_paths":[{"path":"a.go","what":"the nil map write","finding":1}],
+ "changed_behaviors":[]}`
 	rev, problems, _ := Check(reply(t, "", js), Context{Round: 1, Files: []string{"a.go"}})
 	if len(problems) != 0 {
 		t.Fatalf("problems %q", problems)
@@ -174,12 +180,16 @@ func TestRecordedFieldsRoundTrip(t *testing.T) {
 		Change: change,
 		Findings: []Finding{{ID: "R1-F1", Severity: "med", Path: "a.go", What: "x",
 			MissingTest: true, Exempt: true, Older: OlderReviewed, ExemptReopen: true}},
+		Behaviors: []Behavior{
+			{Path: "a.go", Line: 3, What: "x", Stated: StatedIssue},
+			{Path: "a.go", Line: 4, What: "y", Finding: 1},
+		},
 	}
 	b, err := json.Marshal(rev)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{`"commit"`, `"missing_test"`, `"exempt"`, `"change"`, `"older"`, `"exempt_reopen"`} {
+	for _, key := range []string{`"commit"`, `"missing_test"`, `"exempt"`, `"change"`, `"older"`, `"exempt_reopen"`, `"changed_behaviors"`} {
 		if !strings.Contains(string(b), key) {
 			t.Errorf("JSON %s lacks %s", b, key)
 		}
@@ -191,6 +201,23 @@ func TestRecordedFieldsRoundTrip(t *testing.T) {
 	if got.Commit != rev.Commit || len(got.Findings) != 1 || !got.Findings[0].MissingTest ||
 		!got.Findings[0].Exempt || !got.Findings[0].ExemptReopen || got.Findings[0].Older != OlderReviewed {
 		t.Errorf("round trip gave %+v, want %+v", got, rev)
+	}
+	if !slices.Equal(got.Behaviors, rev.Behaviors) {
+		t.Errorf("round trip gave behaviors %+v, want %+v", got.Behaviors, rev.Behaviors)
+	}
+	var old Reviewed
+	if err := json.Unmarshal([]byte(`{"status":"reviewed","findings":[]}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if old.Behaviors != nil {
+		t.Errorf("an old review's behaviors are %+v, want nil", old.Behaviors)
+	}
+	if body := RenderReview(Input{Run: "r1", Round: 1, Rev: &old, Verdict: Decide(&old, nil, "med")}); !strings.Contains(body, "behaviors changed ?.\n") {
+		t.Errorf("a review recorded with no changed_behaviors list:\n%s", body)
+	}
+	empty := &Reviewed{Behaviors: []Behavior{}}
+	if body := RenderReview(Input{Run: "r1", Round: 1, Rev: empty, Verdict: Decide(empty, nil, "med")}); !strings.Contains(body, "behaviors changed 0 (not stated 0).\n") {
+		t.Errorf("a review with no change in behavior:\n%s", body)
 	}
 	if !reflect.DeepEqual(got.Change, rev.Change) {
 		t.Errorf("change round trip gave %+v, want %+v", got.Change, rev.Change)
@@ -221,6 +248,22 @@ func TestRecordedFieldsRoundTrip(t *testing.T) {
 	}
 	if _, ok := fields["Ready"]; ok {
 		t.Errorf("change JSON %s nests Ready", cb)
+	}
+}
+
+func TestUnstatedTakesOnlyAFindingInRange(t *testing.T) {
+	rev := &Reviewed{
+		Findings: []Finding{{ID: "R1-F1", Severity: "low", Path: "a.go", What: "x"}},
+		Behaviors: []Behavior{
+			{Path: "a.go", What: "in range", Finding: 1},
+			{Path: "a.go", What: "above", Finding: 2},
+			{Path: "a.go", What: "stated", Stated: StatedIssue},
+			{Path: "a.go", What: "below", Finding: -1},
+		},
+	}
+	got := rev.Unstated()
+	if len(got) != 1 || got[0].What != "in range" {
+		t.Errorf("Unstated() = %+v, want only the behavior in range", got)
 	}
 }
 
@@ -304,6 +347,11 @@ func TestCheckGoodReview(t *testing.T) {
 	if rest := rev.NoFinding(); len(rest) != 1 || rest[0].Where() != "c.go:7" || rest[0].Why != "no caller closes it" {
 		t.Errorf("the untested paths that are no finding: %+v", rest)
 	}
+	// The behavior that names the med finding, the second the reviewer listed,
+	// now names the first.
+	if rev.Findings[0].ID != "R2-F1" || rev.Behaviors[0].Finding != 1 {
+		t.Errorf("the first behavior is finding %d, and the first finding is %s", rev.Behaviors[0].Finding, rev.Findings[0].ID)
+	}
 }
 
 // An untested path is a finding or gives a reason, and a review whose list
@@ -315,7 +363,7 @@ func TestCheckTheUntestedPaths(t *testing.T) {
 		if findings != "" {
 			n = "1"
 		}
-		return `{"status":"reviewed","findings":[` + findings + `],"coverage":[{"path":"a.go","findings":` + n + `}],"claims_checked":1,"claims_wrong":0,"code_paths":2` + untested + `}`
+		return `{"status":"reviewed","findings":[` + findings + `],"coverage":[{"path":"a.go","findings":` + n + `}],"claims_checked":1,"claims_wrong":0,"code_paths":2` + untested + `,"changed_behaviors":[]}`
 	}
 	const low = `{"severity":"low","path":"a.go","what":"x"}`
 	const noWhat = `untested_paths[1]: no "what": name the code path in "what", such as "the branch for an empty list"`
@@ -357,9 +405,184 @@ func TestCheckTheUntestedPaths(t *testing.T) {
 	}
 }
 
+func TestCheckTheChangedBehaviors(t *testing.T) {
+	ctx := Context{Round: 1, Files: []string{"a.go"}}
+	review := func(findings, behaviors string) string {
+		n := "0"
+		if findings != "" {
+			n = "1"
+		}
+		return `{"status":"reviewed","findings":[` + findings + `],"coverage":[{"path":"a.go","findings":` + n + `}],"claims_checked":1,"claims_wrong":0,"code_paths":2,"untested_paths":[]` + behaviors + `}`
+	}
+	const low = `{"severity":"low","path":"a.go","what":"x"}`
+	const noList = `no changed_behaviors list: the Behavior pass was not reported; list every change in behavior, and give [] when the change alters none`
+	const neither = `changed_behaviors[1]: neither "stated" nor "finding": give in "stated" where the change is stated, one of "issue", "description", "decisions" or "comments", or give the number of its finding in findings, counting from 1, in "finding"`
+	const both = `changed_behaviors[1]: both "stated" and "finding": a change that a text states is no finding; give one of the two`
+	for _, c := range []struct {
+		name, findings, behaviors string
+		want                      []string
+		check                     func(*testing.T, *Reviewed)
+	}{
+		{name: "no change in behavior", behaviors: `,"changed_behaviors":[]`},
+		{name: "stated in the issue", behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","stated":"issue"}]`},
+		{name: "stated in the description", behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","stated":"description"}]`},
+		{name: "stated in the decisions", behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","stated":"decisions"}]`},
+		{name: "stated with spaces and case", behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","stated":" Comments "}]`,
+			check: func(t *testing.T, rev *Reviewed) {
+				if rev.Behaviors[0].Stated != "comments" {
+					t.Errorf("stated %q, want comments", rev.Behaviors[0].Stated)
+				}
+			}},
+		{name: "a finding", findings: low, behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","finding":1}]`,
+			check: func(t *testing.T, rev *Reviewed) {
+				if len(rev.Unstated()) != 1 {
+					t.Errorf("Unstated() = %+v, want 1 entry", rev.Unstated())
+				}
+			}},
+		{name: "no list", want: []string{noList}},
+		{name: "a null list", behaviors: `,"changed_behaviors":null`, want: []string{noList}},
+		{name: "neither stated nor a finding", behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x"}]`, want: []string{neither}},
+		{name: "both stated and a finding", findings: low, behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","stated":"issue","finding":1}]`, want: []string{both}},
+		{name: "a finding the review does not have", findings: low, behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","finding":2}]`,
+			want: []string{`changed_behaviors[1]: "finding" is 2, and findings has 1: give the finding's number in findings, counting from 1`}},
+		{name: "a finding counted from below 1", findings: low, behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","finding":-1}]`,
+			want: []string{`changed_behaviors[1]: "finding" is -1, and findings has 1: give the finding's number in findings, counting from 1`}},
+		{name: "stated in an unknown place", behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","stated":"pr"}]`,
+			want: []string{`changed_behaviors[1]: "stated" is "pr": give one of "issue", "description", "decisions" or "comments"`}},
+		{name: "no path", behaviors: `,"changed_behaviors":[{"what":"x","stated":"issue"}]`,
+			want: []string{"changed_behaviors[1]: no path"}},
+		{name: "no what", behaviors: `,"changed_behaviors":[{"path":"a.go","stated":"issue"}]`,
+			want: []string{`changed_behaviors[1]: no "what": say in "what" which input now gets a different result, and what it gets`}},
+	} {
+		rev, problems, warnings := Check(reply(t, "", review(c.findings, c.behaviors)), ctx)
+		if !slices.Equal(problems, c.want) || len(warnings) != 0 {
+			t.Errorf("%s: problems\n%q, want\n%q; warnings %q", c.name, problems, c.want, warnings)
+		}
+		if c.check != nil {
+			c.check(t, rev)
+		}
+	}
+}
+
+func TestCheckTakesARequestOnlyFromAReviewThatQuotesOne(t *testing.T) {
+	review := func(behaviors string) string {
+		return `{"status":"reviewed","findings":[],"coverage":[{"path":"a.go","findings":0}],"claims_checked":1,"claims_wrong":0,"code_paths":2,"untested_paths":[]` + behaviors + `}`
+	}
+	for _, c := range []struct {
+		name      string
+		request   bool
+		behaviors string
+		want      []string
+	}{
+		{
+			name:      "request stated in a request",
+			request:   true,
+			behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","stated":"request"}]`,
+		},
+		{
+			name:      "request stated with no request",
+			request:   false,
+			behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","stated":"request"}]`,
+			want:      []string{`changed_behaviors[1]: "stated" is "request": give one of "issue", "description", "decisions" or "comments"`},
+		},
+		{
+			name:      "unknown place with a request",
+			request:   true,
+			behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","stated":"pr"}]`,
+			want:      []string{`changed_behaviors[1]: "stated" is "pr": give one of "issue", "description", "decisions", "comments" or "request"`},
+		},
+		{
+			name:      "neither with a request",
+			request:   true,
+			behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x"}]`,
+			want:      []string{`changed_behaviors[1]: neither "stated" nor "finding": give in "stated" where the change is stated, one of "issue", "description", "decisions", "comments" or "request", or give the number of its finding in findings, counting from 1, in "finding"`},
+		},
+	} {
+		ctx := Context{Round: 3, Files: []string{"a.go"}, Request: c.request}
+		_, problems, warnings := Check(reply(t, "", review(c.behaviors)), ctx)
+		if !slices.Equal(problems, c.want) || len(warnings) != 0 {
+			t.Errorf("%s: problems\n%q, want\n%q; warnings %q", c.name, problems, c.want, warnings)
+		}
+	}
+}
+
+func TestThePromptTakesARequestAsStated(t *testing.T) {
+	p := flat(Prompt(PromptInput{Round: 3, BlockOn: "med", Request: "Make an empty name an error."}))
+	const want = `A change the person's request above asks for is stated there: give "stated": "request".`
+	if !strings.Contains(p, want) {
+		t.Errorf("the prompt with a request lacks %q", want)
+	}
+	if ordinary := flat(Prompt(PromptInput{Round: 1, BlockOn: "med"})); strings.Contains(ordinary, want) || strings.Contains(ordinary, `"stated": "request"`) {
+		t.Errorf("the prompt without a request offers request as a place:\n%s", ordinary)
+	}
+}
+
+// A change in behavior that no text states is a finding in its own right, never
+// only a missing test: naming it as both is sent back.
+func TestCheckAChangeInBehaviorIsNotOnlyAMissingTest(t *testing.T) {
+	ctx := Context{Round: 1, Files: []string{"a.go"}}
+	review := func(behaviors string) string {
+		return `{"status":"reviewed","findings":[` +
+			`{"severity":"low","path":"a.go","line":5,"what":"no test for the guard","missing_test":true},` +
+			`{"severity":"high","path":"a.go","line":9,"what":"nil map write","trigger":"empty input","consequence":"panic"}],` +
+			`"coverage":[{"path":"a.go","findings":2}],` +
+			`"claims_checked":1,"claims_wrong":0,"code_paths":2,` +
+			`"untested_paths":[{"path":"a.go","line":5,"what":"the guard","finding":1}],` +
+			`"changed_behaviors":` + behaviors + `}`
+	}
+	const want = `findings[1] (a.go:5) has "missing_test" set, and changed_behaviors[1] names it: a change in behavior that no text states is not only a missing test; leave missing_test out`
+	_, problems, warnings := Check(reply(t, "", review(`[{"path":"a.go","line":5,"what":"x","finding":1}]`)), ctx)
+	if !slices.Equal(problems, []string{want}) || len(warnings) != 0 {
+		t.Errorf("a behavior that names the missing_test finding: problems\n%q, want\n%q; warnings %q", problems, []string{want}, warnings)
+	}
+	for _, c := range []struct{ name, behaviors string }{
+		{name: "the change stated in the description", behaviors: `[{"path":"a.go","line":5,"what":"x","stated":"description"}]`},
+		{name: "the behavior names the high finding", behaviors: `[{"path":"a.go","line":9,"what":"x","finding":2}]`},
+	} {
+		_, problems, warnings := Check(reply(t, "", review(c.behaviors)), ctx)
+		if len(problems) != 0 || len(warnings) != 0 {
+			t.Errorf("%s: problems %q, warnings %q", c.name, problems, warnings)
+		}
+	}
+	// A behavior with both "stated" and "finding" keeps the reviewer's number:
+	// Check does not remap it, so the missing_test check must not take it for a
+	// behavior that names the finding at that sorted place.
+	both := `[{"path":"a.go","line":5,"what":"x","stated":"description","finding":2}]`
+	wantBoth := `changed_behaviors[1]: both "stated" and "finding": a change that a text states is no finding; give one of the two`
+	_, problems, warnings = Check(reply(t, "", review(both)), ctx)
+	if !slices.Equal(problems, []string{wantBoth}) || len(warnings) != 0 {
+		t.Errorf("a behavior with both stated and a finding: problems\n%q, want\n%q; warnings %q", problems, []string{wantBoth}, warnings)
+	}
+}
+
+func TestCheckKeepsEachBehaviorOnItsFinding(t *testing.T) {
+	js := `{"status":"reviewed","findings":[` +
+		`{"severity":"low","path":"a.go","line":3,"what":"stale comment"},` +
+		`{"severity":"high","path":"a.go","line":10,"what":"nil map write","trigger":"empty input","consequence":"panic"}],` +
+		`"coverage":[{"path":"a.go","findings":2}],` +
+		`"claims_checked":1,"claims_wrong":0,"code_paths":2,` +
+		`"untested_paths":[],` +
+		`"changed_behaviors":[` +
+		`{"path":"a.go","line":3,"what":"x","finding":1},` +
+		`{"path":"a.go","line":10,"what":"y","finding":2}]}`
+	rev, problems, warnings := Check(reply(t, "", js), Context{Round: 1, Files: []string{"a.go"}})
+	if len(problems) != 0 || len(warnings) != 0 {
+		t.Fatalf("problems %q, warnings %q", problems, warnings)
+	}
+	if got := rev.Findings[rev.Behaviors[0].Finding-1].What; got != "stale comment" {
+		t.Errorf("the first behavior names finding %d, %q, want stale comment", rev.Behaviors[0].Finding, got)
+	}
+	if got := rev.Findings[rev.Behaviors[1].Finding-1].What; got != "nil map write" {
+		t.Errorf("the second behavior names finding %d, %q, want nil map write", rev.Behaviors[1].Finding, got)
+	}
+	if rev.Behaviors[0].Finding != 2 {
+		t.Errorf("the low finding's behavior is finding %d, want 2", rev.Behaviors[0].Finding)
+	}
+}
+
 // A review with no count of the wrong claims is taken, with a warning.
 func TestCheckWarnsOfAMissingCount(t *testing.T) {
-	_, problems, warnings := Check(reply(t, "", `{"status":"reviewed","findings":[],"coverage":[{"path":"a.go","findings":0}],"claims_checked":1,"code_paths":1,"untested_paths":[]}`),
+	_, problems, warnings := Check(reply(t, "", `{"status":"reviewed","findings":[],"coverage":[{"path":"a.go","findings":0}],"claims_checked":1,"code_paths":1,"untested_paths":[],"changed_behaviors":[]}`),
 		Context{Round: 1, Files: []string{"a.go"}})
 	if len(problems) != 0 || !slices.Equal(warnings, []string{"claims_wrong is missing"}) {
 		t.Errorf("problems %q, warnings %q", problems, warnings)
@@ -390,7 +613,7 @@ func TestCheckRejects(t *testing.T) {
 func TestLedger(t *testing.T) {
 	prev := []Finding{{ID: "R1-F1", Severity: "med", Path: "a.go"}, {ID: "R1-F2", Severity: "high", Path: "b.go"}}
 	ctx := Context{Round: 2, Files: []string{"a.go"}, Previous: prev}
-	base := `"coverage":[{"path":"a.go","findings":0}],"claims_checked":1,"code_paths":1,"untested_paths":[]`
+	base := `"coverage":[{"path":"a.go","findings":0}],"claims_checked":1,"code_paths":1,"untested_paths":[],"changed_behaviors":[]`
 
 	_, problems, _ := Check(reply(t, "", `{"status":"reviewed","findings":[],`+base+`}`), ctx)
 	if !strings.Contains(strings.Join(problems, "\n"), "no entry for R1-F1") {
@@ -451,7 +674,8 @@ func TestRenderExemptFindings(t *testing.T) {
   {"severity":"low","path":"a.go","line":20,"what":"stale comment"}],
  "coverage":[{"path":"a.go","findings":2}],
  "claims_checked":1,"claims_wrong":0,"code_paths":2,
- "untested_paths":[{"path":"a.go","line":10,"what":"the branch for an empty input","finding":1}]}`),
+ "untested_paths":[{"path":"a.go","line":10,"what":"the branch for an empty input","finding":1}],
+ "changed_behaviors":[]}`),
 		Context{Round: 3, Files: []string{"a.go"}})
 	if len(problems) != 0 {
 		t.Fatalf("problems %q", problems)
@@ -506,7 +730,7 @@ func TestRenderAndMarker(t *testing.T) {
 		"**[med]** `a.go:10` (R1-F1): nil map write Trigger: empty input",
 		"| `c.go` | clean |",
 		"### Untested paths\n\n- `a.go:10`: the branch for an empty input: R1-F1 [med]\n- `c.go:7`: the guard against a closed channel: not a finding: no caller closes it\n\n### Coverage",
-		"Passes: claims checked 4 (wrong 0); code paths 3 (untested 2).\n",
+		"Passes: claims checked 4 (wrong 0); code paths 3 (untested 2); behaviors changed 3 (not stated 1).\n",
 		"Summary: high 0 · med 1 · low 1 · nit 0",
 		"Verdict: **needs-work**: 1 finding(s) rank high or med",
 		"my notes",
@@ -525,11 +749,11 @@ func TestRenderAndMarker(t *testing.T) {
 	// A review with no untested path has no list of them, and one recorded
 	// before reviews listed them has no count either.
 	rev.Untested = []Untested{}
-	if body := RenderReview(Input{Run: "r1", Round: 1, Rev: rev, Verdict: v}); strings.Contains(body, "Untested paths") || !strings.Contains(body, "code paths 3 (untested 0).") {
+	if body := RenderReview(Input{Run: "r1", Round: 1, Rev: rev, Verdict: v}); strings.Contains(body, "Untested paths") || !strings.Contains(body, "code paths 3 (untested 0);") {
 		t.Errorf("a review with no untested path:\n%s", body)
 	}
 	rev.Untested = nil
-	if body := RenderReview(Input{Run: "r1", Round: 1, Rev: rev, Verdict: v}); strings.Contains(body, "Untested paths") || !strings.Contains(body, "code paths 3 (untested ?).") {
+	if body := RenderReview(Input{Run: "r1", Round: 1, Rev: rev, Verdict: v}); strings.Contains(body, "Untested paths") || !strings.Contains(body, "code paths 3 (untested ?);") {
 		t.Errorf("a review recorded with no list of untested paths:\n%s", body)
 	}
 }
@@ -567,7 +791,7 @@ func TestPromptWithoutChangeCoversTheWholePullRequest(t *testing.T) {
 			"Read the change with `git diff base...HEAD` and the files as they",
 			"Walk the whole diff (git diff base...HEAD) file by file",
 			"The pull request changes these",
-			"Do not propose changes to code the diff does not touch.",
+			"Do not propose other\nchanges to code the diff does not touch.",
 		} {
 			if !strings.Contains(p, want) {
 				t.Errorf("round %d prompt lacks %q", round, want)
@@ -834,8 +1058,8 @@ func TestPromptWithChangeLedger(t *testing.T) {
 		Previous: []Finding{{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 5, What: "the nil map\nwrite"}},
 	}
 	p := Prompt(in)
-	want := "Count the paths, and list the untested ones.\n" +
-		"5. **Ledger.** The previous round's fix was for the findings below. Check each one\n" +
+	want := "Count the behaviors you list, and those that no text states.\n" +
+		"6. **Ledger.** The previous round's fix was for the findings below. Check each one\n" +
 		"   against the CURRENT code, not against the author's fix comment, and mark it\n" +
 		"   fixed or still_open. List a still-open finding again as a current finding,\n" +
 		"   at the same severity, with \"previous\" set to its ID.\n\n" +
@@ -957,6 +1181,8 @@ func TestTheFixRulesTakeAMissingTestOverTheWholeDiff(t *testing.T) {
 	}
 }
 
+func flat(s string) string { return strings.Join(strings.Fields(s), " ") }
+
 func TestTheFixRulesTakeAMissingTestOverTheChangeSinceReady(t *testing.T) {
 	since := &Ready{Round: 2, Commit: "abcdef1234567890"}
 	missing := "- A missing test is the exception. When you accept a finding that a code path\n" +
@@ -990,22 +1216,211 @@ func TestTheFixRulesTakeAMissingTestOverTheChangeSinceReady(t *testing.T) {
 // lead's bar says what makes an untested path no finding in the words the
 // reviewer's prompt uses.
 func TestTheLeadsBarAndTheReviewShareTheUntestedRule(t *testing.T) {
-	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	const rule = "for example, breaking the path changes nothing a caller can observe, or no input reaches it. That its trigger is unlikely is not a reason."
-	bar := flat(LeadBar("origin/main", "med"))
-	if want := "report your Paths pass: the number of code paths, and each path you leave untested, with your reason. " +
-		"The reviewer ranks an untested path med unless there is a reason it is no finding: " + rule; !strings.HasSuffix(bar, want) {
-		t.Errorf("the lead's bar does not end with the rule:\n%s", bar)
+	for _, guide := range []bool{false, true} {
+		bar := flat(LeadBar("origin/main", "med", guide))
+		if want := "report your Paths pass: the number of code paths, and each path you leave untested, with your reason. " +
+			"The reviewer ranks an untested path med unless there is a reason it is no finding: " + rule; !strings.HasSuffix(bar, want) {
+			t.Errorf("the lead's bar (guide %v) does not end with the rule:\n%s", guide, bar)
+		}
 	}
 	if p := flat(Prompt(PromptInput{Round: 1, BlockOn: "med"})); !strings.Contains(p, "Or say in `why` why it is not a finding: "+rule) {
 		t.Errorf("the reviewer's prompt lacks the rule:\n%s", p)
 	}
 }
 
+func TestThePassesEndWithBehavior(t *testing.T) {
+	for _, c := range []struct{ name, text string }{
+		{name: "reviewer prompt", text: Prompt(PromptInput{Round: 1, BlockOn: "med"})},
+		{name: "lead bar", text: LeadBar("origin/main", "med", false)},
+	} {
+		text := flat(c.text)
+		paths := strings.Index(text, "4. **Paths.**")
+		behavior := strings.Index(text, "5. **Behavior.**")
+		if paths < 0 || behavior < 0 || behavior < paths {
+			t.Errorf("%s: Paths at %d, Behavior at %d", c.name, paths, behavior)
+			continue
+		}
+		after := text[behavior:]
+		for _, want := range []string{
+			"**Inputs.**",
+			"name the inputs that now get a different result, and what they get",
+			"**Callers and twins.**",
+			"read its callers, also those the diff does not touch",
+			"check that the two still agree",
+			"**Failure.**",
+			"name what else stops when it fails",
+			"**Restart.**",
+			"follow a read that stops part way and starts again",
+			"**Real input.**",
+			"run the base branch's code",
+			"**Doc or code.**",
+			"decide which one is wrong before you file it. When the text says what the change was meant to do, the code is the finding.",
+			"A difference that none of them states, or that one of them denies, is a finding.",
+			"Count the behaviors you list, and those that no text states.",
+		} {
+			if !strings.Contains(after, want) {
+				t.Errorf("%s lacks %q after the Behavior pass", c.name, want)
+			}
+		}
+	}
+	withLedger := flat(Prompt(PromptInput{Round: 2, BlockOn: "med", Previous: []Finding{{ID: "R1-F1", Severity: "med", Path: "a.go", What: "x"}}}))
+	if !strings.Contains(withLedger, "6. **Ledger.**") {
+		t.Errorf("a review with a ledger lacks 6. **Ledger.**")
+	}
+	if strings.Contains(withLedger, "5. **Ledger.**") {
+		t.Errorf("a review with a ledger still numbers the Ledger 5")
+	}
+	ledger := strings.Index(withLedger, "6. **Ledger.**")
+	behavior := strings.Index(withLedger, "5. **Behavior.**")
+	if ledger < 0 || behavior < 0 || ledger < behavior {
+		t.Errorf("the Ledger is at %d, the Behavior pass at %d", ledger, behavior)
+	}
+}
+
+func TestTheLeadsBarAsksForEachBehaviorStated(t *testing.T) {
+	want := "State each change in behavior you mean to make in your summary or your decisions, which kingpin puts in the pull request's description: the reviewer's Behavior pass makes a finding of each change that no text states."
+	if bar := flat(LeadBar("origin/main", "med", false)); !strings.Contains(bar, want) {
+		t.Errorf("the lead's bar lacks %q:\n%s", want, bar)
+	}
+}
+
+// The status block the prompt shows is a review Check accepts, and its
+// changed_behaviors list has one entry that is a finding and one that is
+// stated.
+func TestTheExampleStatusIsAValidReview(t *testing.T) {
+	p := Prompt(PromptInput{Round: 1, BlockOn: "med"})
+	start := strings.Index(p, "```json\n")
+	if start < 0 {
+		t.Fatal("the prompt has no JSON status block")
+	}
+	start += len("```json\n")
+	end := strings.Index(p[start:], "```")
+	if end < 0 {
+		t.Fatal("the JSON status block is not closed")
+	}
+	js := p[start : start+end]
+	rev, problems, warnings := Check(reply(t, "", js), Context{Round: 1, Files: []string{"dir/file.go"}})
+	if len(problems) != 0 || len(warnings) != 0 {
+		t.Fatalf("the example status: problems %q, warnings %q", problems, warnings)
+	}
+	if len(rev.Behaviors) != 2 || len(rev.Unstated()) != 1 {
+		t.Errorf("the example status: %d behaviors, %d unstated; want 2 and 1", len(rev.Behaviors), len(rev.Unstated()))
+	}
+}
+
+func TestThePromptQuotesTheReviewGuide(t *testing.T) {
+	in := PromptInput{Round: 1, BlockOn: "med", BaseSHA: "origin/main", Guide: "  Always check X.\nAnd Y.\n"}
+	p := Prompt(in)
+	guide := strings.Index(p, "## The repository's review guide")
+	passes := strings.Index(p, "## Passes")
+	if guide < 0 || passes < 0 || guide >= passes {
+		t.Errorf("the review guide is at %d, ## Passes at %d", guide, passes)
+	}
+	if !strings.Contains(p, "> Always check X.\n> And Y.\n") {
+		t.Errorf("the prompt does not quote the guide:\n%s", p)
+	}
+	f := flat(p)
+	for _, want := range []string{
+		"kingpin quotes it as origin/main has it, so a change the pull request makes to it is not in this quote.",
+		"where the guide ranks findings its own way, or says what to post and when, follow kingpin's rules.",
+	} {
+		if !strings.Contains(f, want) {
+			t.Errorf("the prompt lacks %q", want)
+		}
+	}
+	if strings.Contains(p, "kingpin cut the guide") {
+		t.Errorf("a short guide was cut:\n%s", p)
+	}
+}
+
+func TestThePromptWithNoReviewGuideIsAsBefore(t *testing.T) {
+	for _, round := range []int{1, 2} {
+		in := PromptInput{Round: round, BlockOn: "med", BaseSHA: "origin/main"}
+		if round == 2 {
+			in.Previous = []Finding{{ID: "R1-F1", Severity: "med", Path: "a.go", What: "x"}}
+		}
+		none := Prompt(in)
+		for _, guide := range []string{"", " \n\t "} {
+			in.Guide = guide
+			if got := Prompt(in); got != none {
+				t.Errorf("round %d, guide %q: the prompt changed:\n%s", round, guide, got)
+			}
+		}
+		if strings.Contains(none, "REVIEW.md") || strings.Contains(none, "review guide") {
+			t.Errorf("round %d: the prompt with no guide names one:\n%s", round, none)
+		}
+	}
+}
+
+func TestALongReviewGuideIsCut(t *testing.T) {
+	exact := strings.Repeat("é", MaxGuide)
+	p := Prompt(PromptInput{Round: 1, BlockOn: "med", BaseSHA: "origin/main", Guide: exact})
+	if want := "> " + exact + "\n"; !strings.Contains(p, want) {
+		t.Errorf("a guide of exactly MaxGuide runes was not quoted whole")
+	}
+	if strings.Contains(p, "kingpin cut the guide") {
+		t.Errorf("a guide of exactly MaxGuide runes was cut")
+	}
+	long := exact + "TAIL"
+	p = Prompt(PromptInput{Round: 1, BlockOn: "med", BaseSHA: "origin/main", Guide: long})
+	if want := "> " + exact + "\n"; !strings.Contains(p, want) {
+		t.Errorf("the cut guide lacks the first MaxGuide runes")
+	}
+	if strings.Contains(p, "TAIL") {
+		t.Errorf("the cut guide kept TAIL")
+	}
+	want := "kingpin cut the guide here: it has 20004 characters, and this prompt quotes the first 20000. Read the rest with `git show origin/main:REVIEW.md`."
+	if !strings.Contains(flat(p), want) {
+		t.Errorf("the cut guide's note is missing %q", want)
+	}
+}
+
+func TestTheLeadsBarNamesTheReviewGuide(t *testing.T) {
+	with := flat(LeadBar("origin/main", "med", true))
+	para := "The base branch keeps a REVIEW.md: the repository's own list of what its reviews check, which the reviewer gets with the passes. Read it as the reviewer gets it, with `git show origin/main:REVIEW.md`, and apply its checks with the passes before you end with done. Where it ranks findings its own way, the severity rules below apply."
+	if !strings.Contains(with, para) {
+		t.Errorf("the lead's bar does not name the review guide:\n%s", with)
+	}
+	at := strings.Index(with, para)
+	behaviors := strings.Index(with, "Count the behaviors you list")
+	severity := strings.Index(with, "Severity follows the consequence")
+	if at < 0 || behaviors < 0 || severity < 0 || at < behaviors || at >= severity {
+		t.Errorf("the guide paragraph is at %d, Behavior count at %d, severity rules at %d", at, behaviors, severity)
+	}
+	if without := LeadBar("origin/main", "med", false); strings.Contains(without, "REVIEW.md") {
+		t.Errorf("the lead's bar names a review guide when there is none:\n%s", without)
+	}
+}
+
+func TestThePromptStatesTheChangedBehaviorsRule(t *testing.T) {
+	p := flat(Prompt(PromptInput{Round: 1, BlockOn: "med"}))
+	for _, want := range []string{
+		"- changed_behaviors: one entry for EVERY change in behavior the Behavior pass lists; [] when the change alters no behavior.",
+		"Give one of the two, never both. Such a finding is never only a missing test: leave missing_test out of it.",
+		"report the counts and the lists they produce",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("the reviewer's prompt lacks %q", want)
+		}
+	}
+}
+
+func TestAFindingIsAboutWhatTheChangeDoes(t *testing.T) {
+	p := flat(Prompt(PromptInput{Round: 1, BlockOn: "med"}))
+	want := `A finding is about what the change does: put it at the line of the change that causes it, and name in "what" each line outside the diff that the change makes wrong, such as a caller, a twin or a doc. Do not propose other changes to code the diff does not touch.`
+	if !strings.Contains(p, want) {
+		t.Errorf("the reviewer's prompt lacks %q", want)
+	}
+	if strings.Contains(p, "Do not propose changes to code the diff does not touch.") {
+		t.Errorf("the reviewer's prompt still has the old sentence:\n%s", p)
+	}
+}
+
 // A value of the wrong type does not stop the review's own checks: the
 // reviewer hears of every problem in one correction.
 func TestCheckRunsPastAWrongType(t *testing.T) {
-	_, problems, _ := Check(reply(t, "", `{"status":"reviewed","findings":[],"coverage":[{"path":"a.go","findings":"none"}],"code_paths":1,"untested_paths":[]}`),
+	_, problems, _ := Check(reply(t, "", `{"status":"reviewed","findings":[],"coverage":[{"path":"a.go","findings":"none"}],"code_paths":1,"untested_paths":[],"changed_behaviors":[]}`),
 		Context{Round: 1, Files: []string{"a.go", "b.go"}})
 	want := []string{
 		`coverage[1].findings: a string, where kingpin reads a whole number`,
@@ -1096,7 +1511,7 @@ func TestExemptReopenFindings(t *testing.T) {
 }
 
 func TestCheckCoverageWarningNamesTheChange(t *testing.T) {
-	js := `{"status":"reviewed","findings":[],"coverage":[{"path":"a.go","findings":0},{"path":"extra.go","findings":0}],"claims_checked":1,"claims_wrong":0,"code_paths":1,"untested_paths":[]}`
+	js := `{"status":"reviewed","findings":[],"coverage":[{"path":"a.go","findings":0},{"path":"extra.go","findings":0}],"claims_checked":1,"claims_wrong":0,"code_paths":1,"untested_paths":[],"changed_behaviors":[]}`
 	for _, tc := range []struct {
 		name   string
 		change bool
@@ -1232,5 +1647,37 @@ func TestRenderReviewNoExemptReopen(t *testing.T) {
 		HeadSHA: "abcdef1234567890", Reviewer: "`rev`", Checks: passing})
 	if strings.Contains(body, "outside the change this review covers") {
 		t.Errorf("a review with no ExemptReopen finding mentions the reopen verdict line:\n%s", body)
+	}
+}
+
+// A review of the change since a ready verdict compares behavior with the
+// commit that review read; a review of the whole pull request compares it
+// with the base branch.
+func TestTheBehaviorPassComparesWithWhatTheReviewCovers(t *testing.T) {
+	whole := flat(Prompt(PromptInput{Round: 1, BaseSHA: "base", BlockOn: "med"}))
+	change := flat(Prompt(PromptInput{Round: 4, BaseSHA: "base", BlockOn: "med",
+		Change: &Change{Ready: Ready{Round: 2, Commit: "abcdef1234567890"}, Commits: 1}}))
+	for _, c := range []struct {
+		name, p string
+		want    []string
+		not     []string
+	}{
+		{"whole pull request", whole,
+			[]string{"behave differently from the base branch, and check each one", "run the base branch's code (for example from git archive"},
+			[]string{"the commit that round", "that commit's code"}},
+		{"change since a ready verdict", change,
+			[]string{"behave differently from the commit that round 2's review read, and check each one", "run that commit's code (for example from git archive"},
+			[]string{"differently from the base branch", "run the base branch's code"}},
+	} {
+		for _, w := range c.want {
+			if !strings.Contains(c.p, w) {
+				t.Errorf("%s: the prompt lacks %q", c.name, w)
+			}
+		}
+		for _, n := range c.not {
+			if strings.Contains(c.p, n) {
+				t.Errorf("%s: the prompt has %q", c.name, n)
+			}
+		}
 	}
 }
