@@ -14,7 +14,8 @@
 //     once, in the same session;
 //   - a review lists every change in behavior it finds, each with where it is
 //     stated (the issue, the PR's description, its Decisions or the code's
-//     comments) or as a finding, and a finding of one is never only a missing
+//     comments, and in the review of a fix for a person's request, the
+//     request) or as a finding, and a finding of one is never only a missing
 //     test; a review with no such list is sent back once, as one with no list
 //     of untested paths is;
 //   - a ledger: each round re-checks the findings the previous round's fix
@@ -133,8 +134,9 @@ type Behavior struct {
 	Line int    `json:"line,omitempty"`
 	// What is the input, and what it now gets.
 	What string `json:"what"`
-	// Stated is where the change is stated, one of StatedIn, and "" when the
-	// change is a finding.
+	// Stated is where the change is stated, one of StatedIn, or StatedRequest
+	// in the review of a fix for a person's request, and "" when the change is
+	// a finding.
 	Stated string `json:"stated,omitempty"`
 	// Finding is the place of its finding in Findings, from 1, and 0 when the
 	// change is stated. The reviewer gives the place in its own list; Check
