@@ -1031,3 +1031,64 @@ func TestWords(t *testing.T) {
 		}
 	})
 }
+
+// Requests by the same author keep the order GitHub gave them.
+func TestRequestsWithEqualAuthorsKeepTheirOrder(t *testing.T) {
+	o1 := withState(remark("O1", "bob", at(1)), "CHANGES_REQUESTED")
+	o1.URL = "https://example/1"
+	o2 := withState(remark("O2", "bob", at(2)), "CHANGES_REQUESTED")
+	o2.URL = "https://example/2"
+	d := Read(github.Discussion{Opinions: []github.Remark{o1, o2}}, nil, Record{}, baseTime)
+	if len(d.Requests) != 2 || d.Requests[0].URL != "https://example/1" || d.Requests[1].URL != "https://example/2" {
+		t.Errorf("requests = %+v, want them in input order", d.Requests)
+	}
+}
+
+// Existing items stay ordered by their numbers, not by the order the lists
+// happened to arrive in.
+func TestExistingItemsStayOrderedByTheirNumbers(t *testing.T) {
+	last := Record{IDs: map[string]int{"M": 1, "T": 2}}
+	d := github.Discussion{
+		Threads:  []github.Thread{{ID: "T", Comments: []github.Remark{remark("tc", "bob", at(2))}}},
+		Comments: []github.Remark{remark("M", "ann", at(1))},
+	}
+	rec := Read(d, nil, last, baseTime)
+	if got := itemKeys(rec.Items); !reflect.DeepEqual(got, []string{"M", "T"}) {
+		t.Errorf("items out of number order: %+v", rec.Items)
+	}
+	if got := itemIDs(rec.Items); !reflect.DeepEqual(got, []string{"C1", "C2"}) {
+		t.Errorf("ids = %v, want C1, C2", got)
+	}
+}
+
+// Items at the same time and of the same kind keep the order they were
+// written in.
+func TestItemsAtTheSameTimeOfTheSameKindKeepTheirOrder(t *testing.T) {
+	d := github.Discussion{Comments: []github.Remark{
+		remark("M1", "ann", at(1)),
+		remark("M2", "bob", at(1)),
+	}}
+	rec := Read(d, nil, Record{}, baseTime)
+	if got := itemKeys(rec.Items); !reflect.DeepEqual(got, []string{"M1", "M2"}) {
+		t.Errorf("items out of written order: %+v", rec.Items)
+	}
+	if got := itemIDs(rec.Items); !reflect.DeepEqual(got, []string{"C1", "C2"}) {
+		t.Errorf("ids = %v, want C1, C2", got)
+	}
+}
+
+func itemKeys(items []Item) []string {
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.Key
+	}
+	return out
+}
+
+func itemIDs(items []Item) []string {
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.ID
+	}
+	return out
+}
