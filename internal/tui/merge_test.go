@@ -317,7 +317,7 @@ func TestMergeWithNothingOutstanding(t *testing.T) {
 // A failed read is said in one safe line, and the dialog still offers Merge.
 func TestMergeReadsColleaguesError(t *testing.T) {
 	m := mergeApp(t, nil)
-	m.readErr = errors.New("gh api graphql: exit status 1: gh: \x1b[31mno.\nsecond line")
+	m.readErr = errors.New("gh api graphql: exit status 1: gh:\t\x1b[31mno.\nsecond line")
 	a := m.app
 	a.Update(loopDoneMsg{})
 	mergeColonAndRead(t, a)
