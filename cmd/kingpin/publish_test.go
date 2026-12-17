@@ -47,8 +47,8 @@ func writeLocalIssue(t *testing.T) string {
 	return issue
 }
 
-// redactURL removes credentials from URLs with a scheme, as git's messages
-// do, and leaves other strings untouched.
+// redactURL removes an http(s) URL's whole userinfo and another scheme's
+// password, and leaves a URL with no scheme untouched.
 func TestRedactURL(t *testing.T) {
 	for _, c := range []struct{ in, want string }{
 		{"https://oauth2:glpat-SECRET@gitlab.example.com/acme/x.git", "https://gitlab.example.com/acme/x.git"},
@@ -278,6 +278,8 @@ func TestAnotherHostIsABranchRun(t *testing.T) {
 	})
 }
 
+// shipWay records origin's URL, and names it in its whys and refusals,
+// with its credentials removed.
 func TestShipWayRedactsOrigin(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
@@ -527,6 +529,7 @@ func TestReviewNamesTheHostGHWasAskedAbout(t *testing.T) {
 	}
 }
 
+// ghHostErr unwraps to gh's error, and errors.As finds it with its host.
 func TestGHHostErrUnwraps(t *testing.T) {
 	inner := errors.New("gh failed")
 	err := fmt.Errorf("wrapped: %w", ghHostErr{host: "ghe.example", err: inner})

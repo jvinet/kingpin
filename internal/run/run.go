@@ -178,7 +178,8 @@ type State struct {
 	// PublishWhy says why kingpin chose Publish as it created the run, for
 	// the banner of every loop that runs it.
 	PublishWhy string `json:"publish_why,omitempty"`
-	// Origin is origin's URL as configured when the run was created, with its credentials removed.
+	// Origin is origin's URL as configured when the run was created, with
+	// its credentials removed.
 	Origin     string            `json:"origin,omitempty"`
 	Bindings   profile.Bindings  `json:"bindings"`
 	Prompts    string            `json:"prompts"`

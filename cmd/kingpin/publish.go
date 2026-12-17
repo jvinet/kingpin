@@ -27,10 +27,10 @@ func (e usageErr) Error() string { return e.msg }
 // errNoOrigin refuses a repository with no origin.
 var errNoOrigin = errors.New("this repository has no origin: kingpin pushes the run's branch to origin, and runs without a remote are not built yet")
 
-// redactURL removes the credentials from a URL with a scheme, as git's own
-// messages do: all of an http(s) URL's userinfo, whose user field can itself
-// be a token, and another scheme's password. A URL with no scheme, scp-like
-// or a path, is returned as it is.
+// redactURL removes the credentials from a URL with a scheme: all of an
+// http(s) URL's userinfo, whose user field can itself be a token, and another
+// scheme's password, keeping its user (ssh://git@host stays as it is). A URL
+// with no scheme, scp-like or a path, is returned as it is.
 func redactURL(u string) string {
 	i := strings.Index(u, "://")
 	if i <= 0 {
