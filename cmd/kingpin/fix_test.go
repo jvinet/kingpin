@@ -160,7 +160,7 @@ func TestResumeFixNoneDoesWhatAPersonAsks(t *testing.T) {
 	if steers := promptsOf(t, dir, st, "## A person's messages for you"); len(steers) != 0 {
 		t.Errorf("the request was also a steer: %q", steers)
 	}
-	if reviews := promptsOf(t, dir, st, "a person asked its author\nfor this"); len(reviews) != 1 || !strings.Contains(reviews[0], "round 2") {
+	if reviews := promptsOf(t, dir, st, "They asked the author for this:"); len(reviews) != 1 || !strings.Contains(reviews[0], "round 2") || !strings.Contains(reviews[0], "> "+asked) {
 		t.Errorf("round 2's review was not told of the request: %d prompts", len(reviews))
 	}
 }

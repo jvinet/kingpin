@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,9 +46,17 @@ type fakeRepo struct {
 	// fetch brings it into fetched, which origin/main then names.
 	origin, fetched string
 	fetches         int
+	// baseHistory holds each commit a Fetch brought into origin/main, besides
+	// base.
+	baseHistory []string
 	// merges are the commits that merge the base branch in: commit -> the
 	// base commit it merged.
 	merges map[string]string
+	// touched are the files each commit touches in Change, by commit SHA. A
+	// commit not in it touches a.go (+3/-0), unless it is a merge, which
+	// touches nothing. changeErr makes Change fail.
+	touched   map[string][]review.File
+	changeErr error
 	// blame maps "path:line" to the commit that last changed it, as Blame
 	// answers it; blames records each call. blameErr makes Blame fail.
 	blame    map[string]string
@@ -84,6 +93,7 @@ func (r *fakeRepo) Fetch(_ context.Context, branch string) error {
 	defer r.mu.Unlock()
 	if branch == "main" {
 		r.fetched = r.originLocked()
+		r.baseHistory = append(r.baseHistory, r.fetched)
 		r.fetches++
 	}
 	return nil
@@ -106,20 +116,93 @@ func (r *fakeRepo) Resolve(_ context.Context, ref string) (string, error) {
 	return "", fmt.Errorf("unknown revision %s", ref)
 }
 
-// IsAncestor answers for b HEAD or a commit of the branch: a is in its
-// history when it is base, one of the branch's commits up to b, or a base
-// commit one of those merged in.
+// IsAncestor answers for b HEAD, origin/main, or a commit of the branch: a
+// is in its history when it is base, one of the branch's commits up to b, or
+// a base commit one of those merged in. The history of origin/main is base
+// and every commit a Fetch brought in.
 func (r *fakeRepo) IsAncestor(_ context.Context, a, b string) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ancestors = append(r.ancestors, a+" "+b)
-	if r.ancestorErr != nil && a == r.ancestorErrFor {
+	if r.ancestorErr != nil && (a == r.ancestorErrFor || a+" "+b == r.ancestorErrFor) {
 		return false, r.ancestorErr
+	}
+	if b == "origin/main" {
+		return a == r.base || slices.Contains(r.baseHistory, a), nil
 	}
 	if b == "HEAD" {
 		b = r.headLocked()
 	}
 	return r.holdsLocked(b, a), nil
+}
+
+// Change returns the branch's own commits from from to to, in order, with
+// their merges and their files as the fake repo records them.
+func (r *fakeRepo) Change(_ context.Context, from, to string) (git.Change, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.changeErr != nil {
+		return git.Change{}, r.changeErr
+	}
+	start := -1
+	if from == r.base {
+		start = 0
+	} else {
+		for i, c := range r.commits {
+			if c.SHA == from {
+				start = i + 1
+				break
+			}
+		}
+	}
+	if start < 0 {
+		return git.Change{}, fmt.Errorf("unknown revision %s", from)
+	}
+	end := -2
+	if to == r.base {
+		end = 0
+	} else {
+		for i, c := range r.commits {
+			if c.SHA == to {
+				end = i + 1
+				break
+			}
+		}
+	}
+	if end == -2 {
+		return git.Change{}, fmt.Errorf("unknown revision %s", to)
+	}
+	if end < start {
+		end = start
+	}
+	var ch git.Change
+	sums := map[string]review.File{}
+	for _, c := range r.commits[start:end] {
+		files, ok := r.touched[c.SHA]
+		if parent, merge := r.merges[c.SHA]; merge {
+			ch.Merges = append(ch.Merges, git.Merge{SHA: c.SHA, From: []string{parent}})
+			if !ok {
+				files = nil
+			}
+		} else {
+			ch.Commits = append(ch.Commits, c.SHA)
+			if !ok {
+				files = []review.File{{Path: "a.go", Additions: 3, Deletions: 0}}
+			}
+		}
+		for _, f := range files {
+			cur := sums[f.Path]
+			cur.Path = f.Path
+			cur.Additions += f.Additions
+			cur.Deletions += f.Deletions
+			sums[f.Path] = cur
+		}
+	}
+	for _, f := range sums {
+		ch.Files = append(ch.Files, f)
+	}
+	slices.SortFunc(ch.Files, func(a, b review.File) int { return strings.Compare(a.Path, b.Path) })
+	return ch, nil
 }
 
 // Blame answers from the test's blame map, or fails as git does for a line
@@ -280,14 +363,15 @@ func (r *fakeRepo) shas() []string {
 
 // fakeGH is GitHub, in memory.
 type fakeGH struct {
-	mu       sync.Mutex
-	repo     *fakeRepo
-	issueURL string
-	prs      []*github.PR
-	comments []github.Comment
-	creates  int
-	edits    int
-	files    []review.File
+	mu        sync.Mutex
+	repo      *fakeRepo
+	issueURL  string
+	prs       []*github.PR
+	comments  []github.Comment
+	creates   int
+	edits     int
+	files     []review.File
+	fileCalls int
 	// checksFor gives the checks on a commit, given how long ago it was
 	// pushed; nil means none.
 	checksFor func(sha string, since time.Duration) []review.CheckRun
@@ -394,7 +478,12 @@ func (g *fakeGH) EditBody(_ context.Context, n int, body string) error {
 	return fmt.Errorf("no PR %d", n)
 }
 
-func (g *fakeGH) Files(context.Context, int) ([]review.File, error) { return g.files, nil }
+func (g *fakeGH) Files(context.Context, int) ([]review.File, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.fileCalls++
+	return g.files, nil
+}
 
 func (g *fakeGH) Comments(context.Context, int) ([]github.Comment, error) {
 	g.mu.Lock()
@@ -760,6 +849,12 @@ type script struct {
 	// round -> findings the reviewer reports in that round; default: one med
 	// finding in round 1 and none after.
 	findings map[int][]review.Finding
+	// files are the paths from the last prompt's file list, which the
+	// reviewer's coverage names.
+	files []string
+	// ledger is the previous findings from the last prompt's Ledger pass,
+	// which a correction prompt does not name.
+	ledger []review.Ledger
 	// round -> the untested paths the reviewer lists in that round; default:
 	// none.
 	untested map[int][]review.Untested
@@ -781,11 +876,12 @@ func reply(text string, v any) string {
 }
 
 var (
-	purposeRE = regexp.MustCompile(`(?:It was for|Your turn (?:was|is) for): ([^\n]+)`)
-	roundRE   = regexp.MustCompile(`round (\d+)`)
-	idRE      = regexp.MustCompile(`R\d+-F\d+`)
-	checkRE   = regexp.MustCompile(`(?m)^- (\S+) \((?:fail|cancel)\)`)
-	askRE     = regexp.MustCompile(`## Next: piece (\d+) of your plan`)
+	purposeRE  = regexp.MustCompile(`(?:It was for|Your turn (?:was|is) for): ([^\n]+)`)
+	roundRE    = regexp.MustCompile(`round (\d+)`)
+	idRE       = regexp.MustCompile(`R\d+-F\d+`)
+	checkRE    = regexp.MustCompile(`(?m)^- (\S+) \((?:fail|cancel)\)`)
+	askRE      = regexp.MustCompile(`## Next: piece (\d+) of your plan`)
+	fileLineRE = regexp.MustCompile(`(?m)^- (.+) \(\+\d+/-\d+\)$`)
 )
 
 func (sc *script) reply(role, prompt string) (string, bool) {
@@ -793,6 +889,9 @@ func (sc *script) reply(role, prompt string) (string, bool) {
 	defer sc.mu.Unlock()
 	if role == profile.Lead {
 		sc.noteStep(prompt)
+	}
+	if role == profile.Reviewer {
+		sc.rememberPrompt(prompt)
 	}
 	if sc.override != nil {
 		if r, block, ok := sc.override(role, prompt); ok {
@@ -960,6 +1059,37 @@ func (sc *script) extras(text string) []status.Fix {
 	return fixes
 }
 
+// rememberPrompt reads the files and the Ledger findings from a prompt's
+// section, which a correction prompt or a continuation does not have.
+func (sc *script) rememberPrompt(prompt string) {
+	i := strings.Index(prompt, "## What you review")
+	if i < 0 {
+		return
+	}
+	section := prompt[i:]
+	if j := strings.Index(section, "\n## "); j >= 0 {
+		section = section[:j]
+	}
+	sc.files = nil
+	for _, m := range fileLineRE.FindAllStringSubmatch(section, -1) {
+		sc.files = append(sc.files, m[1])
+	}
+	sc.ledger = nil
+	round := sc.round
+	if m := roundRE.FindStringSubmatch(prompt); m != nil {
+		round, _ = strconv.Atoi(m[1])
+	}
+	if j := strings.Index(prompt, "**Ledger.**"); j >= 0 {
+		seen := map[string]bool{}
+		for _, id := range idRE.FindAllString(prompt[j:], -1) {
+			if !seen[id] && !strings.Contains(id, fmt.Sprintf("R%d-", round)) {
+				seen[id] = true
+				sc.ledger = append(sc.ledger, review.Ledger{ID: id, State: review.StateFixed})
+			}
+		}
+	}
+}
+
 func (sc *script) reviewer(prompt string) string {
 	if m := roundRE.FindStringSubmatch(prompt); m != nil {
 		sc.round, _ = strconv.Atoi(m[1])
@@ -972,9 +1102,9 @@ func (sc *script) reviewer(prompt string) string {
 	for _, f := range findings {
 		per[f.Path]++
 	}
-	var cov []review.Coverage
-	for _, f := range sc.w.gh.files {
-		cov = append(cov, review.Coverage{Path: f.Path, Findings: per[f.Path]})
+	cov := []review.Coverage{}
+	for _, path := range sc.files {
+		cov = append(cov, review.Coverage{Path: path, Findings: per[path]})
 	}
 	n, z := 3, 0
 	untested := sc.untested[sc.round]
@@ -982,14 +1112,8 @@ func (sc *script) reviewer(prompt string) string {
 		untested = []review.Untested{}
 	}
 	rev := review.Reviewed{Status: "reviewed", Findings: findings, Coverage: cov, ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: untested}
-	if i := strings.Index(prompt, "**Ledger.**"); i >= 0 {
-		seen := map[string]bool{}
-		for _, id := range idRE.FindAllString(prompt[i:], -1) {
-			if !seen[id] && !strings.Contains(id, fmt.Sprintf("R%d-", sc.round)) {
-				seen[id] = true
-				rev.Previous = append(rev.Previous, review.Ledger{ID: id, State: review.StateFixed})
-			}
-		}
+	for _, l := range sc.ledger {
+		rev.Previous = append(rev.Previous, review.Ledger{ID: l.ID, State: review.StateFixed})
 	}
 	if rev.Findings == nil {
 		rev.Findings = []review.Finding{}

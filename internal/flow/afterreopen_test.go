@@ -1,9 +1,17 @@
 package flow
 
 import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 
+	"github.com/jvinet/kingpin/internal/profile"
 	"github.com/jvinet/kingpin/internal/review"
 	"github.com/jvinet/kingpin/internal/run"
 )
@@ -45,5 +53,509 @@ func TestAReopenRecordsTheReadyReview(t *testing.T) {
 		if readyCommit == round3Commit {
 			t.Fatal("the two ready reviews read the same commit")
 		}
+	})
+}
+
+func fileCallsCount(g *fakeGH) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.fileCalls
+}
+
+func TestTheReviewAfterAReopenCoversTheChangeSince(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		readyCommit := st.Reviewed
+		w.repo.mu.Lock()
+		w.repo.touched = map[string][]review.File{
+			sha("fix: round 2"):                        {{Path: "c.go", Additions: 4, Deletions: 2}},
+			sha("fix: what the person asked, round 2"): {},
+		}
+		w.repo.mu.Unlock()
+		before := fileCallsCount(w.gh)
+		reviews := len(w.prompts["reviewer"])
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), "Keep the old flag as an alias."); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("after the fix: %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		if len(w.prompts["reviewer"]) != reviews+1 {
+			t.Fatalf("%d reviews after the fix, want 1", len(w.prompts["reviewer"])-reviews)
+		}
+		rp := w.prompts["reviewer"][reviews]
+		for _, want := range []string{
+			"The change since round 2's review found this pull request ready to merge",
+			"`git log --first-parent --no-merges -p " + readyCommit + "..HEAD`",
+			"The change touches these 1 files:\n\n- c.go (+4/-2)\n",
+			"They picked these of its findings\nfor the author to fix:\n\n- R2-F1 [low] `a.go:5`: the error names the wrong flag",
+			"They asked the author for this:\n\n> Keep the old flag as an alias.",
+		} {
+			if !strings.Contains(rp, want) {
+				t.Errorf("round 3's review prompt lacks %q:\n%s", want, rp)
+			}
+		}
+		for _, not := range []string{"- a.go (+3/-0)", "- b.go (+1/-0)", "git diff origin/main...HEAD", "R2-F2"} {
+			if strings.Contains(rp, not) {
+				t.Errorf("round 3's review prompt carries %q:\n%s", not, rp)
+			}
+		}
+		for _, e := range eventsOf(t, d, KindRejected) {
+			if e.Round == 3 {
+				t.Errorf("round 3 rejected a reply: %+v", e)
+			}
+		}
+		for _, e := range eventsOf(t, d, KindWarning) {
+			if e.Round == 3 {
+				t.Errorf("round 3 warned: %+v", e)
+			}
+		}
+		if got := fileCallsCount(w.gh); got != before {
+			t.Errorf("gh.Files was called %d times after the ready run, want none for round 3", got-before)
+		}
+		rev := roundFindings(t, d, 3)
+		wantChange := &review.Change{
+			Ready:     review.Ready{Round: 2, Commit: readyCommit},
+			Commits:   2,
+			Additions: 4,
+			Deletions: 2,
+		}
+		if !reflect.DeepEqual(rev.Change, wantChange) {
+			t.Errorf("round 3's change = %+v, want %+v", rev.Change, wantChange)
+		}
+		comment := commentOf(w, "round=3 kind=review")
+		if want := "This review covers the change since round 2's review found the pull request ready, at `" + readyCommit[:10] + "`: 2 commits, 6 changed lines (+4/-2)."; !strings.Contains(comment, want) {
+			t.Errorf("round 3's review comment lacks %q:\n%s", want, comment)
+		}
+	})
+}
+
+func TestTheReviewAfterAReopenMustCoverTheChangesFiles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		w.repo.mu.Lock()
+		w.repo.touched = map[string][]review.File{
+			sha("fix: round 2"):                        {{Path: "c.go", Additions: 4, Deletions: 2}},
+			sha("fix: what the person asked, round 2"): {},
+		}
+		w.repo.mu.Unlock()
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Reviewer && strings.Contains(prompt, "## What you review") && strings.Contains(prompt, "round 3") {
+				n, z := 3, 0
+				return reply("First reply.", review.Reviewed{
+					Status: "reviewed", Findings: []review.Finding{},
+					Coverage:      []review.Coverage{{Path: "a.go"}, {Path: "b.go"}},
+					ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: []review.Untested{},
+					Previous: []review.Ledger{{ID: "R2-F1", State: review.StateFixed}},
+				}), false, true
+			}
+			return "", false, false
+		}
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), "Keep the old flag as an alias."); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("after the fix: %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		rj := eventsOf(t, d, KindRejected)
+		if len(rj) != 1 || !strings.Contains(rj[0].Text, "coverage omits 1 of 1 changed files: c.go") {
+			t.Errorf("rejected replies = %+v, want one coverage omission of c.go", rj)
+		}
+	})
+}
+
+func TestBeforeAReopenAReviewCoversTheWholePullRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, _ := readyRun(t, w)
+		if len(w.prompts["reviewer"]) != 2 {
+			t.Fatalf("reviewer prompts = %d, want 2", len(w.prompts["reviewer"]))
+		}
+		for i, rp := range w.prompts["reviewer"] {
+			for _, want := range []string{
+				"The ENTIRE pull request as it stands now",
+				"git diff origin/main...HEAD",
+				"The pull request changes these 2 files:",
+			} {
+				if !strings.Contains(rp, want) {
+					t.Errorf("round %d's review prompt lacks %q:\n%s", i+1, want, rp)
+				}
+			}
+		}
+		for round := 1; round <= 2; round++ {
+			b, err := os.ReadFile(filepath.Join(d.RoundDir(round), "findings.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(b), `"change"`) {
+				t.Errorf("round %d's findings.json has a change: %s", round, b)
+			}
+		}
+		for _, c := range w.gh.comments {
+			if strings.Contains(c.Body, "This review covers") {
+				t.Errorf("a review comment before a reopen has the change header:\n%s", c.Body)
+			}
+		}
+	})
+}
+
+func TestTheReviewAfterAReopenListsEachMerge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		moveMain(w)
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), ""); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("after the merge: %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		mergeSHA := sha("Merge origin/main at " + mainMoved[:10])
+		rp := w.prompts["reviewer"][2]
+		if want := "`git show --remerge-diff " + mergeSHA + "`"; !strings.Contains(rp, want) {
+			t.Errorf("round 3's review prompt lacks %q:\n%s", want, rp)
+		}
+		rev := roundFindings(t, d, 3)
+		if rev.Change == nil || !slices.Equal(rev.Change.Merges, []string{mergeSHA}) {
+			t.Errorf("round 3's change merges = %+v, want [%s]", rev.Change, mergeSHA)
+		}
+	})
+}
+
+func TestEveryReviewAfterAReopenCoversTheChangeSinceTheReadyCommit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		readyCommit := st.Reviewed
+		st.Limits.MaxRounds = 5
+		w.agent.findings = map[int][]review.Finding{
+			2: belowTheGate[2],
+			3: {{
+				Severity: "med", Path: "a.go", Line: 3, What: "round three bug",
+				Trigger: "an empty input", Consequence: "it panics",
+			}},
+		}
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), "Keep the old flag as an alias."); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 4 {
+			t.Fatalf("after round 3's fix: %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		rp := w.prompts["reviewer"][3]
+		for _, want := range []string{
+			"The change since round 2's review found this pull request ready to merge",
+			"`git log --first-parent --no-merges -p " + readyCommit + "..HEAD`",
+			"They picked these of its findings\nfor the author to fix:\n\n- R2-F1 [low] `a.go:5`: the error names the wrong flag",
+			"They asked the author for this:\n\n> Keep the old flag as an alias.",
+		} {
+			if !strings.Contains(rp, want) {
+				t.Errorf("round 4's review prompt lacks %q:\n%s", want, rp)
+			}
+		}
+		i := strings.Index(rp, "**Ledger.**")
+		if i < 0 {
+			t.Fatalf("round 4's review prompt has no ledger:\n%s", rp)
+		}
+		ledger := rp[i:]
+		if j := strings.Index(ledger, "\nEvery finding must survive"); j >= 0 {
+			ledger = ledger[:j]
+		}
+		if !strings.Contains(ledger, "R3-F1 [med]") || strings.Contains(ledger, "R2-F1") {
+			t.Errorf("round 4's ledger:\n%s", ledger)
+		}
+		rev := roundFindings(t, d, 4)
+		if rev.Change == nil || rev.Change.Commits != 3 ||
+			rev.Change.Ready != (review.Ready{Round: 2, Commit: readyCommit}) {
+			t.Errorf("round 4's change = %+v, want 3 commits since round 2 at %s", rev.Change, readyCommit)
+		}
+	})
+}
+
+func TestASecondReopenMovesTheChangesStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "First request."); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("after the first reopen: %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		round3Commit := st.Reviewed
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "Second request."); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 4 {
+			t.Fatalf("after the second reopen: %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		rp := w.prompts["reviewer"][3]
+		for _, want := range []string{
+			"The change since round 3's review found this pull request ready to merge",
+			"`git log --first-parent --no-merges -p " + round3Commit + "..HEAD`",
+			"> Second request.",
+		} {
+			if !strings.Contains(rp, want) {
+				t.Errorf("round 4's review prompt lacks %q:\n%s", want, rp)
+			}
+		}
+		if strings.Contains(rp, "First request.") {
+			t.Errorf("round 4's review prompt quotes the first request:\n%s", rp)
+		}
+	})
+}
+
+func TestAReviewIsToldOfAPickThatWouldBlockNow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		st.Limits.BlockOn = "low"
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), ""); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("after the fix: %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		rp := w.prompts["reviewer"][2]
+		if want := "They picked these of its findings\nfor the author to fix:\n\n- R2-F1 [low] `a.go:5`: the error names the wrong flag"; !strings.Contains(rp, want) {
+			t.Errorf("round 3's review prompt lacks picked R2-F1 %q:\n%s", want, rp)
+		}
+	})
+}
+
+func TestAReviewAfterAReopenWarnsOfCoverageOutsideTheChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		w.repo.mu.Lock()
+		w.repo.touched = map[string][]review.File{
+			sha("fix: round 2"): {{Path: "c.go", Additions: 4, Deletions: 2}},
+		}
+		w.repo.mu.Unlock()
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Reviewer && strings.Contains(prompt, "## What you review") && strings.Contains(prompt, "round 3") {
+				n, z := 3, 0
+				return reply("First reply.", review.Reviewed{
+					Status: "reviewed", Findings: []review.Finding{},
+					Coverage:      []review.Coverage{{Path: "c.go"}, {Path: "z.go"}},
+					ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: []review.Untested{},
+					Previous: []review.Ledger{{ID: "R2-F1", State: review.StateFixed}},
+				}), false, true
+			}
+			return "", false, false
+		}
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), ""); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("after the fix: %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		const want = "review round 3: coverage lists z.go, which the change does not touch"
+		found := false
+		for _, e := range eventsOf(t, d, KindWarning) {
+			if e.Text == want {
+				found = true
+			}
+			if strings.Contains(e.Text, "which the PR does not change") {
+				t.Errorf("warning uses the whole-PR wording: %q", e.Text)
+			}
+		}
+		if !found {
+			t.Errorf("warnings lack %q: %+v", want, eventsOf(t, d, KindWarning))
+		}
+	})
+}
+
+func TestAReviewAfterAReopenFallsBackToTheWholePullRequest(t *testing.T) {
+	const request = "Keep the old flag as an alias."
+	const prefix = "review round 3 covers the whole pull request"
+	const warningHead = "review round 3 covers the whole pull request, not only the change since round 2's review found it ready: "
+	warning := func(why string) string { return warningHead + why }
+	checkWhole := func(t *testing.T, w *world, d *run.Dir, st *run.State) {
+		t.Helper()
+		rp := w.prompts["reviewer"][2]
+		for _, want := range []string{
+			"The ENTIRE pull request as it stands now",
+			"- a.go (+3/-0)",
+			"- b.go (+1/-0)",
+			"After round 2's review found the pull request ready, a person asked its author\nfor this, and the fix since then is the author's answer:\n\n> " + request + "\n",
+		} {
+			if !strings.Contains(rp, want) {
+				t.Errorf("round 3's review prompt lacks %q:\n%s", want, rp)
+			}
+		}
+		b, err := os.ReadFile(filepath.Join(d.RoundDir(3), "findings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), `"change"`) {
+			t.Errorf("round 3's findings.json has a change: %s", b)
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		before func(w *world)
+		after  func(t *testing.T, w *world, d *run.Dir, st *run.State)
+		want   func(w *world, d *run.Dir, st *run.State) string
+	}{
+		{
+			name: "recorded commit is empty",
+			after: func(t *testing.T, w *world, d *run.Dir, st *run.State) {
+				st.Reopened.Commit = ""
+				if err := d.Save(st); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: func(*world, *run.Dir, *run.State) string {
+				return warning("the commit that review read is not recorded")
+			},
+		},
+		{
+			name: "recorded commit is not in the history",
+			after: func(t *testing.T, w *world, d *run.Dir, st *run.State) {
+				st.Reopened.Commit = sha("gone")
+				if err := d.Save(st); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: func(w *world, d *run.Dir, st *run.State) string {
+				return warning(fmt.Sprintf("%s, which that review read, is not in the history of %s",
+					short(sha("gone")), short(st.Reviewed)))
+			},
+		},
+		{
+			name: "IsAncestor of the ready commit fails",
+			after: func(t *testing.T, w *world, d *run.Dir, st *run.State) {
+				w.repo.mu.Lock()
+				w.repo.ancestorErrFor = st.Reopened.Commit
+				w.repo.ancestorErr = errors.New("cannot read the ready commit's history")
+				w.repo.mu.Unlock()
+			},
+			want: func(*world, *run.Dir, *run.State) string {
+				return warning("cannot read the ready commit's history")
+			},
+		},
+		{
+			name: "Change fails",
+			after: func(t *testing.T, w *world, d *run.Dir, st *run.State) {
+				w.repo.mu.Lock()
+				w.repo.changeErr = errors.New("cannot list the change's commits")
+				w.repo.mu.Unlock()
+			},
+			want: func(*world, *run.Dir, *run.State) string {
+				return warning("cannot list the change's commits")
+			},
+		},
+		{
+			name: "a merge brought in a commit not on origin/main",
+			after: func(t *testing.T, w *world, d *run.Dir, st *run.State) {
+				w.repo.mu.Lock()
+				if w.repo.merges == nil {
+					w.repo.merges = map[string]string{}
+				}
+				w.repo.merges[sha("fix: round 2")] = sha("another branch")
+				w.repo.mu.Unlock()
+			},
+			want: func(*world, *run.Dir, *run.State) string {
+				return warning(fmt.Sprintf("the merge %s brought in %s, which is not on origin/main",
+					short(sha("fix: round 2")), short(sha("another branch"))))
+			},
+		},
+		{
+			name:   "IsAncestor of the merge's parent fails",
+			before: func(w *world) { moveMain(w) },
+			after: func(t *testing.T, w *world, d *run.Dir, st *run.State) {
+				w.repo.mu.Lock()
+				w.repo.ancestorErrFor = mainMoved + " origin/main"
+				w.repo.ancestorErr = errors.New("cannot read origin/main's history")
+				w.repo.mu.Unlock()
+			},
+			want: func(*world, *run.Dir, *run.State) string {
+				return warning("cannot read origin/main's history")
+			},
+		},
+		{
+			name: "round 2's findings.json is gone",
+			after: func(t *testing.T, w *world, d *run.Dir, st *run.State) {
+				// The fix step reads round 2's review before the lead's turn;
+				// removing it then leaves it missing when round 3 looks for it.
+				w.agent.override = func(role, prompt string) (string, bool, bool) {
+					if role == profile.Lead && strings.Contains(prompt, "## Step: do what a person asked (round 2)") {
+						if err := os.Remove(filepath.Join(d.RoundDir(2), "findings.json")); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return "", false, false
+				}
+			},
+			want: func(w *world, d *run.Dir, st *run.State) string {
+				_, err := readFindings(d, 2)
+				return warning(fmt.Sprintf("reading round 2's review from the run directory: %v", err))
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				d, st := readyRun(t, w)
+				if c.before != nil {
+					c.before(w)
+				}
+				if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), request); err != nil {
+					t.Fatal(err)
+				}
+				st = w.state(d)
+				if c.after != nil {
+					c.after(t, w, d, st)
+				}
+				st = mustLoop(t, w, d)
+				if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+					t.Fatalf("after the fix: %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+				}
+				checkWhole(t, w, d, st)
+				var warnings []string
+				for _, e := range eventsOf(t, d, KindWarning) {
+					if strings.HasPrefix(e.Text, prefix) {
+						warnings = append(warnings, e.Text)
+					}
+				}
+				want := c.want(w, d, st)
+				if len(warnings) != 1 || warnings[0] != want {
+					t.Errorf("warnings = %q, want exactly [%q]", warnings, want)
+				}
+			})
+		})
+	}
+
+	t.Run("no Reopened", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			d, st := readyRun(t, w)
+			if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), request); err != nil {
+				t.Fatal(err)
+			}
+			st = w.state(d)
+			st.Reopened = nil
+			if err := d.Save(st); err != nil {
+				t.Fatal(err)
+			}
+			st = mustLoop(t, w, d)
+			if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+				t.Fatalf("after the fix: %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+			}
+			checkWhole(t, w, d, st)
+			if ws := eventsOf(t, d, KindWarning); len(ws) != 0 {
+				t.Errorf("warnings = %+v, want none", ws)
+			}
+		})
 	})
 }

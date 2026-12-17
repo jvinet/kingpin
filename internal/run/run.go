@@ -218,12 +218,13 @@ type State struct {
 	// ready review for the lead to fix, though they do not block:
 	// `kingpin resume --fix`, or :fix in the view. An ID names its round, so
 	// they count only in the fix of that round and in the next review's
-	// ledger.
+	// ledger; every review of the change since then is told of them too.
 	Picked []string `json:"picked,omitempty"`
 	// Request is what a person asked the lead to do as they reopened a run
 	// that ended ready: the text typed after :fix, or --message with
 	// `kingpin resume --fix`. The lead answers for it in its fix, as the
-	// item "request", and the next review is told of it.
+	// item "request", and every review of the change since then is told of
+	// it.
 	Request *Request `json:"request,omitempty"`
 	// Conflict is the commit of the base branch that the PR conflicts with,
 	// as kingpin fetched it from origin, while the fix that merges it in is

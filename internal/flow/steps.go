@@ -1065,8 +1065,9 @@ func (l *Loop) review(ctx context.Context) error {
 	return l.decide(ctx, rev, v)
 }
 
-// runReview runs the reviewer in a fresh session on the whole pull request,
-// checks its reply against the contract, and checks that it changed nothing.
+// runReview runs the reviewer in a fresh session on the pull request, or on
+// the change since a ready verdict after a reopen, checks its reply against
+// the contract, and checks that it changed nothing.
 func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 	g, gh, round := l.git(), l.deps.GitHub, l.st.Round
 	if l.st.Turn == nil {
@@ -1086,28 +1087,34 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 			return nil, err
 		}
 	}
-	files, err := gh.Files(ctx, l.st.PR.Number)
-	if err != nil {
-		return nil, stopf("listing the files %s changes: %v", l.prURL(), err)
+	in := review.PromptInput{
+		PR: l.st.PR.Number, URL: l.st.PR.URL, Round: round, Branch: l.st.Branch,
+		BaseSHA: l.baseRef(), HeadSHA: l.st.Reviewed, Issue: l.issueRef(),
+		Previous: l.previousFixed(round), BlockOn: l.st.Limits.BlockOn,
+	}
+	if s := l.changeSince(ctx, round); s != nil {
+		in.Files, in.Change, in.Picked, in.Request = s.files, &s.change, s.picked, s.request
+	} else {
+		files, err := gh.Files(ctx, l.st.PR.Number)
+		if err != nil {
+			return nil, stopf("listing the files %s changes: %v", l.prURL(), err)
+		}
+		in.Files, in.Request = files, l.requestBefore(round)
 	}
 	checks, err := gh.Checks(ctx, l.st.PR.Number)
 	if err != nil {
 		return nil, stopf("reading the checks on %s: %v", l.prURL(), err)
 	}
+	in.Checks = checks
 	var paths []string
-	for _, f := range files {
+	for _, f := range in.Files {
 		paths = append(paths, f.Path)
 	}
-	prev := l.previousFixed(round)
-	rctx := review.Context{Round: round, Files: paths, Previous: prev}
+	rctx := review.Context{Round: round, Files: paths, Previous: in.Previous, Change: in.Change != nil}
 	reply, err := l.exchange(ctx, turnSpec{
 		role:    profile.Reviewer,
 		purpose: fmt.Sprintf("review round %d of %s", round, l.prURL()),
-		prompt: review.Prompt(review.PromptInput{
-			PR: l.st.PR.Number, URL: l.st.PR.URL, Round: round, Branch: l.st.Branch,
-			BaseSHA: l.baseRef(), HeadSHA: l.st.Reviewed, Issue: l.issueRef(), Files: files,
-			Checks: checks, Previous: prev, BlockOn: l.st.Limits.BlockOn, Request: l.requestBefore(round),
-		}),
+		prompt:  review.Prompt(in),
 		check: func(r status.Reply) []string {
 			_, p, _ := review.Check(r, rctx)
 			return p
@@ -1137,7 +1144,7 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 		return nil, stopf("the reviewer changed the worktree: it was on %s at %s with status %q, and is now on %q at %s with status %q",
 			l.st.Branch, short(l.st.Reviewed), l.st.ReviewStatus, branch, short(head), porcelain)
 	}
-	rev.Commit = l.st.Reviewed
+	rev.Commit, rev.Change = l.st.Reviewed, in.Change
 	l.exempt(ctx, rev, round)
 	dir := l.Dir.RoundDir(round)
 	if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte(rev.Notes), 0o600); err != nil {

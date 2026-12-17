@@ -94,9 +94,21 @@ func reply(text string, v any) string {
 func fakeReply(role, prompt string) (string, error) {
 	switch {
 	case role == "reviewer":
-		files, err := runGit("diff", "--name-only", "origin/main...HEAD")
-		if err != nil {
-			return "", err
+		var names []string
+		if i := strings.Index(prompt, "## What you review"); i >= 0 {
+			section := prompt[i:]
+			if j := strings.Index(section, "\n## "); j >= 0 {
+				section = section[:j]
+			}
+			for _, m := range reviewFileRE.FindAllStringSubmatch(section, -1) {
+				names = append(names, m[1])
+			}
+		} else {
+			files, err := runGit("diff", "--name-only", "origin/main...HEAD")
+			if err != nil {
+				return "", err
+			}
+			names = strings.Fields(files)
 		}
 		rev := review.Reviewed{Status: "reviewed", Findings: []review.Finding{}, Untested: []review.Untested{}}
 		if m := reviewRound.FindStringSubmatch(prompt); m != nil && m[1] == "1" {
@@ -109,7 +121,7 @@ func fakeReply(role, prompt string) (string, error) {
 				}
 			}
 		}
-		for _, f := range strings.Fields(files) {
+		for _, f := range names {
 			c := review.Coverage{Path: f}
 			for _, x := range rev.Findings {
 				if x.Path == f {
@@ -150,9 +162,10 @@ func fakeReply(role, prompt string) (string, error) {
 }
 
 var (
-	reviewRound = regexp.MustCompile(`\), round (\d+)\. A program reads`)
-	ledgerEntry = regexp.MustCompile(`(?m)^   - (R\d+-F\d+) \[`)
-	toFix       = regexp.MustCompile(`(?m)^- (R\d+-F\d+) \[`)
+	reviewRound  = regexp.MustCompile(`\), round (\d+)\. A program reads`)
+	ledgerEntry  = regexp.MustCompile(`(?m)^   - (R\d+-F\d+) \[`)
+	toFix        = regexp.MustCompile(`(?m)^- (R\d+-F\d+) \[`)
+	reviewFileRE = regexp.MustCompile(`(?m)^- (.+) \(\+\d+/-\d+\)$`)
 )
 
 // fakeFix is the lead's fix. A finding the prompt asks it to fix, and a
