@@ -1140,3 +1140,153 @@ func TestFullReviewsSkipsAFindingTheReopenCouldNotPlace(t *testing.T) {
 		}
 	})
 }
+
+func TestTheFixAfterAReopenListsAnOlderFindingAsNotBlocking(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		ready := st.Reviewed
+		st.Limits.MaxRounds = 5
+		w.agent.findings = map[int][]review.Finding{
+			2: belowTheGate[2],
+			3: {
+				{Severity: "med", Path: "a.go", Line: 3, What: "change bug",
+					Trigger: "an empty input", Consequence: "it panics"},
+				{Severity: "med", Path: "a.go", Line: 5, What: "older med",
+					Trigger: "an empty input", Consequence: "it panics"},
+			},
+		}
+		w.agent.untested = map[int][]review.Untested{}
+		w.repo.mu.Lock()
+		w.repo.blame = map[string]string{
+			"a.go:3": sha("fix: round 2"),
+			"a.go:5": sha("feat: implement X"),
+		}
+		w.repo.mu.Unlock()
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), ""); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 4 {
+			t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		fix := leadPrompt(t, w, "## Step: fix the review's findings (round 3)")
+		if want := "\nThese findings rank below the gate, or do not block:\n\n- R3-F2 [med] `a.go:5`: older med"; !strings.Contains(fix, want) {
+			t.Errorf("round 3's fix prompt lacks %q:\n%s", want, fix)
+		}
+		var olderLine string
+		for _, line := range strings.Split(fix, "\n") {
+			if strings.Contains(line, "R3-F2 [med]") {
+				olderLine = line
+			}
+		}
+		const wantEnd = " It does not block: it is on code that round 2's review found ready, not on the change since."
+		if !strings.HasSuffix(olderLine, wantEnd) {
+			t.Errorf("R3-F2's line = %q, want it to end with %q", olderLine, wantEnd)
+		}
+		if want := review.FixRules("origin/main", &review.Ready{Round: 2, Commit: ready}, "med"); !strings.Contains(fix, want) {
+			t.Errorf("round 3's fix prompt lacks the fix rules since round 2:\n%s", fix)
+		}
+		if len(w.prompts["reviewer"]) != 4 {
+			t.Fatalf("reviewer prompts = %d, want 4", len(w.prompts["reviewer"]))
+		}
+		rp4 := w.prompts["reviewer"][3]
+		i := strings.Index(rp4, "**Ledger.**")
+		if i < 0 {
+			t.Fatalf("round 4's review prompt has no ledger:\n%s", rp4)
+		}
+		ledger := rp4[i:]
+		if j := strings.Index(ledger, "\nEvery finding must survive"); j >= 0 {
+			ledger = ledger[:j]
+		}
+		if !strings.Contains(ledger, "R3-F1") || strings.Contains(ledger, "R3-F2") {
+			t.Errorf("round 4's ledger:\n%s", ledger)
+		}
+	})
+}
+
+func TestTheFixAfterAFallbackReviewUsesTheWholeDiff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		st.Limits.MaxRounds = 5
+		w.agent.findings = map[int][]review.Finding{
+			2: belowTheGate[2],
+			3: {{Severity: "med", Path: "a.go", Line: 3, What: "round three bug",
+				Trigger: "an empty input", Consequence: "it panics"}},
+		}
+		w.agent.untested = map[int][]review.Untested{}
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), ""); err != nil {
+			t.Fatal(err)
+		}
+		w.repo.mu.Lock()
+		w.repo.changeErr = errors.New("cannot read the change")
+		w.repo.mu.Unlock()
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 4 {
+			t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		fix := leadPrompt(t, w, "## Step: fix the review's findings (round 3)")
+		if want := review.FixRules("origin/main", nil, "med"); !strings.Contains(fix, want) {
+			t.Errorf("round 3's fallback fix prompt lacks the whole-diff fix rules:\n%s", fix)
+		}
+		if strings.Contains(fix, "over the change since round 2") {
+			t.Errorf("round 3's fallback fix prompt has the change fix rules:\n%s", fix)
+		}
+	})
+}
+
+func TestAPersonCanPickAFindingOnOlderCode(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		w.agent.findings = map[int][]review.Finding{
+			2: belowTheGate[2],
+			3: {{Severity: "med", Path: "a.go", Line: 3, What: "older med",
+				Trigger: "an empty input", Consequence: "it panics"}},
+		}
+		w.agent.untested = map[int][]review.Untested{}
+		w.repo.mu.Lock()
+		w.repo.blame = map[string]string{"a.go:3": sha("feat: implement X")}
+		w.repo.mu.Unlock()
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "Say so in the help."); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		rev := roundFindings(t, d, 3)
+		if len(rev.Findings) != 1 || rev.Findings[0].ID != "R3-F1" || !rev.Findings[0].ExemptReopen || rev.Findings[0].Exempt {
+			t.Fatalf("round 3 findings = %+v, want R3-F1 exempt by the reopen rule", rev.Findings)
+		}
+		round3Commit := st.Reviewed
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("R3-F1"), ""); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 4 {
+			t.Fatalf("after the picked fix: %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		fix := leadPrompt(t, w, "findings for you to fix")
+		for _, want := range []string{
+			"picked these\nfindings for you to fix, though they do not block (--block-on med):\n\n- R3-F1 [med] `a.go:3`: older med",
+			review.PickedFixRules("origin/main", &review.Ready{Round: 3, Commit: round3Commit}),
+		} {
+			if !strings.Contains(fix, want) {
+				t.Errorf("the picked fix prompt lacks %q:\n%s", want, fix)
+			}
+		}
+		if len(w.prompts["reviewer"]) != 4 {
+			t.Fatalf("reviewer prompts = %d, want 4", len(w.prompts["reviewer"]))
+		}
+		rp4 := w.prompts["reviewer"][3]
+		i := strings.Index(rp4, "**Ledger.**")
+		if i < 0 {
+			t.Fatalf("round 4's review prompt has no ledger:\n%s", rp4)
+		}
+		if !strings.Contains(rp4[i:], "R3-F1 [med] `a.go:3`") {
+			t.Errorf("round 4's ledger lacks R3-F1:\n%s", rp4[i:])
+		}
+	})
+}

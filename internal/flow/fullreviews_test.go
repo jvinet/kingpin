@@ -817,6 +817,7 @@ func TestAPersonCanPickAnExemptFinding(t *testing.T) {
 		if len(rev.Findings) != 1 || rev.Findings[0].ID != "R2-F1" || !rev.Findings[0].Exempt {
 			t.Fatalf("round 2 findings = %+v, want R2-F1 exempt", rev.Findings)
 		}
+		readyCommit := st.Reviewed
 		picked, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("R2-F1"), "")
 		if err != nil {
 			t.Fatal(err)
@@ -835,7 +836,7 @@ func TestAPersonCanPickAnExemptFinding(t *testing.T) {
 		fix := leadPrompt(t, w, "findings for you to fix")
 		for _, want := range []string{
 			"picked these\nfindings for you to fix, though they do not block (--block-on med):\n\n- R2-F1 [med] `a.go:7`",
-			review.PickedFixRules("origin/main", nil),
+			review.PickedFixRules("origin/main", &review.Ready{Round: 2, Commit: readyCommit}),
 		} {
 			if !strings.Contains(fix, want) {
 				t.Errorf("the fix prompt lacks %q:\n%s", want, fix)
