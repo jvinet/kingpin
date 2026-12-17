@@ -425,6 +425,17 @@ func (g *fakeGH) EditBody(_ context.Context, n int, body string) error {
 	return fmt.Errorf("no PR %d", n)
 }
 
+// firstBody is the first PR's body, for a test that records what a review
+// saw in the PR's description.
+func (g *fakeGH) firstBody() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.prs) == 0 {
+		return ""
+	}
+	return g.prs[0].Body
+}
+
 func (g *fakeGH) Files(context.Context, int) ([]review.File, error) { return g.files, nil }
 
 func (g *fakeGH) Comments(context.Context, int) ([]github.Comment, error) {
@@ -796,8 +807,10 @@ type script struct {
 	untested map[int][]review.Untested
 	// round -> the changes in behavior the reviewer lists in that round; default: none.
 	behaviors map[int][]review.Behavior
-	round     int
-	fixRound  string
+	// bodyAt maps the round of each review to the PR body when it ran.
+	bodyAt   map[int]string
+	round    int
+	fixRound string
 	// describe: the lead's fix of a review's findings corrects the pull
 	// request's description too, as a fix that changed what it says.
 	describe bool
@@ -997,6 +1010,10 @@ func (sc *script) reviewer(prompt string) string {
 	if m := roundRE.FindStringSubmatch(prompt); m != nil {
 		sc.round, _ = strconv.Atoi(m[1])
 	}
+	if sc.bodyAt == nil {
+		sc.bodyAt = map[int]string{}
+	}
+	sc.bodyAt[sc.round] = sc.w.gh.firstBody()
 	findings, ok := sc.findings[sc.round]
 	if !ok && sc.round == 1 {
 		findings = []review.Finding{{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"}}

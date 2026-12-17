@@ -131,6 +131,7 @@ func TestReopenFixesThePickedFindings(t *testing.T) {
 		w.agent.untested = map[int][]review.Untested{2: {{Path: "a.go", Line: 9, What: "the retry path", Why: "no input reaches it"}}}
 		d, st := readyRun(t, w)
 		pushes, reviews := w.repo.pushes, len(w.prompts["reviewer"])
+		decisions := len(st.Decisions)
 
 		picked, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), "")
 		if err != nil {
@@ -142,6 +143,9 @@ func TestReopenFixesThePickedFindings(t *testing.T) {
 		st = w.state(d)
 		if st.Status != run.Stopped || st.Ready || !st.Ended.IsZero() || st.Step != StepFix || st.Round != 2 || !slices.Equal(st.Picked, []string{"R2-F1"}) {
 			t.Errorf("reopened: %s, ready %v, ended %v, step %s, round %d, picked %v", st.Status, st.Ready, st.Ended, st.Step, st.Round, st.Picked)
+		}
+		if len(st.Decisions) != decisions {
+			t.Errorf("decisions: %d after a reopen with no request, was %d", len(st.Decisions), decisions)
 		}
 		if _, err := os.Stat(w.wt); err != nil || w.restored != 1 || w.repo.branchDeleted() {
 			t.Errorf("the worktree is not back: %v, restored %d, branch deleted %v", err, w.restored, w.repo.branchDeleted())

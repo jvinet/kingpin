@@ -223,7 +223,9 @@ type State struct {
 	// Request is what a person asked the lead to do as they reopened a run
 	// that ended ready: the text typed after :fix, or --message with
 	// `kingpin resume --fix`. The lead answers for it in its fix, as the
-	// item "request", and the next review is told of it.
+	// item "request", and the next review is told of it. kingpin also
+	// records the request among Decisions, so a review after the next one
+	// reads it in the PR's description.
 	Request *Request `json:"request,omitempty"`
 	// Conflict is the commit of the base branch that the PR conflicts with,
 	// as kingpin fetched it from origin, while the fix that merges it in is
