@@ -763,8 +763,10 @@ type script struct {
 	// round -> the untested paths the reviewer lists in that round; default:
 	// none.
 	untested map[int][]review.Untested
-	round    int
-	fixRound string
+	// round -> the changes in behavior the reviewer lists in that round; default: none.
+	behaviors map[int][]review.Behavior
+	round     int
+	fixRound  string
 	// describe: the lead's fix of a review's findings corrects the pull
 	// request's description too, as a fix that changed what it says.
 	describe bool
@@ -981,7 +983,11 @@ func (sc *script) reviewer(prompt string) string {
 	if untested == nil {
 		untested = []review.Untested{}
 	}
-	rev := review.Reviewed{Status: "reviewed", Findings: findings, Coverage: cov, ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: untested}
+	behaviors := sc.behaviors[sc.round]
+	if behaviors == nil {
+		behaviors = []review.Behavior{}
+	}
+	rev := review.Reviewed{Status: "reviewed", Findings: findings, Coverage: cov, ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: untested, Behaviors: behaviors}
 	if i := strings.Index(prompt, "**Ledger.**"); i >= 0 {
 		seen := map[string]bool{}
 		for _, id := range idRE.FindAllString(prompt[i:], -1) {

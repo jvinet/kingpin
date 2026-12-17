@@ -204,7 +204,7 @@ func TestAFixIsGivenEveryUntestedPath(t *testing.T) {
 			"- `a.go:20`: the guard against a closed channel: not a finding: no caller closes it\n"; len(posted) != 2 || !strings.Contains(posted[0], want) {
 			t.Errorf("round 1's review comment does not list the untested paths:\n%s", strings.Join(posted, "\n----\n"))
 		}
-		if len(posted) == 2 && (strings.Contains(posted[1], "Untested paths") || !strings.Contains(posted[1], "code paths 3 (untested 0).")) {
+		if len(posted) == 2 && (strings.Contains(posted[1], "Untested paths") || !strings.Contains(posted[1], "code paths 3 (untested 0);")) {
 			t.Errorf("round 2's review, with no untested path:\n%s", posted[1])
 		}
 		var saved review.Reviewed

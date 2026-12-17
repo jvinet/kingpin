@@ -12,6 +12,11 @@
 //     `code paths` counts, and lists every untested path as a finding or with
 //     the reason it is not one; a review missing any of them is sent back
 //     once, in the same session;
+//   - a review lists every change in behavior it finds, each with where it is
+//     stated (the issue, the PR's description, its Decisions or the code's
+//     comments) or as a finding, and a finding of one is never only a missing
+//     test; a review with no such list is sent back once, as one with no list
+//     of untested paths is;
 //   - a ledger: each round re-checks the findings the previous round's fix
 //     was for against the current code, not the lead's fix comment;
 //   - severity follows consequence, and a merge gate, --block-on, defaults to
@@ -120,6 +125,37 @@ type Untested struct {
 // Where is `path:line`.
 func (u Untested) Where() string { return Finding{Path: u.Path, Line: u.Line}.Where() }
 
+// Behavior is one way the change makes the program behave differently from
+// the base branch, as the review's Behavior pass lists it: stated in one of
+// the texts the change is checked against, or a finding.
+type Behavior struct {
+	Path string `json:"path"`
+	Line int    `json:"line,omitempty"`
+	// What is the input, and what it now gets.
+	What string `json:"what"`
+	// Stated is where the change is stated, one of StatedIn, and "" when the
+	// change is a finding.
+	Stated string `json:"stated,omitempty"`
+	// Finding is the place of its finding in Findings, from 1, and 0 when the
+	// change is stated. The reviewer gives the place in its own list; Check
+	// sorts the findings, and writes the place in the sorted list here.
+	Finding int `json:"finding,omitempty"`
+}
+
+// Where is `path:line`.
+func (b Behavior) Where() string { return Finding{Path: b.Path, Line: b.Line}.Where() }
+
+// Where a change in behavior can be stated.
+const (
+	StatedIssue       = "issue"
+	StatedDescription = "description"
+	StatedDecisions   = "decisions"
+	StatedComments    = "comments"
+)
+
+// StatedIn lists the places a change in behavior can be stated.
+var StatedIn = []string{StatedIssue, StatedDescription, StatedDecisions, StatedComments}
+
 // Coverage is one changed file and the findings in it.
 type Coverage struct {
 	Path     string `json:"path"`
@@ -150,7 +186,10 @@ type Reviewed struct {
 	// Untested is nil in a review recorded before 2026-12-10, which gave a
 	// count in its place.
 	Untested []Untested `json:"untested_paths"`
-	Previous []Ledger   `json:"previous,omitempty"`
+	// Behaviors is nil in a review recorded before 2026-12-16, which had no
+	// Behavior pass.
+	Behaviors []Behavior `json:"changed_behaviors"`
+	Previous  []Ledger   `json:"previous,omitempty"`
 	// Commit is the commit the review read. kingpin records it with the review;
 	// Check clears what a reviewer gave. "" in a review recorded before
 	// 2026-12-16.
@@ -174,6 +213,18 @@ func (r *Reviewed) NoFinding() []Untested {
 	for _, u := range r.Untested {
 		if _, ok := r.FindingOf(u); !ok {
 			out = append(out, u)
+		}
+	}
+	return out
+}
+
+// Unstated returns the changes in behavior that are a finding: no text the
+// change is checked against states them, or one denies them.
+func (r *Reviewed) Unstated() []Behavior {
+	var out []Behavior
+	for _, b := range r.Behaviors {
+		if b.Finding >= 1 && b.Finding <= len(r.Findings) {
+			out = append(out, b)
 		}
 	}
 	return out
@@ -329,11 +380,37 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 			p(`untested_paths[%d]: neither a finding nor a reason: give the number of its finding in findings, counting from 1, in "finding", or say in "why" why it is not a finding`, n)
 		}
 	}
+	if rev.Behaviors == nil {
+		p("no changed_behaviors list: the Behavior pass was not reported; list every change in behavior, and give [] when the change alters none")
+	}
+	for i := range rev.Behaviors {
+		b, n := &rev.Behaviors[i], i+1
+		if strings.TrimSpace(b.Path) == "" {
+			p("changed_behaviors[%d]: no path", n)
+		}
+		if strings.TrimSpace(b.What) == "" {
+			p(`changed_behaviors[%d]: no "what": say in "what" which input now gets a different result, and what it gets`, n)
+		}
+		b.Stated = strings.ToLower(strings.TrimSpace(b.Stated))
+		switch {
+		case b.Stated != "" && b.Finding != 0:
+			p(`changed_behaviors[%d]: both "stated" and "finding": a change that a text states is no finding; give one of the two`, n)
+		case b.Finding >= 1 && b.Finding <= len(now):
+			b.Finding = now[b.Finding-1] + 1
+		case b.Finding != 0:
+			p(`changed_behaviors[%d]: "finding" is %d, and findings has %d: give the finding's number in findings, counting from 1`, n, b.Finding, len(now))
+		case b.Stated == "":
+			p(`changed_behaviors[%d]: neither "stated" nor "finding": give in "stated" where the change is stated, one of "issue", "description", "decisions" or "comments", or give the number of its finding in findings, counting from 1, in "finding"`, n)
+		case !slices.Contains(StatedIn, b.Stated):
+			p(`changed_behaviors[%d]: "stated" is %q: give one of "issue", "description", "decisions" or "comments"`, n, b.Stated)
+		}
+	}
 	for i, f := range rev.Findings {
 		if !f.MissingTest {
 			continue
 		}
 		n := i + 1
+		listed := order[i] + 1
 		named := false
 		for _, u := range rev.Untested {
 			if u.Finding == n {
@@ -342,8 +419,12 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 			}
 		}
 		if !named {
-			listed := order[i] + 1
 			p(`findings[%d] (%s) has "missing_test" set, and no entry of untested_paths names it: give its untested path an entry with "finding": %d, or leave missing_test out`, listed, f.Where(), listed)
+		}
+		for k, b := range rev.Behaviors {
+			if b.Stated == "" && b.Finding == n {
+				p(`findings[%d] (%s) has "missing_test" set, and changed_behaviors[%d] names it: a change in behavior that no text states is not only a missing test; leave missing_test out`, listed, f.Where(), k+1)
+			}
 		}
 	}
 	if rev.ClaimsWrong == nil {
