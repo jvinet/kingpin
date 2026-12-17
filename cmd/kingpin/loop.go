@@ -31,6 +31,7 @@ func cmdShip(ctx context.Context, args []string) int {
 	lf.add(fs)
 	file := fs.String("file", "", "Read the issue from a file; - reads standard input")
 	base := fs.String("base", "", "The PR's base branch (default: the repo's default)")
+	publish := fs.String("publish", "", publishUsage)
 	branch := fs.String("branch", "", "The new branch (default kingpin/<issue>-<title>)")
 	worktree := fs.String("worktree", "", "The worktree (default ../<repo>-<issue>-<title>)")
 	pos, err := parse(fs, args)
@@ -52,21 +53,57 @@ func cmdShip(ctx context.Context, args []string) int {
 	if err != nil {
 		return errf("ship", "%v", err)
 	}
-	primary, gh, err := repo(ctx)
+	primary, err := primaryCheckout(ctx)
 	if err != nil {
 		return errf("ship", "%v", err)
 	}
+	w, err := shipWay(ctx, primary, *publish)
+	if err != nil {
+		var ue usageErr
+		if errors.As(err, &ue) {
+			return usageError("ship", "%s", ue.msg)
+		}
+		return errf("ship", "%v", err)
+	}
+	var gh flow.GitHub
 	in := flow.ShipInput{
-		Root: run.Root(), Primary: primary, Slug: gh.Slug, Base: *base,
+		Root: run.Root(), Primary: primary, Base: *base,
 		Bindings: bindings, Prompts: prompts, Limits: limits, Unattended: lf.unattended,
 		Branch: *branch, Worktree: *worktree, Now: time.Now(),
+		Publish: w.publish, PublishWhy: w.why, Origin: w.origin,
 	}
-	if in.Base == "" {
-		in.Base = gh.DefaultBranch
+	var slug string
+	if w.publish == run.PublishPR {
+		client, err := github.New(ctx, primary)
+		if err != nil {
+			return errf("ship", "%v", err)
+		}
+		gh, slug = client, client.Slug
+		in.Slug = client.Slug
+		if in.Base == "" {
+			in.Base = client.DefaultBranch
+		}
+	} else {
+		if len(pos) == 1 {
+			return usageError("ship", "issue numbers need a GitHub repository, and this run opens no pull request: write the issue in a file and pass --file, or leave both out to write it in your editor")
+		}
+		if in.Base == "" {
+			head, err := git.Repo{Dir: primary}.RemoteHead(ctx)
+			if err != nil {
+				return errf("ship", "%v", err)
+			}
+			if head == "" {
+				return errf("ship", "origin (%s) has no HEAD to name its default branch: name the base branch with --base", w.origin)
+			}
+			in.Base = head
+		}
+		if err := (git.Repo{Dir: primary}).CanWriteTree(ctx); err != nil {
+			return errf("ship", "%v", err)
+		}
 	}
 	switch {
 	case len(pos) == 1:
-		n, err := github.ParseIssueRef(pos[0], gh.Slug)
+		n, err := github.ParseIssueRef(pos[0], slug)
 		if err != nil {
 			return errf("ship", "%v", err)
 		}
@@ -143,7 +180,22 @@ func cmdReview(ctx context.Context, args []string) int {
 	if err != nil {
 		return errf("review", "%v", err)
 	}
-	primary, gh, err := repo(ctx)
+	primary, err := primaryCheckout(ctx)
+	if err != nil {
+		return errf("review", "%v", err)
+	}
+	configured, effective, err := readOrigin(ctx, primary)
+	if err != nil {
+		return errf("review", "%v", err)
+	}
+	on, err := onGitHub(ctx, configured, effective)
+	if err != nil {
+		return errf("review", "%v", err)
+	}
+	if !on {
+		return errf("review", "kingpin review takes a pull request, and origin (%s) is not on GitHub, so there is none to review; a review of a branch with no pull request is not built yet", configured)
+	}
+	gh, err := github.New(ctx, primary)
 	if err != nil {
 		return errf("review", "%v", err)
 	}
@@ -242,7 +294,10 @@ func cmdResume(ctx context.Context, args []string) int {
 		lock.Release()
 		return errf("resume", "%v", err)
 	}
-	gh := &github.Client{Slug: st.Slug}
+	var gh flow.GitHub
+	if !st.NoPR() {
+		gh = &github.Client{Slug: st.Slug}
+	}
 	if reopen {
 		// Reopen writes the run, with the limits above, once its checks
 		// pass, and changes nothing when they do not. The message is the
@@ -284,22 +339,18 @@ func runLimits(cfg *profile.Config, lf *limitFlags) (profile.Limits, error) {
 	return cfg.Limits.WithDefaults().Override(o), nil
 }
 
-// repo finds the primary checkout of the repository the command runs in, and
-// its GitHub repository.
-func repo(ctx context.Context) (string, *github.Client, error) {
+// primaryCheckout finds the primary checkout of the repository the command
+// runs in.
+func primaryCheckout(ctx context.Context) (string, error) {
 	wd, err := os.Getwd()
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	primary, err := git.Primary(ctx, wd)
 	if err != nil {
-		return "", nil, fmt.Errorf("run kingpin in a checkout of the repository: %w", err)
+		return "", fmt.Errorf("run kingpin in a checkout of the repository: %w", err)
 	}
-	gh, err := github.New(ctx, primary)
-	if err != nil {
-		return "", nil, err
-	}
-	return primary, gh, nil
+	return primary, nil
 }
 
 // harnesses checks that every bound harness is on PATH, and returns their
@@ -720,6 +771,13 @@ func banner(st *run.State) string {
 		what = st.PR.URL
 	}
 	fmt.Fprintf(&b, "run %s: %s\n", st.Handle(), what)
+	if st.PublishWhy != "" {
+		if st.NoPR() {
+			fmt.Fprintf(&b, "  publishes the branch to origin, with no pull request: %s\n", st.PublishWhy)
+		} else {
+			fmt.Fprintf(&b, "  opens a pull request on GitHub: %s\n", st.PublishWhy)
+		}
+	}
 	if st.Code != "" {
 		fmt.Fprintf(&b, "  id %s\n", st.ID)
 	}

@@ -1,0 +1,381 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jvinet/kingpin/internal/flow"
+	"github.com/jvinet/kingpin/internal/run"
+)
+
+// noGHPath makes a PATH holding git and no gh.
+func noGHPath(t *testing.T) string {
+	t.Helper()
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(gitPath, filepath.Join(dir, "git")); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func tempRepoWithOrigin(t *testing.T, configure func(dir string)) string {
+	t.Helper()
+	dir := t.TempDir()
+	sh(t, dir, "git", "init", "--quiet", "-b", "main")
+	configure(dir)
+	return dir
+}
+
+func writeLocalIssue(t *testing.T) string {
+	t.Helper()
+	issue := filepath.Join(t.TempDir(), "issue.md")
+	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return issue
+}
+
+func TestTheseOriginsAreOnGitHub(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	cases := []struct {
+		name string
+		set  func(t *testing.T, dir string)
+	}{
+		{"https", func(t *testing.T, dir string) {
+			sh(t, dir, "git", "config", "remote.origin.url", "https://github.com/acme/r.git")
+		}},
+		{"ssh", func(t *testing.T, dir string) {
+			sh(t, dir, "git", "config", "remote.origin.url", "ssh://git@github.com/acme/r.git")
+		}},
+		{"scp", func(t *testing.T, dir string) {
+			sh(t, dir, "git", "config", "remote.origin.url", "git@github.com:acme/r.git")
+		}},
+		{"insteadOf alias", func(t *testing.T, dir string) {
+			sh(t, dir, "git", "config", "remote.origin.url", "gh:acme/r")
+			sh(t, dir, "git", "config", "url.https://github.com/.insteadOf", "gh:")
+		}},
+		{"insteadOf to path", func(t *testing.T, dir string) {
+			sh(t, dir, "git", "config", "remote.origin.url", "https://github.com/acme/r.git")
+			sh(t, dir, "git", "config", "url."+filepath.Join(dir, "local.git")+".insteadOf", "https://github.com/acme/r.git")
+		}},
+	}
+	for _, c := range cases {
+		t.Run("no gh "+c.name, func(t *testing.T) {
+			dir := tempRepoWithOrigin(t, func(dir string) { c.set(t, dir) })
+			t.Setenv("PATH", noGHPath(t))
+			_, err := shipWay(ctx, dir, "")
+			if err == nil || !strings.Contains(err.Error(), "--publish branch") {
+				t.Errorf("shipWay = %v; want the gh-not-on-PATH error naming --publish branch", err)
+			}
+		})
+	}
+	for _, c := range cases {
+		t.Run("gh "+c.name, func(t *testing.T) {
+			dir := tempRepoWithOrigin(t, func(dir string) { c.set(t, dir) })
+			_ = os.Remove(filepath.Join(e.fakes, "gh.log"))
+			w, err := shipWay(ctx, dir, "")
+			if err != nil || w.publish != run.PublishPR {
+				t.Fatalf("shipWay = %+v, %v; want pr", w, err)
+			}
+			if b, err := os.ReadFile(filepath.Join(e.fakes, "gh.log")); err == nil {
+				if strings.Contains(string(b), "auth status --hostname github.com") {
+					t.Errorf("gh was asked about github.com:\n%s", b)
+				}
+				if c.name != "insteadOf alias" && strings.Contains(string(b), "auth status") {
+					t.Errorf("gh was asked about a GitHub origin:\n%s", b)
+				}
+			}
+		})
+	}
+}
+
+func TestAnotherHostIsABranchRun(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	const origin = "ssh://git@example.org/tool.git"
+	repo := func(t *testing.T) string {
+		return tempRepoWithOrigin(t, func(dir string) {
+			sh(t, dir, "git", "config", "remote.origin.url", origin)
+		})
+	}
+	resetAuth := func() {
+		for _, name := range []string{"gh-auth.json", "gh-auth.exit", "gh.log"} {
+			_ = os.Remove(filepath.Join(e.fakes, name))
+		}
+	}
+	t.Run("no account", func(t *testing.T) {
+		resetAuth()
+		w, err := shipWay(ctx, repo(t), "")
+		if err != nil || w.publish != run.PublishBranch || w.why != "origin ("+origin+") is not on GitHub" {
+			t.Errorf("shipWay = %+v, %v", w, err)
+		}
+	})
+	t.Run("account with error state", func(t *testing.T) {
+		resetAuth()
+		if err := os.WriteFile(filepath.Join(e.fakes, "gh-auth.json"), []byte(`{"hosts":{"example.org":[{"state":"error"}]}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w, err := shipWay(ctx, repo(t), "")
+		if err != nil || w.publish != run.PublishPR {
+			t.Errorf("shipWay = %+v, %v; want pr", w, err)
+		}
+	})
+	t.Run("gh exits 1 with empty json", func(t *testing.T) {
+		resetAuth()
+		if err := os.WriteFile(filepath.Join(e.fakes, "gh-auth.json"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(e.fakes, "gh-auth.exit"), []byte("1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := shipWay(ctx, repo(t), ""); err == nil || !strings.Contains(err.Error(), "--publish") {
+			t.Errorf("shipWay = %v; want an error naming --publish", err)
+		}
+	})
+	t.Run("no gh on PATH", func(t *testing.T) {
+		resetAuth()
+		dir := repo(t)
+		githubURL := tempRepoWithOrigin(t, func(d string) {
+			sh(t, d, "git", "config", "remote.origin.url", "https://github.com/acme/r.git")
+		})
+		t.Setenv("PATH", noGHPath(t))
+		w, err := shipWay(ctx, dir, "")
+		if err != nil || w.publish != run.PublishBranch {
+			t.Errorf("shipWay = %+v, %v; want branch", w, err)
+		}
+		if _, err := shipWay(ctx, githubURL, ""); err == nil || !strings.Contains(err.Error(), "gh is not on PATH") || !strings.Contains(err.Error(), "--publish branch") {
+			t.Errorf("shipWay on github.com without gh = %v; want the error naming both ways out", err)
+		}
+	})
+}
+
+func TestARepositoryWithNoOriginIsRefused(t *testing.T) {
+	e := newEnv(t)
+	sh(t, e.primary, "git", "remote", "remove", "origin")
+	issue := writeLocalIssue(t)
+	code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 1 || !strings.Contains(out, errNoOrigin.Error()) {
+		t.Errorf("ship: exit %d:\n%s\nwant output holding %q", code, out, errNoOrigin.Error())
+	}
+	if ids, _ := run.List(e.state); len(ids) != 0 {
+		t.Errorf("a refused run left run directories: %v", ids)
+	}
+}
+
+func TestPublishBranchInAGitHubRepositoryCallsNoGH(t *testing.T) {
+	e := newEnv(t)
+	issue := writeLocalIssue(t)
+	code, out := kingpin(t, "ship", "--file", issue, "--publish", "branch", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 0 {
+		t.Fatalf("ship: exit %d:\n%s", code, out)
+	}
+	_, st := onlyRun(t)
+	if st.Status != run.Ended || !st.Ready {
+		t.Fatalf("status %s ready %v: %s", st.Status, st.Ready, st.Reason)
+	}
+	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Errorf("a branch run called gh:\n%s", b)
+	}
+	if st.Publish != run.PublishBranch || st.PublishWhy != "--publish branch chose it" {
+		t.Errorf("run.json publish = %q, why %q", st.Publish, st.PublishWhy)
+	}
+	if want := "  publishes the branch to origin, with no pull request: --publish branch chose it\n"; !strings.Contains(out, want) {
+		t.Errorf("the banner lacks %q:\n%s", want, out)
+	}
+	if got := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", st.Branch); got == "" {
+		t.Error("origin has no branch")
+	}
+}
+
+func TestPublishPRNeedsGitHub(t *testing.T) {
+	e := newEnv(t)
+	branchOrigin(t, e)
+	issue := writeLocalIssue(t)
+	code, out := kingpin(t, "ship", "--file", issue, "--publish", "pr", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 2 || !strings.Contains(out, e.origin) {
+		t.Errorf("ship: exit %d:\n%s; want exit 2 naming %s", code, out, e.origin)
+	}
+	if ids, _ := run.List(e.state); len(ids) != 0 {
+		t.Errorf("a refused run left run directories: %v", ids)
+	}
+}
+
+func TestABranchRunTakesNoIssueNumber(t *testing.T) {
+	e := newEnv(t)
+	branchOrigin(t, e)
+	code, out := kingpin(t, "ship", "5", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 2 || !strings.Contains(out, "--file") {
+		t.Errorf("ship 5: exit %d:\n%s; want exit 2 naming --file", code, out)
+	}
+	if ids, _ := run.List(e.state); len(ids) != 0 {
+		t.Errorf("a refused run left run directories: %v", ids)
+	}
+}
+
+func TestABranchRunNeedsOriginsHEAD(t *testing.T) {
+	e := newEnv(t)
+	branchOrigin(t, e)
+	main := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "main")
+	sh(t, e.primary, "git", "--git-dir", e.origin, "update-ref", "--no-deref", "HEAD", main)
+	issue := writeLocalIssue(t)
+	code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 1 || !strings.Contains(out, "--base") {
+		t.Errorf("ship without HEAD: exit %d:\n%s; want exit 1 naming --base", code, out)
+	}
+	if ids, _ := run.List(e.state); len(ids) != 0 {
+		t.Errorf("a refused run left run directories: %v", ids)
+	}
+	code, out = kingpin(t, "ship", "--file", issue, "--base", "main", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 0 {
+		t.Errorf("ship with --base main: exit %d:\n%s", code, out)
+	}
+}
+
+func TestABranchRunNeedsMergeTreesWriteTree(t *testing.T) {
+	e := newEnv(t)
+	branchOrigin(t, e)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(self, filepath.Join(dir, "git")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_REAL_GIT", realGit)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	issue := writeLocalIssue(t)
+	code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 1 || !strings.Contains(out, "git version 2.37.0") || !strings.Contains(out, "write-tree") {
+		t.Errorf("ship with an old git: exit %d:\n%s; want exit 1 naming the version and write-tree", code, out)
+	}
+	if ids, _ := run.List(e.state); len(ids) != 0 {
+		t.Errorf("a refused run left run directories: %v", ids)
+	}
+}
+
+func TestReviewIsRefusedWithoutGitHub(t *testing.T) {
+	e := newEnv(t)
+	branchOrigin(t, e)
+	_ = os.Remove(filepath.Join(e.fakes, "gh.log"))
+	code, out := kingpin(t, "review", "1", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 1 || !strings.Contains(out, "origin ("+e.origin+") is not on GitHub") {
+		t.Errorf("review: exit %d:\n%s; want exit 1 saying origin is not on GitHub", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Errorf("review called gh:\n%s", b)
+	}
+}
+
+func TestResumeKeepsTheRecordedWay(t *testing.T) {
+	t.Run("branch", func(t *testing.T) {
+		e := newEnv(t)
+		branchOrigin(t, e)
+		issue := writeLocalIssue(t)
+		if code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet"); code != 0 {
+			t.Fatalf("ship: exit %d:\n%s", code, out)
+		}
+		dir, st := onlyRun(t)
+		st.Status, st.Step, st.Ended, st.Ready = run.Stopped, flow.StepReview, time.Time{}, false
+		if err := dir.Save(st); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(filepath.Join(e.fakes, "gh.log"))
+		code, out := kingpin(t, "resume", "--run", st.Code)
+		if code != 0 {
+			t.Errorf("resume: exit %d:\n%s", code, out)
+		}
+		if st, err := dir.Load(); err != nil || st.Status != run.Ended || !st.Ready {
+			t.Errorf("resumed run = %s, ready %v, %v", st.Status, st.Ready, err)
+		}
+		if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+			b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+			t.Errorf("resuming a branch run called gh:\n%s", b)
+		}
+	})
+
+	t.Run("pr with no publish key", func(t *testing.T) {
+		e := newEnv(t)
+		dir, st := shipToReady(t)
+		st.Status, st.Step, st.Ended, st.Ready = run.Stopped, flow.StepReview, time.Time{}, false
+		if err := dir.Save(st); err != nil {
+			t.Fatal(err)
+		}
+		path := dir.File("run.json")
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		delete(m, "publish")
+		b, err = json.MarshalIndent(m, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, append(b, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(filepath.Join(e.fakes, "gh.log"))
+		code, out := kingpin(t, "resume", "--run", st.Code)
+		if code != 0 {
+			t.Errorf("resume: exit %d:\n%s", code, out)
+		}
+		if st, err := dir.Load(); err != nil || st.Status != run.Ended || !st.Ready {
+			t.Errorf("resumed run = %s, ready %v, %v", st.Status, st.Ready, err)
+		}
+		log, err := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		if err != nil || !strings.Contains(string(log), "pr checks") {
+			t.Errorf("gh.log = %v, %v; want a pr checks call", string(log), err)
+		}
+	})
+}
+
+func TestTheBannerSaysHowTheRunPublishes(t *testing.T) {
+	t.Run("branch", func(t *testing.T) {
+		e := newEnv(t)
+		branchOrigin(t, e)
+		issue := writeLocalIssue(t)
+		code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+		if code != 0 {
+			t.Fatalf("ship: exit %d:\n%s", code, out)
+		}
+		if want := "publishes the branch to origin, with no pull request: origin (" + e.origin + ") is not on GitHub\n"; !strings.Contains(out, want) {
+			t.Errorf("the banner lacks %q:\n%s", want, out)
+		}
+	})
+	t.Run("pr", func(t *testing.T) {
+		newEnv(t)
+		issue := writeLocalIssue(t)
+		code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet", "--checks-settle", "5s")
+		if code != 0 {
+			t.Fatalf("ship: exit %d:\n%s", code, out)
+		}
+		if want := "opens a pull request on GitHub: origin (https://github.com/o/r.git) is on GitHub\n"; !strings.Contains(out, want) {
+			t.Errorf("the banner lacks %q:\n%s", want, out)
+		}
+		_, st := onlyRun(t)
+		if st.Publish != run.PublishPR || st.Origin != "https://github.com/o/r.git" {
+			t.Errorf("run.json publish = %q, origin = %q", st.Publish, st.Origin)
+		}
+	})
+}

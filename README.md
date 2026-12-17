@@ -1,7 +1,8 @@
 # kingpin
 
 Hand kingpin an issue; get back a CI-green, peer-reviewed pull request ready to
-merge — using whichever coding agents and models fit each role.
+merge — using whichever coding agents and models fit each role. When origin is
+not on GitHub, the run pushes the branch there and opens no pull request.
 
 ## Why kingpin
 
@@ -70,8 +71,11 @@ total      47.4M  222.8k  $18.42
 
 ## Quick start
 
-Requires `git` (2.36 or later to read a repository's `REVIEW.md`), `gh`
-(signed in), and the harnesses your profiles use on `PATH`.
+Requires `git` (2.36 or later to read a repository's `REVIEW.md`; 2.38 or later
+for a run whose origin is not on GitHub, whose `merge-tree` has `--write-tree`
+per git's release notes) and the harnesses your profiles use on `PATH`. `gh`,
+signed in, is needed only for a run that opens a pull request: when origin is
+not on GitHub, kingpin pushes the branch and opens none.
 
 ```sh
 make install    # installs into ~/.local/bin (override with INSTALL_DIR=<dir>)
@@ -103,8 +107,14 @@ Then run from inside a clone of the repo you want to change:
 kingpin ship 123                 # GitHub issue #123
 kingpin ship --file issue.md     # local issue file
 kingpin ship                     # write the issue in $EDITOR
+kingpin ship --file issue.md --publish branch  # push the branch, no PR
 kingpin review 456               # run review/fix rounds on an existing PR
 ```
+
+`--publish pr` or `--publish branch` chooses how a new run publishes; without
+it kingpin chooses from origin at startup, opening a PR when origin is on GitHub
+and pushing only the branch otherwise. A run with no pull request takes only a
+local issue.
 
 A ready verdict exits `0`; any stop or other end exits `1`.
 

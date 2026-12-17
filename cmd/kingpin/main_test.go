@@ -25,6 +25,8 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeGH(os.Args[1:]))
 	case "notify":
 		os.Exit(fakeNotify(os.Args[1:]))
+	case "git":
+		os.Exit(fakeGit(os.Args[1:]))
 	}
 	// Every fake is this binary. Under -race, a process that exits with status
 	// 0 first sleeps 1s for the race detector (atexit_sleep_ms), and those
@@ -74,6 +76,8 @@ func newEnv(t *testing.T) *env {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	sh(t, base, "git", "init", "--quiet", "--bare", "-b", "main", e.origin)
 	sh(t, base, "git", "clone", "--quiet", e.origin, e.primary)
+	sh(t, e.primary, "git", "config", "remote.origin.url", "https://github.com/o/r.git")
+	sh(t, e.primary, "git", "config", "url."+e.origin+".insteadOf", "https://github.com/o/r.git")
 	if err := os.WriteFile(filepath.Join(e.primary, "README.md"), []byte("# r\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +86,13 @@ func newEnv(t *testing.T) *env {
 	sh(t, e.primary, "git", "push", "--quiet", "origin", "main")
 	t.Chdir(e.primary)
 	return e
+}
+
+// branchOrigin makes origin the bare repository by path, not on GitHub.
+func branchOrigin(t *testing.T, e *env) {
+	t.Helper()
+	sh(t, e.primary, "git", "config", "--unset", "url."+e.origin+".insteadOf")
+	sh(t, e.primary, "git", "config", "remote.origin.url", e.origin)
 }
 
 func sh(t *testing.T, dir string, name string, args ...string) string {

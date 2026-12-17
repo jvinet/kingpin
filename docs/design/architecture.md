@@ -1712,7 +1712,8 @@ The loop treats a local issue like any other, except where GitHub is involved:
 
 Nothing tracks such a PR on an issue tracker, which follows only issues that a PR
 closes. A later `--file-issue` could file the local issue, with its decisions,
-after Clarify; the run would then go on as a GitHub issue run.
+after Clarify; the run would then go on as a GitHub issue run. A run with no pull
+request takes only a local issue.
 
 ### Without a pull request
 
@@ -1756,6 +1757,30 @@ offers the description's correction and quotes the description as it stands. A
 `pr` run's prompts are unchanged, except that `done: no title` replaces
 `done: no PR title` in every run, because `internal/status` does not know how a
 run publishes.
+
+kingpin chooses the way when it creates the run, from origin. It is on GitHub
+when either form of origin's URL, `git config --get remote.origin.url` or
+`git remote get-url origin` with `insteadOf` applied, names `github.com`, or a
+host that gh has an account for. It asks gh only when gh is on `PATH`, never
+about `github.com`, and decides by `auth status --hostname <host> --json hosts`
+alone, with the evidence in `HasAccount`'s comment. When gh is there but answers
+with no such JSON, the run is refused, naming `--publish`. Any other origin
+gives a branch run, and no origin is refused with `errNoOrigin`'s text.
+
+`--publish pr|branch` on `ship` chooses instead. `--publish branch` calls gh for
+nothing; `--publish pr` with an origin not on GitHub is a usage error naming
+origin's URL. An origin on `github.com` with no gh on `PATH` is refused, naming
+both ways out: install and sign in with gh, or use `--publish branch`. `resume`
+uses the way the run recorded, and a run with no `publish` is a pr run.
+
+A branch run takes a local issue only. Its base is `--base`, or origin's HEAD
+(`git ls-remote --symref origin HEAD`, which answered `ref: refs/heads/trunk` in
+a clone with no `origin/HEAD`, measured 2026-12-17), and it is refused with no
+HEAD, naming `--base`. kingpin tries `git merge-tree --write-tree HEAD HEAD` as
+it creates a branch run, and refuses with git's version when it fails:
+merge-tree's `--write-tree` came in git 2.38 per git's release notes, not
+measured here. `kingpin review` is refused when origin is not on GitHub. The
+banner says which way the run publishes, and why.
 
 ### Reviewing an existing PR: `kingpin review <pr>`
 

@@ -58,6 +58,7 @@ var sections = []struct {
 var placeholders = map[string]string{
 	"file":            "path",
 	"base":            "branch",
+	"publish":         "way",
 	"branch":          "name",
 	"worktree":        "dir",
 	"lead":            "profile",
@@ -115,7 +116,7 @@ var pages = map[string]page{
 			"until a review finds the PR ready. It never merges on its own: :merge in " +
 			"the view merges the PR when you ask.",
 		groups: []group{
-			{title: "Issue and branch", flags: []string{"file", "base", "branch", "worktree"}},
+			{title: "Issue and branch", flags: []string{"file", "base", "publish", "branch", "worktree"}},
 			rolesGroup,
 			limitsGroup,
 			displayGroup,

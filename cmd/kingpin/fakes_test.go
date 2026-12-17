@@ -258,6 +258,36 @@ func slowOnce(step string) bool {
 	return true
 }
 
+// fakeGit stands in for git when the test binary runs as git: it refuses
+// --write-tree as an old git does, answers version, and forwards everything
+// else to $FAKE_REAL_GIT.
+func fakeGit(args []string) int {
+	if slices.Contains(args, "merge-tree") && slices.Contains(args, "--write-tree") {
+		fmt.Fprintln(os.Stderr, "error: unknown option `write-tree'")
+		return 129
+	}
+	if slices.Contains(args, "version") {
+		fmt.Println("git version 2.37.0")
+		return 0
+	}
+	realGit := os.Getenv("FAKE_REAL_GIT")
+	if realGit == "" {
+		fmt.Fprintln(os.Stderr, "fake git: FAKE_REAL_GIT is not set")
+		return 1
+	}
+	cmd := exec.Command(realGit, args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return ee.ExitCode()
+		}
+		fmt.Fprintln(os.Stderr, "fake git:", err)
+		return 1
+	}
+	return 0
+}
+
 func runGit(args ...string) (string, error) {
 	out, err := exec.Command("git", args...).CombinedOutput()
 	if err != nil {
@@ -431,6 +461,22 @@ func fakeGH(args []string) int {
 	out := json.NewEncoder(os.Stdout)
 	sub := strings.Join(args[:min(2, len(args))], " ")
 	switch {
+	case sub == "auth status":
+		if !slices.Contains(args, "--json") {
+			fmt.Fprintln(os.Stderr, "You are not logged into any accounts")
+			return 1
+		}
+		outBytes := []byte(`{"hosts":{}}`)
+		if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "gh-auth.json")); err == nil {
+			outBytes = b
+		}
+		_, _ = os.Stdout.Write(outBytes)
+		if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "gh-auth.exit")); err == nil {
+			if code, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && code != 0 {
+				return code
+			}
+		}
+		return 0
 	case sub == "repo view":
 		_ = out.Encode(map[string]any{"nameWithOwner": "o/r", "defaultBranchRef": map[string]any{"name": "main"},
 			"viewerDefaultMergeMethod": "SQUASH", "squashMergeAllowed": true})

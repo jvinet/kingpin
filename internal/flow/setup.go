@@ -86,6 +86,9 @@ type ShipInput struct {
 	Root       string // where run directories live: run.Root()
 	Primary    string // the primary checkout
 	Slug       string
+	Publish    string
+	PublishWhy string
+	Origin     string
 	Base       string
 	Issue      *github.Issue // nil for a local issue
 	Local      *LocalIssue
@@ -127,6 +130,7 @@ func CreateShip(ctx context.Context, in ShipInput) (*run.Dir, error) {
 	st := &run.State{
 		ID: RunID(repo, desc, in.Now), Kind: run.KindShip, Created: in.Now,
 		Repo: in.Primary, Slug: in.Slug, Base: in.Base, Issue: issue,
+		Publish: in.Publish, PublishWhy: in.PublishWhy, Origin: in.Origin,
 		Worktree: worktree, Branch: branch, Bindings: in.Bindings, Prompts: in.Prompts,
 		Harnesses: in.Harnesses, Limits: in.Limits.WithDefaults(), Unattended: in.Unattended,
 		Status: run.Running, Step: StepSetup,
@@ -165,6 +169,7 @@ func CreateReview(ctx context.Context, in ReviewInput) (*run.Dir, error) {
 		Repo: in.Primary, Slug: in.Slug, Base: in.PR.BaseRefName,
 		Worktree: worktree, Branch: in.PR.HeadRefName,
 		PR:       &run.PR{Number: in.PR.Number, URL: in.PR.URL},
+		Publish:  run.PublishPR,
 		Bindings: in.Bindings, Prompts: in.Prompts, Harnesses: in.Harnesses,
 		Limits: in.Limits.WithDefaults(), Unattended: in.Unattended,
 		Status: run.Running, Step: StepSetup, Round: 1, Pushed: in.PR.HeadRefOid,
