@@ -1444,7 +1444,6 @@ func (a *App) dialogFits(prompt string) bool {
 	w := max(min(72, a.width-4), 20)
 	text := lipgloss.NewStyle().Width(w - 4).Align(lipgloss.Center).Render(chrome.WrapText(prompt, w-4))
 	rows := lipgloss.Height(lipgloss.NewStyle().Width(w).Border(lipgloss.RoundedBorder()).Padding(0, 1).Render(text)) + 3
-	a.sizeHeader()
 	_, h := a.chrome.ContentInnerSize(a.width, a.height, false, false, false, true)
 	return rows <= h+2
 }
@@ -1454,10 +1453,7 @@ func (a *App) dialogFits(prompt string) bool {
 func (a *App) mergePrompt(rec colleagues.Record, err error) string {
 	warning := a.mergeQuestion(true)
 	if err != nil {
-		line := err.Error()
-		if i := strings.IndexByte(line, '\n'); i >= 0 {
-			line = line[:i]
-		}
+		line, _, _ := strings.Cut(err.Error(), "\n")
 		line = strings.TrimSuffix(safe(line), ".")
 		with := func(e string) string {
 			return fmt.Sprintf("kingpin could not read the PR's reviews: %s. %s", e, warning)
