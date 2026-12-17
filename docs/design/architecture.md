@@ -1630,7 +1630,8 @@ no stream holds a compaction event.
    the gate (including the exempt findings, each with its reason), the findings on
    older code the reopen rule does not let block, and the untested paths that the
    reviewer raised no finding on. After a reopen, the fix's Paths pass covers the
-   change since the ready verdict rather than the whole diff. The lead checks each
+   change since the ready verdict rather than the whole diff, unless the review
+   fell back to the whole PR. The lead checks each
    finding against the code, fixes it or delegates the fix, and ends with `fixed`.
    kingpin pushes, and posts the map as the round's fix comment. A `fixed` status
    can also correct the PR's description, which kingpin then writes again (see
