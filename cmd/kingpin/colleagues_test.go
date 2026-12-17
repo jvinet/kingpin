@@ -96,9 +96,8 @@ func TestColleaguesShipAndResumeConfig(t *testing.T) {
 	if st.Status != run.Ended || !st.Ready {
 		t.Fatalf("after resume: %s ready %v: %s", st.Status, st.Ready, st.Reason)
 	}
-	if !strings.Contains(out, "kingpin: warning: ") ||
-		!strings.Contains(out, "field botz not found in type profile.Colleagues") ||
-		!strings.Contains(out, "; this loop runs without a notify command, and counts no bot's comments") {
+	if !regexp.MustCompile(`(?m)^kingpin: warning: [^\n]*(?:\n[^\n]*)*; this loop runs without a notify command, and counts no bot's comments$`).MatchString(out) ||
+		!strings.Contains(out, "field botz not found in type profile.Colleagues") {
 		t.Errorf("resume lacks the whole config warning:\n%s", out)
 	}
 	rec, err = colleagues.Load(dir)
@@ -207,6 +206,9 @@ func TestColleaguesShipToReadyWithComments(t *testing.T) {
 	reportLine := lineContaining(out, "kingpin: 2 comments from colleagues are unanswered")
 	if !strings.HasSuffix(strings.TrimSpace(reportLine), "): https://github.com/o/r/pull/1") {
 		t.Errorf("report line = %q", reportLine)
+	}
+	if !regexp.MustCompile(`(?m)^kingpin: 2 comments from colleagues are unanswered, and carol's review requests changes \(read `).MatchString(out) {
+		t.Errorf("the colleagues report line does not start a line:\n%s", out)
 	}
 
 	code, statusOut := kingpin(t, "status", "--run", st.Code)
@@ -397,7 +399,7 @@ func TestColleaguesFailedReadAtExit(t *testing.T) {
 		t.Errorf("a failed read printed an empty kingpin line:\n%s", out)
 	}
 	code, statusOut := kingpin(t, "status", "--run", st.Code)
-	if code != 0 || strings.Contains(statusOut, "colleagues") {
+	if code != 0 || regexp.MustCompile(`(?m)^colleagues\s`).MatchString(statusOut) {
 		t.Errorf("status (exit %d) shows a colleagues row:\n%s", code, statusOut)
 	}
 }

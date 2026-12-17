@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -250,6 +251,20 @@ func TestLastEventWithNoWholeEvent(t *testing.T) {
 	}
 }
 
+// A last event that is a directory is not an event.
+func TestLastEventOnADirectory(t *testing.T) {
+	d, err := run.Create(t.TempDir(), "r-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(d.File("events.jsonl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := lastEvent(d); ok || e.Kind != "" {
+		t.Errorf("lastEvent = %+v, %v; want false", e, ok)
+	}
+}
+
 // The last row shows only the first line of a colleagues event.
 func TestStatusLastRowShowsFirstLineOfColleagues(t *testing.T) {
 	d, st := statusRun(t)
@@ -412,6 +427,9 @@ func TestStatusColleaguesRow(t *testing.T) {
 				t.Errorf("colleagues row is not right after pr: pr %d, colleagues %d, worktree %d\n%s", prAt, rowAt, worktreeAt, plain.String())
 			}
 			value := strings.TrimPrefix(row, "colleagues  ")
+			if !strings.Contains(painted.String(), console.ANSI("colleagues", console.StyleDim)) {
+				t.Errorf("the colleagues key is not dim: %q", painted.String())
+			}
 			if c.name == "does not load" {
 				if !strings.HasPrefix(row, "colleagues  unknown: ") || !strings.Contains(row, "colleagues.json") {
 					t.Errorf("does-not-load row = %q", row)

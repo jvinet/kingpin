@@ -339,7 +339,7 @@ func TestTheViewReadsColleaguesBeforeItMerges(t *testing.T) {
 	}
 }
 
-// Leaving the view stops the colleagues read, and leaves the record alone.
+// blockingGitHub's Discussion closes started, then blocks until its context ends.
 type blockingGitHub struct {
 	*github.Client
 	started chan struct{}
@@ -351,6 +351,7 @@ func (b *blockingGitHub) Discussion(ctx context.Context, _ int) (github.Discussi
 	return github.Discussion{}, ctx.Err()
 }
 
+// Leaving the view stops the colleagues read, and leaves the record alone.
 func TestLeavingTheViewStopsTheColleaguesRead(t *testing.T) {
 	newEnv(t)
 	dir, st := shipToReady(t)
