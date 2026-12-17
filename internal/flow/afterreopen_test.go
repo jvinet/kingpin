@@ -1376,6 +1376,62 @@ func TestTheFixAfterAReopenListsAnOlderFindingAsNotBlocking(t *testing.T) {
 	})
 }
 
+func TestTheFixAfterAReopenListsALowFindingOnOlderCodeAsBelowTheGate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		st.Limits.MaxRounds = 5
+		w.agent.findings = map[int][]review.Finding{
+			2: belowTheGate[2],
+			3: {
+				{Severity: "med", Path: "a.go", Line: 3, What: "change bug",
+					Trigger: "an empty input", Consequence: "it panics"},
+				{Severity: "low", Path: "a.go", Line: 5, What: "older low"},
+			},
+		}
+		w.agent.untested = map[int][]review.Untested{}
+		w.repo.mu.Lock()
+		w.repo.blame = map[string]string{
+			"a.go:3": sha("fix: round 2"),
+			"a.go:5": sha("feat: implement X"),
+		}
+		w.repo.mu.Unlock()
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), ""); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 4 {
+			t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		rev := roundFindings(t, d, 3)
+		var low *review.Finding
+		for i := range rev.Findings {
+			if rev.Findings[i].ID == "R3-F2" {
+				low = &rev.Findings[i]
+			}
+		}
+		if low == nil || low.Older != review.OlderReviewed || !low.ExemptReopen {
+			t.Fatalf("round 3 findings = %+v, want R3-F2 Older reviewed and ExemptReopen true", rev.Findings)
+		}
+		fix := leadPrompt(t, w, "## Step: fix the review's findings (round 3)")
+		if want := "\nThese findings rank below the gate:\n\n- R3-F2 [low] `a.go:5`: older low"; !strings.Contains(fix, want) {
+			t.Errorf("round 3's fix prompt lacks %q:\n%s", want, fix)
+		}
+		if strings.Contains(fix, "or do not block") {
+			t.Errorf("round 3's fix prompt says a low finding does not block:\n%s", fix)
+		}
+		var lowLine string
+		for _, line := range strings.Split(fix, "\n") {
+			if strings.Contains(line, "R3-F2 [low]") {
+				lowLine = line
+			}
+		}
+		if strings.Contains(lowLine, "It does not block") {
+			t.Errorf("R3-F2's line = %q, want no does-not-block note", lowLine)
+		}
+	})
+}
+
 func TestTheFixAfterAFallbackReviewUsesTheWholeDiff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
