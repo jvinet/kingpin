@@ -240,6 +240,10 @@ func TestUnstraddled(t *testing.T) {
 		{name: "long ascii", in: []string{long}, w: 4, want: []string{long}},
 		{name: "styled", in: []string{"\x1b[31mabc山d\x1b[0m"}, w: 4, want: []string{"\x1b[31mabc 山d\x1b[0m"}},
 		{name: "emoji cluster", in: []string{"a👩‍💻b"}, w: 2, want: []string{"a 👩‍💻b"}},
+		{name: "keycap", in: []string{"a1\ufe0f\u20e3b"}, w: 4, want: []string{"a1\u20e3b"}},
+		{name: "ascii variation selector", in: []string{"ab#\ufe0fcd"}, w: 4, want: []string{"ab#cd"}},
+		{name: "non-ascii keeps variation selector", in: []string{"a\u2764\ufe0fb"}, w: 4, want: []string{"a\u2764\ufe0fb"}},
+		{name: "keycap line fits", in: []string{"1\ufe0f\u20e3"}, w: 8, want: []string{"1\u20e3"}},
 		{name: "width one", in: []string{"abc山d"}, w: 1, want: []string{"abc山d"}},
 		{name: "width zero", in: []string{"abc山d"}, w: 0, want: []string{"abc山d"}},
 	}

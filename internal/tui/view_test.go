@@ -65,7 +65,7 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 	saveColleagues(t, colleaguesFx, rec)
 	colleaguesFx.log(harness.Event{Kind: flow.KindColleagues, Text: rec.Text()})
 	wideFx := newFixture(t).shipRun()
-	wideFx.log(harness.Event{Kind: flow.KindWarning, Text: strings.Repeat("ok ✅ 山田 ", 100)})
+	wideFx.log(harness.Event{Kind: flow.KindWarning, Text: strings.Repeat("ok ✅ 山田 1\ufe0f\u20e3 ", 100)})
 	mergeFx := newFixture(t).shipRun().lowFindings()
 	saveColleagues(t, mergeFx, mergeLongListRecord())
 	states := map[string]func(a *App){

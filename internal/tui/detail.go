@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -91,17 +92,30 @@ func (d *detail) resize(w, h int) {
 	}
 }
 
-// unstraddled pads a line with spaces before a wide character that would
-// straddle a fixed multiple of w. bubbles' viewport soft wrap cuts lines at
-// those multiples without moving a wide character to the next row, which
+// unstraddled makes bubbles' viewport soft wrap and the frame measure a line
+// the same way. The soft wrap cuts a plain opened text at fixed multiples of
+// w with ansi.Cut, without moving a wide character to the next row, which
 // makes the row one cell too wide; the frame then wraps it and the header
 // scrolls off.
+//
+// An ASCII character followed by U+FE0F counts as one cell to
+// ansi.DecodeSequence and to ansi.Cut, but as two to ansi.StringWidth, which
+// the frame measures with; the keycap is "1", U+FE0F, U+20E3. Checking every
+// character from U+0020 to U+1FFFF, alone and followed by U+FE0F, U+FE0E,
+// U+0301, U+20E3 or a ZWJ sequence, showed only the 95 printable ASCII
+// characters followed by U+FE0F, with or without U+20E3, disagree; without
+// U+FE0F both measures agree. Each line first drops every U+FE0F that follows
+// an ASCII character, then pads with spaces before a wide character that
+// would straddle a fixed multiple of w.
+var asciiFE0F = regexp.MustCompile("([\x00-\x7f])\ufe0f+")
+
 func unstraddled(lines []string, w int) []string {
 	if w < 2 {
 		return lines
 	}
 	out := make([]string, len(lines))
 	for i, l := range lines {
+		l = asciiFE0F.ReplaceAllString(l, "$1")
 		out[i] = l
 		if ansi.StringWidth(l) <= w {
 			continue
