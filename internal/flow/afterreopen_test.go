@@ -1355,7 +1355,7 @@ func TestTheFixAfterAReopenListsAnOlderFindingAsNotBlocking(t *testing.T) {
 		if !strings.HasSuffix(olderLine, wantEnd) {
 			t.Errorf("R3-F2's line = %q, want it to end with %q", olderLine, wantEnd)
 		}
-		if want := review.FixRules("origin/main", &review.Ready{Round: 2, Commit: ready}, "med"); !strings.Contains(fix, want) {
+		if want := review.FixRules("origin/main", &review.Ready{Round: 2, Commit: ready}, "med", false); !strings.Contains(fix, want) {
 			t.Errorf("round 3's fix prompt lacks the fix rules since round 2:\n%s", fix)
 		}
 		if len(w.prompts["reviewer"]) != 4 {
@@ -1454,7 +1454,7 @@ func TestTheFixAfterAFallbackReviewUsesTheWholeDiff(t *testing.T) {
 			t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
 		}
 		fix := leadPrompt(t, w, "## Step: fix the review's findings (round 3)")
-		if want := review.FixRules("origin/main", nil, "med"); !strings.Contains(fix, want) {
+		if want := review.FixRules("origin/main", nil, "med", false); !strings.Contains(fix, want) {
 			t.Errorf("round 3's fallback fix prompt lacks the whole-diff fix rules:\n%s", fix)
 		}
 		if strings.Contains(fix, "over the change since round 2") {
@@ -1498,7 +1498,7 @@ func TestAPersonCanPickAFindingOnOlderCode(t *testing.T) {
 		fix := leadPrompt(t, w, "findings for you to fix")
 		for _, want := range []string{
 			"picked these\nfindings for you to fix, though they do not block (--block-on med):\n\n- R3-F1 [med] `a.go:3`: older med",
-			review.PickedFixRules("origin/main", &review.Ready{Round: 3, Commit: round3Commit}),
+			review.PickedFixRules("origin/main", &review.Ready{Round: 3, Commit: round3Commit}, false),
 		} {
 			if !strings.Contains(fix, want) {
 				t.Errorf("the picked fix prompt lacks %q:\n%s", want, fix)

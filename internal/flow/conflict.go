@@ -97,16 +97,21 @@ func (l *Loop) conflictNote(base string) string {
 // would not push.
 func (l *Loop) conflictBlock() string {
 	base := l.st.Base
-	return fmt.Sprintf("%s conflicts with its base branch, %s, which is now at %s: GitHub\n"+
+	first := fmt.Sprintf("%s conflicts with its base branch, %s, which is now at %s: GitHub\n"+
 		"cannot merge it, and runs none of its pull_request checks, until it merges\n"+
-		"cleanly. kingpin has fetched %s. Merge it in with `git merge %s`,\n"+
+		"cleanly. kingpin has fetched %s. ", l.prURL(), base, short(l.st.Conflict), l.baseRef())
+	if l.st.NoPR() {
+		first = fmt.Sprintf("The branch %s conflicts with its base branch, %s, which is now at %s: kingpin\n"+
+			"cannot merge it until it merges cleanly. kingpin has fetched %s. ", l.prURL(), base, short(l.st.Conflict), l.baseRef())
+	}
+	return first + fmt.Sprintf("Merge it in with `git merge %s`,\n"+
 		"resolve every conflict so that the changes on both sides still hold, run the\n"+
 		"tests that cover the files you resolved, and commit the merge. Do not rebase,\n"+
 		"and do not rewrite a commit that is already pushed: kingpin pushes without\n"+
 		"--force, so rewritten history does not push. Answer for it as the item\n"+
 		"`%s`, with the merge commit. If the conflict needs a decision that is not\n"+
 		"yours, end with `questions`.",
-		l.prURL(), base, short(l.st.Conflict), l.baseRef(), l.baseRef(), ItemConflict)
+		l.baseRef(), ItemConflict)
 }
 
 // requestBlock is what a person asked the lead to do after a ready verdict.
@@ -138,14 +143,22 @@ func (l *Loop) checkConflict(ctx context.Context, fs status.FixedStatus, items [
 	case i < 0:
 		return nil // CheckFixed reports the missing entry
 	case fs.Fixes[i].Commit == "":
-		return []string{fmt.Sprintf("fixes: %q has no commit: the pull request cannot merge while it conflicts with %s. "+
-			"Merge %s in and name the merge commit, or end with questions if a person must settle the conflict", ItemConflict, l.st.Base, l.baseRef())}
+		subject := "the pull request"
+		if l.st.NoPR() {
+			subject = "the branch"
+		}
+		return []string{fmt.Sprintf("fixes: %q has no commit: %s cannot merge while it conflicts with %s. "+
+			"Merge %s in and name the merge commit, or end with questions if a person must settle the conflict", ItemConflict, subject, l.st.Base, l.baseRef())}
 	}
 	in, err := l.git().IsAncestor(ctx, l.st.Conflict, "HEAD")
 	if err != nil || !in {
-		return []string{fmt.Sprintf("fixes: %q: HEAD's history does not hold %s, the commit of %s that the pull request conflicts with: "+
+		subject := "the pull request"
+		if l.st.NoPR() {
+			subject = "the branch"
+		}
+		return []string{fmt.Sprintf("fixes: %q: HEAD's history does not hold %s, the commit of %s that %s conflicts with: "+
 			"run `git merge %s` (`git fetch origin %s` first, if git does not know the commit), resolve the conflicts, and commit the merge",
-			ItemConflict, short(l.st.Conflict), l.st.Base, l.baseRef(), l.st.Base)}
+			ItemConflict, short(l.st.Conflict), l.st.Base, subject, l.baseRef(), l.st.Base)}
 	}
 	return nil
 }

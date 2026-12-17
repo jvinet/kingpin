@@ -74,7 +74,7 @@ func TestCheckDone(t *testing.T) {
 	r = parse(t, "x\n```json\n"+`{"status":"done","title":"","summary":"s","requirements":[{"requirement":"a","commits":["zzz"]}]}`+"\n```")
 	_, p = CheckDone(r, onBranch("abc1234567"))
 	joined := strings.Join(p, "\n")
-	for _, want := range []string{"no PR title", `"zzz" is not on this branch`, "name the test"} {
+	for _, want := range []string{"no title", `"zzz" is not on this branch`, "name the test"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("problems %v lack %q", p, want)
 		}

@@ -426,7 +426,7 @@ func CheckDone(r Reply, commits Commits) (DoneStatus, []string) {
 	shape := r.Decode(&s)
 	var p []string
 	if strings.TrimSpace(s.Title) == "" {
-		p = append(p, "done: no PR title")
+		p = append(p, "done: no title")
 	}
 	if strings.TrimSpace(s.Summary) == "" {
 		p = append(p, "done: no summary")

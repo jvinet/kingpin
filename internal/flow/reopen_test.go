@@ -176,7 +176,7 @@ func TestReopenFixesThePickedFindings(t *testing.T) {
 		for _, want := range []string{
 			"picked these\nfindings for you to fix, though they do not block (--block-on med):\n\n- R2-F1 [low] `a.go:5`",
 			"The person left these findings as they are. Do not fix them:\n\n- R2-F2 [nit] `b.go:1`",
-			review.PickedFixRules("origin/main", &review.Ready{Round: 2, Commit: readyCommit}),
+			review.PickedFixRules("origin/main", &review.Ready{Round: 2, Commit: readyCommit}, false),
 			"one entry for each finding the person picked",
 		} {
 			if !strings.Contains(fix, want) {

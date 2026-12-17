@@ -1747,6 +1747,16 @@ read, and 128 for two branches with no common history, both measured on
 
 A branch run never calls `gh`.
 
+In a branch run, no prompt names `gh` or says the run has a pull request. The
+fixed part of every worker's prompt says there is none and forbids opening one,
+and still forbids every outward action. The reviewer's prompt names the branch
+and the base, and quotes the title from the lead's `done` and `description.md`
+under `## The description`; the merge commit carries that title. The lead's fix
+offers the description's correction and quotes the description as it stands. A
+`pr` run's prompts are unchanged, except that `done: no title` replaces
+`done: no PR title` in every run, because `internal/status` does not know how a
+run publishes.
+
 ### Reviewing an existing PR: `kingpin review <pr>`
 
 `kingpin review <pr>` takes an existing PR through steps 5 to 8 of the loop: checks,

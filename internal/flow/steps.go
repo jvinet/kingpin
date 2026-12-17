@@ -1135,6 +1135,18 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 	if l.st.PR != nil {
 		in.PR, in.URL = l.st.PR.Number, l.st.PR.URL
 	}
+	if l.st.NoPR() {
+		in.NoPR, in.Base = true, l.st.Base
+		if l.st.Done != nil {
+			in.Title = l.st.Done.Title
+		}
+		desc, err := l.Dir.ReadFile(run.DescriptionFile)
+		if err != nil {
+			in.Description = "(description.md is missing from the run directory)"
+		} else {
+			in.Description = string(desc)
+		}
+	}
 	sc := l.changeSince(ctx, round)
 	switch {
 	case sc != nil:
@@ -1264,11 +1276,17 @@ func (l *Loop) issueRef() string {
 	st := l.st
 	switch {
 	case st.Issue != nil && st.Issue.Local:
+		if st.NoPR() {
+			return "written for this run and never filed; it is quoted word for word under \"## Issue\" in the description"
+		}
 		return "written for this run and never filed; it is quoted word for word under \"## Issue\" in the pull request's description"
 	case st.Issue != nil && st.Issue.URL != "":
 		return st.Issue.URL + " (read it with `gh issue view " + st.Issue.URL + "`)"
 	case st.Kind == run.KindReview:
 		return "the issues the pull request closes, if any, and its description"
+	}
+	if st.NoPR() {
+		return "the description"
 	}
 	return "the pull request's description"
 }

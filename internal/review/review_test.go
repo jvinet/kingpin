@@ -3,6 +3,7 @@ package review
 import (
 	"encoding/json"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -771,6 +772,108 @@ func promptSectionToCheckout(t *testing.T, p string) string {
 	return p[start : start+end]
 }
 
+// In a branch run the reviewer's prompt names the branch and the base, quotes
+// the description, and names no pull request or gh, while a pr run's prompt
+// keeps its wording.
+func TestABranchReviewPromptNamesNoPR(t *testing.T) {
+	patterns := []*regexp.Regexp{
+		regexp.MustCompile(`(?i)pull request`),
+		regexp.MustCompile(`pull_request`),
+		regexp.MustCompile(`\bPR\b`),
+		regexp.MustCompile(`\bgh\s`),
+	}
+	variants := []struct {
+		name string
+		mod  func(*PromptInput)
+	}{
+		{"plain", func(in *PromptInput) {}},
+		{"previous", func(in *PromptInput) {
+			in.Previous = []Finding{{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 3, What: "x"}}
+		}},
+		{"request", func(in *PromptInput) { in.Request = "Keep the old flag as an alias." }},
+		{"change commits", func(in *PromptInput) {
+			in.Change = &Change{Ready: Ready{Round: 2, Commit: "abcdef1234567890"}, Commits: 2}
+		}},
+		{"empty change", func(in *PromptInput) {
+			in.Change = &Change{Ready: Ready{Round: 2, Commit: "abcdef1234567890"}}
+		}},
+		{"guide", func(in *PromptInput) { in.Guide = "Always check X.\n" }},
+	}
+	base := func(noPR bool) PromptInput {
+		in := PromptInput{
+			Round: 1, Branch: "kingpin/1-x", BaseSHA: "origin/main", HeadSHA: "head1234567890",
+			Issue: "the issue", BlockOn: "med",
+			Files: []File{{Path: "a.go", Additions: 1, Deletions: 0}},
+		}
+		if noPR {
+			in.NoPR, in.Base, in.Title = true, "main", "feat: x"
+			in.Description = "Makes X.\n\n## Requirements"
+		} else {
+			in.PR, in.URL = 7, "https://github.com/o/r/pull/7"
+		}
+		return in
+	}
+	for _, v := range variants {
+		t.Run("branch "+v.name, func(t *testing.T) {
+			in := base(true)
+			v.mod(&in)
+			p := Prompt(in)
+			for _, want := range []string{"## The description", "Title: feat: x", "> Makes X."} {
+				if !strings.Contains(p, want) {
+					t.Errorf("branch prompt lacks %q:\n%s", want, p)
+				}
+			}
+			if files, desc := strings.Index(p, "- a.go (+1/-0)"), strings.Index(p, "\n## The description\n"); files < 0 || desc < 0 || desc < files {
+				t.Errorf("the description section is at %d, the file list at %d", desc, files)
+			}
+			for _, re := range patterns {
+				if got := re.FindString(p); got != "" {
+					t.Errorf("branch prompt matches %s: %q\n%s", re, got, p)
+				}
+			}
+		})
+		t.Run("pr "+v.name, func(t *testing.T) {
+			in := base(false)
+			v.mod(&in)
+			p := Prompt(in)
+			for _, want := range []string{"gh pr view", "pull request\n#7"} {
+				if !strings.Contains(p, want) {
+					t.Errorf("pr prompt lacks %q:\n%s", want, p)
+				}
+			}
+		})
+	}
+
+	since := &Ready{Round: 2, Commit: "abcdef1234567890"}
+	for _, c := range []struct {
+		name string
+		text string
+	}{
+		{"LeadBar", LeadBar("origin/main", "med", false, true)},
+		{"FixRules", FixRules("origin/main", since, "med", true)},
+		{"PickedFixRules", PickedFixRules("origin/main", since, true)},
+		{"Severity", Severity(true)},
+	} {
+		for _, re := range patterns {
+			if got := re.FindString(c.text); got != "" {
+				t.Errorf("%s (no PR) matches %s: %q\n%s", c.name, re, got, c.text)
+			}
+		}
+	}
+	if got := flat(LeadBar("origin/main", "med", false, false)); !strings.Contains(got, "PR body") || !strings.Contains(got, "pull request") {
+		t.Error("LeadBar (pr) lost its PR wording")
+	}
+	if got := flat(FixRules("origin/main", since, "med", false)); !strings.Contains(got, "pull request") {
+		t.Error("FixRules (pr) lost its pull request wording")
+	}
+	if got := flat(PickedFixRules("origin/main", since, false)); !strings.Contains(got, "pull request") {
+		t.Error("PickedFixRules (pr) lost its pull request wording")
+	}
+	if got := Severity(false); !strings.Contains(got, "PR body") {
+		t.Error("Severity (pr) lost its PR body wording")
+	}
+}
+
 func TestPromptWithoutChangeCoversTheWholePullRequest(t *testing.T) {
 	files := []File{{Path: "a.go", Additions: 3, Deletions: 1}, {Path: "b.go", Additions: 0, Deletions: 2}}
 	for _, round := range []int{1, 2} {
@@ -1145,7 +1248,7 @@ func TestPromptCarriesTheContract(t *testing.T) {
 // base, and says what the pass is, for an author that never saw the passes.
 // A test is also a fix that a finding below the gate can have.
 func TestTheFixRulesTakeAMissingTestOverTheWholeDiff(t *testing.T) {
-	rules := FixRules("origin/release", nil, "high")
+	rules := FixRules("origin/release", nil, "high", false)
 	want := `  and do not act on other observations you make along the way.
 - A missing test is the exception. When you accept a finding that a code path
   has no test, do the review's Paths pass again over the whole diff
@@ -1163,7 +1266,7 @@ func TestTheFixRulesTakeAMissingTestOverTheWholeDiff(t *testing.T) {
 	if !strings.Contains(rules, want) {
 		t.Errorf("the fix rules:\n%s", rules)
 	}
-	picked := PickedFixRules("origin/main", nil)
+	picked := PickedFixRules("origin/main", nil, false)
 	wantPicked := `- A missing test is the exception. When you accept a finding that a code path
   has no test, do the review's Paths pass again over the whole diff
   (git diff origin/main...HEAD): list every new or changed code path with the test that
@@ -1200,8 +1303,8 @@ func TestTheFixRulesTakeAMissingTestOverTheChangeSinceReady(t *testing.T) {
 		name  string
 		rules string
 	}{
-		{"FixRules", FixRules("origin/main", since, "med")},
-		{"PickedFixRules", PickedFixRules("origin/main", since)},
+		{"FixRules", FixRules("origin/main", since, "med", false)},
+		{"PickedFixRules", PickedFixRules("origin/main", since, false)},
 	} {
 		if !strings.Contains(tc.rules, missing) {
 			t.Errorf("%s lack the missing-test rule over the change:\n%s", tc.name, tc.rules)
@@ -1218,7 +1321,7 @@ func TestTheFixRulesTakeAMissingTestOverTheChangeSinceReady(t *testing.T) {
 func TestTheLeadsBarAndTheReviewShareTheUntestedRule(t *testing.T) {
 	const rule = "for example, breaking the path changes nothing a caller can observe, or no input reaches it. That its trigger is unlikely is not a reason."
 	for _, guide := range []bool{false, true} {
-		bar := flat(LeadBar("origin/main", "med", guide))
+		bar := flat(LeadBar("origin/main", "med", guide, false))
 		if want := "report your Paths pass: the number of code paths, and each path you leave untested, with your reason. " +
 			"The reviewer ranks an untested path med unless there is a reason it is no finding: " + rule; !strings.HasSuffix(bar, want) {
 			t.Errorf("the lead's bar (guide %v) does not end with the rule:\n%s", guide, bar)
@@ -1232,7 +1335,7 @@ func TestTheLeadsBarAndTheReviewShareTheUntestedRule(t *testing.T) {
 func TestThePassesEndWithBehavior(t *testing.T) {
 	for _, c := range []struct{ name, text string }{
 		{name: "reviewer prompt", text: Prompt(PromptInput{Round: 1, BlockOn: "med"})},
-		{name: "lead bar", text: LeadBar("origin/main", "med", false)},
+		{name: "lead bar", text: LeadBar("origin/main", "med", false, false)},
 	} {
 		text := flat(c.text)
 		paths := strings.Index(text, "4. **Paths.**")
@@ -1280,7 +1383,7 @@ func TestThePassesEndWithBehavior(t *testing.T) {
 
 func TestTheLeadsBarAsksForEachBehaviorStated(t *testing.T) {
 	want := "State each change in behavior you mean to make in your summary or your decisions, which kingpin puts in the pull request's description: the reviewer's Behavior pass makes a finding of each change that no text states."
-	if bar := flat(LeadBar("origin/main", "med", false)); !strings.Contains(bar, want) {
+	if bar := flat(LeadBar("origin/main", "med", false, false)); !strings.Contains(bar, want) {
 		t.Errorf("the lead's bar lacks %q:\n%s", want, bar)
 	}
 }
@@ -1377,7 +1480,7 @@ func TestALongReviewGuideIsCut(t *testing.T) {
 }
 
 func TestTheLeadsBarNamesTheReviewGuide(t *testing.T) {
-	with := flat(LeadBar("origin/main", "med", true))
+	with := flat(LeadBar("origin/main", "med", true, false))
 	para := "The base branch keeps a REVIEW.md: the repository's own list of what its reviews check, which the reviewer gets with the passes. Read it as the reviewer gets it, with `git show origin/main:REVIEW.md`, and apply its checks with the passes before you end with done. Where it ranks findings its own way, the severity rules below apply."
 	if !strings.Contains(with, para) {
 		t.Errorf("the lead's bar does not name the review guide:\n%s", with)
@@ -1388,7 +1491,7 @@ func TestTheLeadsBarNamesTheReviewGuide(t *testing.T) {
 	if at < 0 || behaviors < 0 || severity < 0 || at < behaviors || at >= severity {
 		t.Errorf("the guide paragraph is at %d, Behavior count at %d, severity rules at %d", at, behaviors, severity)
 	}
-	if without := LeadBar("origin/main", "med", false); strings.Contains(without, "REVIEW.md") {
+	if without := LeadBar("origin/main", "med", false, false); strings.Contains(without, "REVIEW.md") {
 		t.Errorf("the lead's bar names a review guide when there is none:\n%s", without)
 	}
 }

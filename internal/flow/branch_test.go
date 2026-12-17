@@ -64,6 +64,180 @@ func branchMarkerCounts(files map[string]string) map[string]int {
 	return m
 }
 
+var promptNoPRRE = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)pull request`),
+	regexp.MustCompile(`pull_request`),
+	regexp.MustCompile(`\bPR\b`),
+	regexp.MustCompile(`\bgh\s`),
+}
+
+// checkBranchPrompt checks that prompt names no pull request or gh outside
+// the fixed part, and that a fixed part it has says the run has no pull
+// request.
+func checkBranchPrompt(t *testing.T, name, prompt string) {
+	t.Helper()
+	const head = "## What kingpin does, and you do not"
+	rest, fixed := prompt, ""
+	if i := strings.Index(prompt, head); i >= 0 {
+		end := len(prompt)
+		if rel := strings.Index(prompt[i+len(head):], "\n## "); rel >= 0 {
+			end = i + len(head) + rel + 1
+		}
+		fixed = prompt[i:end]
+		rest = prompt[:i] + prompt[end:]
+	}
+	for _, re := range promptNoPRRE {
+		if got := re.FindString(rest); got != "" {
+			t.Errorf("%s: prompt outside the fixed part matches %s (%q):\n%s", name, re, got, prompt)
+		}
+	}
+	if fixed != "" && !strings.Contains(fixed, "This run has no pull") {
+		t.Errorf("%s: the fixed part does not say This run has no pull:\n%s", name, fixed)
+	}
+}
+
+func TestABranchRunsPromptsNameNoPR(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.delegate = true
+		w.agent.question = status.Expensive
+		w.agent.describe = true
+		moveMain(w)
+		rejected := false
+		w.agent.override = func(role, _ string) (string, bool, bool) {
+			if role == profile.Sidekick && !rejected {
+				rejected = true
+				return reply("Done.", map[string]string{"status": "bogus"}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(func(st *run.State) {
+			branchRun(st)
+			withSidekick(st)
+		})
+		done := make(chan *run.State)
+		go func() { done <- mustLoop(t, w, d) }()
+		synctest.Wait()
+		st := w.state(d)
+		if st.Status != run.Waiting || st.Waiting == nil {
+			t.Fatalf("not waiting on the expensive question: %s %+v", st.Status, st.Waiting)
+		}
+		if err := d.Post(run.Message{Kind: run.MsgAnswers, Questions: st.Waiting.N, Answers: []run.Answer{{Default: true}}}); err != nil {
+			t.Fatal(err)
+		}
+		st = <-done
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+
+		all := ""
+		for role, ps := range w.prompts {
+			for i, p := range ps {
+				checkBranchPrompt(t, fmt.Sprintf("%s[%d]", role, i), p)
+				all += "\n" + p
+			}
+		}
+		for _, want := range []string{
+			"## Answers to your questions",
+			"## Brief ",
+			"## The sidekick's report",
+			"## kingpin could not accept your status",
+			"kingpin has fetched",
+		} {
+			if !strings.Contains(all, want) {
+				t.Errorf("the run's prompts lack %q", want)
+			}
+		}
+		reviewers := w.prompts[profile.Reviewer]
+		if len(reviewers) != 2 {
+			t.Fatalf("%d reviewer prompts, want 2", len(reviewers))
+		}
+		for i, p := range reviewers {
+			for _, want := range []string{"## The description", "Title: feat: X", "> Makes X work"} {
+				if !strings.Contains(p, want) {
+					t.Errorf("reviewer prompt %d lacks %q:\n%s", i+1, want, p)
+				}
+			}
+		}
+		if !strings.Contains(reviewers[1], "**Ledger.**") {
+			t.Errorf("round 2's reviewer prompt lacks a Ledger:\n%s", reviewers[1])
+		}
+		fix := leadPrompt(t, w, "## Step: fix the review's findings")
+		if !strings.Contains(fix, `"description": true`) {
+			t.Errorf("the fix prompt does not offer a description fix:\n%s", fix)
+		}
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		d := w.newRun(func(st *run.State) {
+			branchRun(st)
+			st.Step = StepImplement
+			st.Round = 1
+			st.Unattended = true
+			st.Done = &status.DoneStatus{
+				Status: "done", Title: "feat: X", Summary: "Makes X work.",
+				Requirements: []status.Requirement{{Requirement: "X works", Commits: []string{"abc"}, Test: "TestX"}},
+				CodePaths:    new(3),
+			}
+		})
+		if err := d.WriteFile(run.DescriptionFile, []byte("Makes X work.\n\n## Requirements\n")); err != nil {
+			t.Fatal(err)
+		}
+		l, err := newLoop(d, w.state(d), w.deps())
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.st.Request = &run.Request{Round: 1, Text: "Keep the old flag as an alias."}
+		l.st.Conflict = "abcdef1234567890"
+		l.st.Reviewed = "head1234567890"
+		rev := &review.Reviewed{}
+		v := review.Verdict{}
+		prompts := []struct {
+			name, text string
+		}{
+			{"fixPrompt request and conflict", l.fixPrompt(rev, v)},
+			{"takeoverPrompt", takeoverPrompt("fix round 1's findings", true)},
+			{"fixedPart lead", l.fixedPart(profile.Lead)},
+			{"fixedPart sidekick", l.fixedPart(profile.Sidekick)},
+			{"correctionPrompt", correctionPrompt([]string{"done: no title"}, l.leadShape(status.Done))},
+		}
+		for _, pr := range prompts {
+			checkBranchPrompt(t, pr.name, pr.text)
+		}
+		if !strings.Contains(prompts[0].text, `"description": true`) {
+			t.Errorf("the fix prompt does not offer a description fix:\n%s", prompts[0].text)
+		}
+		if !strings.Contains(prompts[2].text, "This run has no pull") || !strings.Contains(prompts[3].text, "This run has no pull") {
+			t.Error("a fixed part does not say the run has no pull request")
+		}
+	})
+}
+
+func TestAPRRunsPromptsStillNameThePR(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if first := w.prompts[profile.Lead][0]; !strings.Contains(first, "opens the pull") {
+			t.Errorf("the lead's fixed part does not say kingpin opens the pull request:\n%s", first)
+		}
+		if p := w.prompts[profile.Reviewer][0]; !strings.Contains(p, "gh pr view") {
+			t.Errorf("the reviewer prompt lacks gh pr view:\n%s", p)
+		}
+		fix := leadPrompt(t, w, "## Step: fix the review's findings")
+		if !strings.Contains(fix, "posted its review on https://") {
+			t.Errorf("the fix prompt does not say the review was posted on the PR:\n%s", fix)
+		}
+	})
+}
+
 func TestABranchRunPublishesItsDescription(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
