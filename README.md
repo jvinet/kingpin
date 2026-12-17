@@ -114,7 +114,8 @@ A run stays in the foreground in a k9s-style TUI: **timeline** on the left
 (grouped by step, brief, and review round, with per-role token/cost usage
 underneath), **events** of the selected item on the right, and an **input line**
 at the bottom. Select a brief to inspect only the sidekick's work on it, or
-round 2 to see that round's review and fix.
+round 2 to see that round's review and fix. The header's PR row counts what
+colleagues wrote that is still unanswered, right of the last review's verdict.
 
 | Key | Action |
 |---|---|
@@ -296,8 +297,9 @@ You are the account that `gh` is signed in as. A thread is answered when you hav
 the last word in it, or it is resolved. A comment in the conversation and a
 review's summary are answered by any later comment of yours in the conversation.
 
-You see it as a `PEERS` line with each verdict, a `colleagues` row in
-`kingpin status --run <code>`, and a line at exit when something is outstanding.
+You see it as a `PEERS` line with each verdict, the view's header on the PR row,
+a `colleagues` row in `kingpin status --run <code>`, and a line at exit when
+something is outstanding.
 
 ### Notify
 

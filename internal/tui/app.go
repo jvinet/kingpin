@@ -24,6 +24,7 @@ import (
 	"github.com/blairham/tuikit/theme"
 	"github.com/charmbracelet/colorprofile"
 
+	"github.com/jvinet/kingpin/internal/colleagues"
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/profile"
@@ -120,12 +121,13 @@ type App struct {
 	chrome chrome.Chrome
 	now    func() time.Time
 
-	tl      *timeline
-	nav     *navPane
-	log     *logPane
-	feed    feed
-	state   *run.State // run.json, as last read
-	loopPID int        // the loop running the run, or 0
+	tl         *timeline
+	nav        *navPane
+	log        *logPane
+	feed       feed
+	state      *run.State        // run.json, as last read
+	colleagues colleagues.Record // colleagues.json, as last read
+	loopPID    int               // the loop running the run, or 0
 
 	input     *inputLine
 	command   *chrome.CommandBar
@@ -505,13 +507,16 @@ func (a *App) checkQuestions(live bool) {
 	a.say(chrome.LevelWarn, false, "The lead asks %s: press i to answer them. :takeover lead talks it through.", numbers(a.open))
 }
 
-// loadState reads run.json, whether a loop runs the run, and the messages
-// that wait in inbox/.
+// loadState reads run.json and colleagues.json, whether a loop runs the run,
+// and the messages that wait in inbox/.
 func (a *App) loadState() {
 	if st, err := a.dir.Load(); err == nil {
 		a.state = st
 	} else if a.state == nil {
 		a.state = &run.State{ID: a.dir.ID}
+	}
+	if rec, err := colleagues.Load(a.dir); err == nil {
+		a.colleagues = rec
 	}
 	a.loopPID = a.dir.LoopPID()
 	a.syncQueued()

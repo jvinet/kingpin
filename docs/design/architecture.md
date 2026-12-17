@@ -1147,15 +1147,18 @@ when a read differs from the last record. No worker is given a colleague's text.
 The event is `PEERS` in the console, its line names each unanswered item and who
 requests changes, and the view shows the comments' text on `enter`.
 
-**Where it shows.** `kingpin status` on a run shows a `colleagues` row after
-`pr`: nothing when the PR was never read, `nothing unanswered, read 5m ago`
-when nothing stands, or `<Short()>, read 5m ago` in yellow when something is
-outstanding, or `unknown: <error>` when the record does not load. At exit, after
-the outcome and before the usage table, a run with something outstanding prints
-one line: the sentence at limit 0, the time of the read, and the PR's URL. Both
-carry the time of the read because a view can stay open for hours after the last
-read; a record that does not load is silent at exit because each verdict's read
-has already warned, and `kingpin status` says it.
+**Where it shows.** The view's header shows `Short()` on the PR row with no
+time; it reads `colleagues.json` each time it reads `run.json`, and a file that
+does not load leaves the last count in place. `kingpin status` on a run shows a
+`colleagues` row after `pr`: nothing when the PR was never read, `nothing
+unanswered, read 5m ago` when nothing stands, or `<Short()>, read 5m ago` in
+yellow when something is outstanding, or `unknown: <error>` when the record does
+not load. At exit, after the outcome and before the usage table, a run with
+something outstanding prints one line: the sentence at limit 0, the time of the
+read, and the PR's URL. The status row and the exit line carry the time of the
+read because a view can stay open for hours after the last read; a record that
+does not load is silent at exit because each verdict's read has already warned,
+and `kingpin status` says it.
 
 **The words.** The package words the record: `Open` returns the unanswered
 items, `Outstanding` says whether an item is open or a request stands, `Label`
@@ -1285,13 +1288,17 @@ timeline to choose what that pane shows.
 From top to bottom:
 
 - **The header**: the run's code and kind, then its ID, which a narrow terminal
-  cuts first; the issue, or the PR with the last review's verdict; each role's
-  profile in the role's color, the limits and the prompt set, where the run stands
-  (the running turn and its purpose, the questions it waits on, or how it stopped
-  or ended), and on its Cost line, what the run has cost so far. A row too long
-  for the terminal is cut at its end, so the cost has a row of its own, where 80
-  columns still show it. The keys for what is open are listed on its right, as in
-  k9s.
+  cuts first; the issue, or the PR with the last review's verdict and, right of
+  it, the count of colleagues' comments still unanswered while something is
+  outstanding, in the style of what needs a person; each role's profile in the
+  role's color, the limits and the prompt set, where the run stands (the running
+  turn and its purpose, the questions it waits on, or how it stopped or ended),
+  and on its Cost line, what the run has cost so far. A row too long for the
+  terminal is cut at its end, so the cost has a row of its own, where 80 columns
+  still show it. The PR row is the exception: first the issue goes, then the
+  verdict's end, then the verdict, so 80 columns still show how many comments
+  are unanswered. Nothing shows when nothing is outstanding. The keys for what
+  is open are listed on its right, as in k9s.
 - **The timeline**, on the left: All, a group for each step before the pull
   request (Setup, Clarify, Implement, Publish), and a group for each round. A group
   lists its turns, each with its role, how it ended or the brief it worked on, and

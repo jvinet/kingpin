@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/jvinet/kingpin/internal/colleagues"
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/profile"
@@ -33,41 +34,73 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 		profile.Reviewer: {CacheReadTokens: 999_900_000, OutputTokens: 999_900, CostUSD: 9999.99},
 	}
 	f.save()
+	colleaguesFx := newFixture(t).shipRun()
+	rec := colleagues.Record{At: t0}
+	for i := 0; i < 123; i++ {
+		author, place := "bob", "a.go:1"
+		if i%17 == 0 {
+			author = "山田"
+		}
+		if i%19 == 0 {
+			place = strings.Repeat("internal/some/long/path/", 3) + fmt.Sprintf("file%d.go:%d", i, i+1)
+		}
+		kind := colleagues.KindComment
+		switch i % 4 {
+		case 0:
+			kind = colleagues.KindThread
+		case 1:
+			kind = colleagues.KindReview
+		}
+		rec.Items = append(rec.Items, colleagues.Item{
+			ID: fmt.Sprintf("C%d", i+1), Kind: kind, Author: author, Place: place,
+			URL:  fmt.Sprintf("https://github.com/o/r/pull/9#discussion_%d", i+1),
+			Text: fmt.Sprintf("comment text %d", i+1), Unanswered: true,
+		})
+	}
+	for i := 0; i < 12; i++ {
+		rec.Requests = append(rec.Requests, colleagues.Request{
+			Author: fmt.Sprintf("山田%d", i), URL: fmt.Sprintf("https://github.com/o/r/pull/9#pullrequestreview-%d", i+1),
+		})
+	}
+	saveColleagues(t, colleaguesFx, rec)
+	colleaguesFx.log(harness.Event{Kind: flow.KindColleagues, Text: rec.Text()})
 	states := map[string]func(a *App){
-		"panes":       func(*App) {},
-		"nousage":     func(a *App) { press(a, "u") },
-		"notimeline":  func(a *App) { press(a, "z") },
-		"notl/end":    func(a *App) { press(a, "z", "$") },
-		"notl/wrap":   func(a *App) { press(a, "z", "w") },
-		"notl/tools":  func(a *App) { press(a, "z", "t", "$") },
-		"log":         func(a *App) { press(a, "tab", "w") },
-		"scrolled":    func(a *App) { press(a, "tab", "$") },
-		"tools":       func(a *App) { press(a, "tab", "t") },
-		"tools/wrap":  func(a *App) { press(a, "tab", "t", "w") },
-		"tools/end":   func(a *App) { press(a, "tab", "t", "$") },
-		"help":        func(a *App) { press(a, "?") },
-		"text":        func(a *App) { press(a, "tab", "enter") },
-		"search":      func(a *App) { press(a, "tab", "enter", "/", "a") },
-		"command":     func(a *App) { press(a, ":", "r") },
-		"filter":      func(a *App) { press(a, "/", "x") },
-		"typing":      func(a *App) { press(a, "i"); typeIn(a, strings.Repeat("y", 300)) },
-		"flash":       func(a *App) { a.say(chrome.LevelWarn, false, "%s", strings.Repeat("a long flash ", 30)) },
-		"modal":       func(a *App) { press(a, ":"); typeIn(a, "cancel"); press(a, "enter") },
-		"noheader":    func(a *App) { press(a, "ctrl+e", "ctrl+g") },
-		"questions":   func(a *App) { press(a, "tab", "k", "enter") },
-		"answers":     func(a *App) { press(a, "tab", "enter") },
-		"page":        func(a *App) { press(a, "i") },
-		"page/chosen": func(a *App) { press(a, "i", "down") },
-		"page/typed":  func(a *App) { press(a, "i"); typeIn(a, strings.Repeat("y", 300)) },
-		"page/read":   func(a *App) { press(a, "i", "esc") },
-		"page/review": func(a *App) { press(a, "i", "enter", "enter") },
+		"panes":           func(*App) {},
+		"colleagues":      func(*App) {},
+		"colleagues/text": func(a *App) { press(a, "tab", "enter") },
+		"nousage":         func(a *App) { press(a, "u") },
+		"notimeline":      func(a *App) { press(a, "z") },
+		"notl/end":        func(a *App) { press(a, "z", "$") },
+		"notl/wrap":       func(a *App) { press(a, "z", "w") },
+		"notl/tools":      func(a *App) { press(a, "z", "t", "$") },
+		"log":             func(a *App) { press(a, "tab", "w") },
+		"scrolled":        func(a *App) { press(a, "tab", "$") },
+		"tools":           func(a *App) { press(a, "tab", "t") },
+		"tools/wrap":      func(a *App) { press(a, "tab", "t", "w") },
+		"tools/end":       func(a *App) { press(a, "tab", "t", "$") },
+		"help":            func(a *App) { press(a, "?") },
+		"text":            func(a *App) { press(a, "tab", "enter") },
+		"search":          func(a *App) { press(a, "tab", "enter", "/", "a") },
+		"command":         func(a *App) { press(a, ":", "r") },
+		"filter":          func(a *App) { press(a, "/", "x") },
+		"typing":          func(a *App) { press(a, "i"); typeIn(a, strings.Repeat("y", 300)) },
+		"flash":           func(a *App) { a.say(chrome.LevelWarn, false, "%s", strings.Repeat("a long flash ", 30)) },
+		"modal":           func(a *App) { press(a, ":"); typeIn(a, "cancel"); press(a, "enter") },
+		"noheader":        func(a *App) { press(a, "ctrl+e", "ctrl+g") },
+		"questions":       func(a *App) { press(a, "tab", "k", "enter") },
+		"answers":         func(a *App) { press(a, "tab", "enter") },
+		"page":            func(a *App) { press(a, "i") },
+		"page/chosen":     func(a *App) { press(a, "i", "down") },
+		"page/typed":      func(a *App) { press(a, "i"); typeIn(a, strings.Repeat("y", 300)) },
+		"page/read":       func(a *App) { press(a, "i", "esc") },
+		"page/review":     func(a *App) { press(a, "i", "enter", "enter") },
 	}
 	// The states that open on another run than f's: a question set's text
 	// needs a run whose lead asked, after a long reply, and the question
 	// page one that waits on the answers.
 	reply := strings.Repeat("a long reply, ", 60)
 	answered := newFixture(t).askingAfter(reply).answered(run.Answer{Answer: "b"}, run.Answer{Answer: strings.Repeat("in my own words, ", 30)})
-	on := map[string]*fixture{"questions": answered, "answers": answered}
+	on := map[string]*fixture{"questions": answered, "answers": answered, "colleagues": colleaguesFx, "colleagues/text": colleaguesFx}
 	asking := newFixture(t).askingAfter(reply)
 	for name := range states {
 		if strings.HasPrefix(name, "page") {
@@ -250,6 +283,152 @@ func TestTheHeader(t *testing.T) {
 	}
 	if got := ansi.Strip(lines[5]); got != "Cost:     $0.00" {
 		t.Errorf("the cost's row before a turn ends: %q", got)
+	}
+}
+
+func saveColleagues(t *testing.T, f *fixture, rec colleagues.Record) {
+	t.Helper()
+	if err := rec.Save(f.dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func outstandingColleagues() colleagues.Record {
+	return colleagues.Record{
+		At: t0,
+		Items: []colleagues.Item{
+			{ID: "C1", Kind: colleagues.KindThread, Author: "bob", Place: "a.go:1", Unanswered: true},
+			{ID: "C3", Kind: colleagues.KindReview, Author: "bob", Unanswered: true},
+		},
+		Requests: []colleagues.Request{{Author: "carol"}},
+	}
+}
+
+// The PR row counts colleagues' unanswered comments right of the verdict,
+// and gives way from the issue, then the verdict's end, then the verdict,
+// so the count stays in view.
+func TestTheHeaderCountsColleaguesComments(t *testing.T) {
+	f := newFixture(t).shipRun()
+	saveColleagues(t, f, outstandingColleagues())
+	for _, c := range []struct {
+		width int
+		want  string
+	}{
+		{300, "PR:       #9, for issue #123 · round 2: ready-to-merge, 0 blocking · 2 unanswered · 1 requests changes"},
+		{149, "PR:       #9, for issue #123 · round 2: ready-to-merge, 0 blocking · 2 unanswered · 1 requests changes"},
+		{148, "PR:       #9 · round 2: ready-to-merge, 0 blocking · 2 unanswered · 1 requests changes"},
+		{133, "PR:       #9 · round 2: ready-to-merge, 0 blocking · 2 unanswered · 1 requests changes"},
+		{132, "PR:       #9 · round 2: ready-to-merge, 0 blocki… · 2 unanswered · 1 requests changes"},
+		{120, "PR:       #9 · round 2: ready-to-mer… · 2 unanswered · 1 requests changes"},
+		{110, "PR:       #9 · round 2: re… · 2 unanswered · 1 requests changes"},
+		{109, "PR:       #9 · 2 unanswered · 1 requests changes"},
+		{100, "PR:       #9 · 2 unanswered · 1 requests changes"},
+		{80, "PR:       #9 · 2 unanswered · 1 …"},
+		{64, "PR:       #9 · 2 unanswered …"},
+	} {
+		a := f.app(true, c.width, 40)
+		if got := ansi.Strip(a.sizeHeader()[1]); got != c.want {
+			t.Errorf("width %d:\n got %q\nwant %q", c.width, got, c.want)
+		}
+	}
+	a := f.app(true, 300, 40)
+	lines := a.sizeHeader()
+	if !strings.Contains(lines[1], a.st.ask.Render("2 unanswered · 1 requests changes")) {
+		t.Errorf("the count is not in the ask style: %q", lines[1])
+	}
+	if !strings.Contains(lines[1], sgrFg(colorGreen)) {
+		t.Errorf("the verdict is not green: %q", lines[1])
+	}
+	if len(lines) != 6 {
+		t.Errorf("the header has %d rows, want 6", len(lines))
+	}
+}
+
+// A short, unrecognized verdict at the exact width where the base row fits
+// still keeps it, rather than dropping it.
+func TestTheHeaderColleaguesShortVerdict(t *testing.T) {
+	f := newFixture(t).shipRun()
+	f.log(harness.Event{Kind: flow.KindVerdict, Text: "ok"})
+	saveColleagues(t, f, colleagues.Record{At: t0, Items: []colleagues.Item{
+		{ID: "C1", Kind: colleagues.KindThread, Author: "bob", Place: "a.go:1", Unanswered: true},
+		{ID: "C2", Kind: colleagues.KindComment, Author: "ann", Unanswered: true},
+	}})
+	a := f.app(true, 120, 40)
+	want := "PR:       #9 · ok · 2 unanswered"
+	if got := ansi.Strip(a.infoLines(35)[1]); got != want {
+		t.Errorf("row = %q, want %q", got, want)
+	}
+}
+
+// A record with nothing outstanding, and a run with no PR, leave the row as
+// it was.
+func TestTheHeaderColleaguesRowsUnchanged(t *testing.T) {
+	t.Run("nothing outstanding", func(t *testing.T) {
+		f := newFixture(t).shipRun()
+		saveColleagues(t, f, colleagues.Record{At: t0, Items: []colleagues.Item{
+			{ID: "C1", Kind: colleagues.KindThread, Author: "bob", Place: "a.go:1", Unanswered: false},
+		}})
+		a := f.app(true, 160, 40)
+		want := "PR:       #9, for issue #123 · round 2: ready-to-merge, 0 blocking"
+		if got := ansi.Strip(a.sizeHeader()[1]); got != want {
+			t.Errorf("row = %q, want %q", got, want)
+		}
+	})
+	t.Run("no PR", func(t *testing.T) {
+		f := newFixture(t).running()
+		saveColleagues(t, f, outstandingColleagues())
+		a := f.app(true, 160, 40)
+		want := "Issue:    #123 Fix the login"
+		if got := ansi.Strip(a.sizeHeader()[1]); got != want {
+			t.Errorf("row = %q, want %q", got, want)
+		}
+	})
+}
+
+// A PR with no verdict yet keeps the issue and puts the count after it.
+func TestTheHeaderColleaguesBeforeAVerdict(t *testing.T) {
+	f := newFixture(t)
+	f.st.PR = &run.PR{Number: 9, URL: "https://github.com/o/r/pull/9"}
+	f.save()
+	rec := colleagues.Record{At: t0, Items: []colleagues.Item{
+		{ID: "C1", Kind: colleagues.KindThread, Author: "bob", Place: "a.go:1", Unanswered: true},
+		{ID: "C2", Kind: colleagues.KindComment, Author: "ann", Unanswered: true},
+	}}
+	saveColleagues(t, f, rec)
+	a := f.app(true, 160, 40)
+	want := "PR:       #9, for issue #123 · 2 unanswered"
+	if got := ansi.Strip(a.sizeHeader()[1]); got != want {
+		t.Errorf("row = %q, want %q", got, want)
+	}
+}
+
+// The header follows colleagues.json on each tick, and keeps the last count
+// when the file does not load.
+func TestTheHeaderFollowsColleaguesFile(t *testing.T) {
+	f := newFixture(t).shipRun()
+	a := f.app(true, 160, 40)
+	row := func() string { return ansi.Strip(a.sizeHeader()[1]) }
+	if strings.Contains(row(), "unanswered") || strings.Contains(row(), "requests changes") {
+		t.Fatalf("no record, but the row counts: %q", row())
+	}
+	saveColleagues(t, f, outstandingColleagues())
+	a.Update(tickMsg{})
+	if !strings.Contains(row(), "2 unanswered · 1 requests changes") {
+		t.Errorf("after saving the record: %q", row())
+	}
+	if err := f.dir.WriteFile("colleagues.json", []byte("not json")); err != nil {
+		t.Fatal(err)
+	}
+	a.Update(tickMsg{})
+	if !strings.Contains(row(), "2 unanswered · 1 requests changes") {
+		t.Errorf("after breaking the record, the last count is gone: %q", row())
+	}
+	saveColleagues(t, f, colleagues.Record{At: t0, Items: []colleagues.Item{
+		{ID: "C1", Kind: colleagues.KindThread, Author: "bob", Place: "a.go:1", Unanswered: false},
+	}})
+	a.Update(tickMsg{})
+	if strings.Contains(row(), "unanswered") || strings.Contains(row(), "requests changes") {
+		t.Errorf("with nothing outstanding, the row still counts: %q", row())
 	}
 }
 

@@ -127,6 +127,31 @@ func TestWorkerTextCannotStyleTheScreen(t *testing.T) {
 			}
 		}
 	}
+	// A colleagues event's text, hostile in its first line and in a later
+	// one, is safe in its row and in its whole text.
+	g := newFixture(t).running()
+	g.log(harness.Event{Kind: flow.KindColleagues, Text: "clear \x1b]0;owned\x07 peer\nlater \x1b]0;owned\x07 line"})
+	b := g.app(true, 120, 40)
+	v := b.View().Content
+	for _, bad := range []string{"\x1b]0;", "\x07"} {
+		if strings.Contains(v, bad) {
+			t.Errorf("the colleagues row carries %q", bad)
+		}
+	}
+	if !strings.Contains(ansi.Strip(v), "clear ␛]0;owned␇ peer") {
+		t.Errorf("the colleagues row does not show, made safe:\n%s", ansi.Strip(v))
+	}
+	raw, shown := enterOnLast(t, b)
+	for _, bad := range []string{"\x1b]0;", "\x07"} {
+		if strings.Contains(raw, bad) || strings.Contains(shown, bad) {
+			t.Errorf("the colleagues text carries %q", bad)
+		}
+	}
+	for _, want := range []string{"clear ␛]0;owned␇ peer", "later ␛]0;owned␇ line"} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("the colleagues text lacks %q:\n%s", want, shown)
+		}
+	}
 }
 
 // Wrapped, a row shows its whole text under its head; unwrapped, it is cut
