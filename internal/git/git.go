@@ -10,8 +10,11 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/jvinet/kingpin/internal/review"
 )
 
 // Repo runs git in a directory: the primary checkout, or a worktree.
@@ -135,6 +138,114 @@ func isObjectID(s string) bool {
 		}
 	}
 	return true
+}
+
+// Change is what a branch's own commits changed in a range of its history.
+type Change struct {
+	Commits []string      // the commits that are not merges, oldest first
+	Merges  []Merge       // the merges, oldest first
+	Files   []review.File // the files they touch, by path, each with its counts summed
+}
+
+// Merge is a merge commit on the branch, and what it merged in.
+type Merge struct {
+	SHA  string
+	From []string // its parents but the first
+}
+
+// Change returns what the branch's own commits changed from commit from to
+// commit to. It follows the first-parent line only, so commits that a merge
+// brought in are not listed. A merge counts only for its conflict resolution:
+// its difference from the merge git would have made by itself. A renamed file
+// is listed under its new name. The counts are summed over the commits, so a
+// line added by one commit and removed by a later one counts twice. It needs
+// git 2.35 or later for --diff-merges=remerge; an older git returns an error.
+func (r Repo) Change(ctx context.Context, from, to string) (Change, error) {
+	out, err := r.Run(ctx, "rev-list", "--first-parent", "--reverse", "--parents", from+".."+to)
+	if err != nil {
+		return Change{}, err
+	}
+	if out == "" {
+		return Change{}, nil
+	}
+	var c Change
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 {
+			c.Merges = append(c.Merges, Merge{SHA: fields[0], From: append([]string(nil), fields[2:]...)})
+			continue
+		}
+		c.Commits = append(c.Commits, fields[0])
+	}
+	out, err = r.Run(ctx, "log", "--first-parent", "--diff-merges=remerge", "-M", "--numstat", "-z", "--format=", from+".."+to)
+	if err != nil {
+		return Change{}, err
+	}
+	files, err := numstat(out)
+	if err != nil {
+		return Change{}, err
+	}
+	c.Files = files
+	return c, nil
+}
+
+// numstat parses `git log --numstat -z` into files sorted by path, summing the
+// counts of a path that more than one commit touched. A rename token is
+// followed by its old and new paths, and is recorded under the new one.
+func numstat(out string) ([]review.File, error) {
+	if out == "" {
+		return nil, nil
+	}
+	byPath := make(map[string]review.File)
+	tokens := strings.Split(out, "\x00")
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok == "" {
+			continue
+		}
+		addedText, rest, ok := strings.Cut(tok, "\t")
+		if !ok {
+			return nil, fmt.Errorf("numstat: bad entry %q: want three tab-separated fields", tok)
+		}
+		deletedText, path, ok := strings.Cut(rest, "\t")
+		if !ok {
+			return nil, fmt.Errorf("numstat: bad entry %q: want three tab-separated fields", tok)
+		}
+		added, err := numstatCount(addedText)
+		if err != nil {
+			return nil, fmt.Errorf("numstat: bad entry %q: added count %q: %w", tok, addedText, err)
+		}
+		deleted, err := numstatCount(deletedText)
+		if err != nil {
+			return nil, fmt.Errorf("numstat: bad entry %q: deleted count %q: %w", tok, deletedText, err)
+		}
+		if path == "" {
+			if i+2 >= len(tokens) || tokens[i+1] == "" || tokens[i+2] == "" {
+				return nil, fmt.Errorf("numstat: bad entry %q: rename without both paths", tok)
+			}
+			path = tokens[i+2]
+			i += 2
+		}
+		f := byPath[path]
+		f.Path = path
+		f.Additions += added
+		f.Deletions += deleted
+		byPath[path] = f
+	}
+	files := make([]review.File, 0, len(byPath))
+	for _, f := range byPath {
+		files = append(files, f)
+	}
+	slices.SortFunc(files, func(a, b review.File) int { return strings.Compare(a.Path, b.Path) })
+	return files, nil
+}
+
+// numstatCount reads a numstat count, where a binary file has "-" for 0.
+func numstatCount(s string) (int, error) {
+	if s == "-" {
+		return 0, nil
+	}
+	return strconv.Atoi(s)
 }
 
 // OnBranch returns the full SHA of ref when it is a commit between base

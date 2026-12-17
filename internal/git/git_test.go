@@ -3,11 +3,15 @@ package git
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/jvinet/kingpin/internal/review"
 )
 
 // isolate keeps the user's git configuration (hooks, signing, templates) out
@@ -360,5 +364,228 @@ func TestBranchDetached(t *testing.T) {
 	run(t, primary, "checkout", "--quiet", "--detach")
 	if b, err := (Repo{Dir: primary}).Branch(ctx); err != nil || b != "" {
 		t.Errorf("Branch on a detached HEAD = %q, %v", b, err)
+	}
+}
+
+func TestChange(t *testing.T) {
+	ctx := context.Background()
+	isolate(t)
+	dir := t.TempDir()
+	run(t, dir, "init", "--quiet", "-b", "main")
+	// Diff rename detection defaults on in recent git; turn it off so dropping
+	// -M from the log command changes what Change reports.
+	run(t, dir, "config", "diff.renames", "false")
+	write := func(file, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	numbered := func(from, to int) string {
+		var b strings.Builder
+		for i := from; i <= to; i++ {
+			fmt.Fprintf(&b, "%d\n", i)
+		}
+		return b.String()
+	}
+	replaceLine := func(body string, n int, text string) string {
+		lines := strings.Split(strings.TrimSuffix(body, "\n"), "\n")
+		lines[n-1] = text
+		return strings.Join(lines, "\n") + "\n"
+	}
+
+	aBase := numbered(1, 20)
+	renBase := numbered(1, 40)
+	write("a.txt", aBase)
+	write("ren.txt", renBase)
+	write("m.txt", "m1\n")
+	run(t, dir, "add", "a.txt", "ren.txt", "m.txt")
+	run(t, dir, "commit", "--quiet", "-m", "root")
+	root := run(t, dir, "rev-parse", "HEAD")
+
+	run(t, dir, "checkout", "--quiet", "-b", "br")
+	write("a.txt", replaceLine(aBase, 5, "5-branch"))
+	run(t, dir, "add", "a.txt")
+	run(t, dir, "commit", "--quiet", "-m", "ready")
+	ready := run(t, dir, "rev-parse", "HEAD")
+
+	run(t, dir, "checkout", "--quiet", "main")
+	write("a.txt", replaceLine(replaceLine(aBase, 5, "5-main"), 15, "15-main"))
+	write("m.txt", "m1\nm2\n")
+	run(t, dir, "add", "a.txt", "m.txt")
+	run(t, dir, "commit", "--quiet", "-m", "main changes a and m")
+	main1 := run(t, dir, "rev-parse", "HEAD")
+
+	run(t, dir, "checkout", "--quiet", "br")
+	run(t, dir, "mv", "ren.txt", "rén med.txt")
+	write("rén med.txt", replaceLine(renBase, 10, "10-changed"))
+	write("bin.dat", string([]byte{0, 1, 2}))
+	run(t, dir, "add", "bin.dat", "rén med.txt")
+	run(t, dir, "commit", "--quiet", "-m", "rename and binary")
+	renamed := run(t, dir, "rev-parse", "HEAD")
+
+	if out, err := exec.Command("git", "-C", dir, "merge", "--no-edit", "main").CombinedOutput(); err == nil {
+		t.Fatalf("merging main did not conflict: %s", out)
+	}
+	write("a.txt", replaceLine(replaceLine(aBase, 5, "5-resolved"), 15, "15-main"))
+	run(t, dir, "add", "a.txt")
+	run(t, dir, "commit", "--quiet", "--no-edit")
+	merge1 := run(t, dir, "rev-parse", "HEAD")
+
+	run(t, dir, "checkout", "--quiet", "main")
+	main2 := commit(t, dir, "clean.txt", "clean")
+	run(t, dir, "checkout", "--quiet", "br")
+	run(t, dir, "merge", "--no-edit", "main")
+	merge2 := run(t, dir, "rev-parse", "HEAD")
+
+	appendA := func(line, msg string) string {
+		t.Helper()
+		body, err := os.ReadFile(filepath.Join(dir, "a.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write("a.txt", string(body)+line+"\n")
+		run(t, dir, "add", "a.txt")
+		run(t, dir, "commit", "--quiet", "-m", msg)
+		return run(t, dir, "rev-parse", "HEAD")
+	}
+	extra1 := appendA("extra1", "append one")
+	extra2 := appendA("extra2", "append two")
+
+	r := Repo{Dir: dir}
+	got, err := r.Change(ctx, ready, "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Change{
+		Commits: []string{renamed, extra1, extra2},
+		Merges: []Merge{
+			{SHA: merge1, From: []string{main1}},
+			{SHA: merge2, From: []string{main2}},
+		},
+		Files: []review.File{
+			{Path: "a.txt", Additions: 3, Deletions: 5},
+			{Path: "bin.dat", Additions: 0, Deletions: 0},
+			{Path: "rén med.txt", Additions: 1, Deletions: 1},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Change(ready, HEAD) =\n%+v\nwant\n%+v", got, want)
+	}
+
+	for _, tc := range []struct {
+		name, path string
+		n          int
+		want       string
+	}{
+		{"conflict resolution", "a.txt", 5, merge1},
+		{"main's line", "a.txt", 15, main1},
+		{"clean main commit", "clean.txt", 1, main2},
+		{"last line", "a.txt", 22, extra2},
+		{"root line", "a.txt", 1, root},
+	} {
+		got, err := r.Blame(ctx, "HEAD", tc.path, tc.n)
+		if err != nil || got != tc.want {
+			t.Errorf("Blame(HEAD, %s, %d) [%s] = %q, %v; want %q", tc.path, tc.n, tc.name, got, err, tc.want)
+		}
+	}
+
+	got, err = r.Change(ctx, "HEAD", "HEAD")
+	if err != nil || !reflect.DeepEqual(got, Change{}) {
+		t.Errorf("Change(HEAD, HEAD) = %+v, %v; want an empty Change", got, err)
+	}
+	got, err = r.Change(ctx, strings.Repeat("0", 40), "HEAD")
+	if err == nil || !reflect.DeepEqual(got, Change{}) {
+		t.Errorf("Change from an unknown commit = %+v, %v; want a zero Change and an error", got, err)
+	}
+	var ge *Error
+	if err != nil && !errors.As(err, &ge) {
+		t.Errorf("Change from an unknown commit: error %v is not a *Error from git", err)
+	}
+}
+
+func TestChangeWhenTheCountsFail(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name     string
+		log      string
+		gitError bool
+		wantText string
+	}{
+		{"log fails", "exit 1", true, ""},
+		{"log prints garbage", "printf '%s' 'garbage'", false, "garbage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := "#!/bin/sh\n" +
+				"case \"$3\" in\n" +
+				"rev-list) printf '%s\\n' " + sha + " ;;\n" +
+				"log) " + tc.log + " ;;\n" +
+				"esac\n"
+			if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", dir)
+			got, err := (Repo{Dir: t.TempDir()}).Change(context.Background(), "from", "to")
+			if err == nil || !reflect.DeepEqual(got, Change{}) {
+				t.Fatalf("Change = %+v, %v; want a zero Change and an error", got, err)
+			}
+			var ge *Error
+			if tc.gitError {
+				if !errors.As(err, &ge) {
+					t.Errorf("error %v is not a *Error from git", err)
+				}
+			} else if !strings.Contains(err.Error(), tc.wantText) {
+				t.Errorf("error %v lacks %q", err, tc.wantText)
+			}
+		})
+	}
+}
+
+func TestNumstat(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		out  string
+		want []review.File
+		bad  string
+	}{
+		{"empty", "", nil, ""},
+		{"one file", "3\t1\tb.txt\x00", []review.File{{Path: "b.txt", Additions: 3, Deletions: 1}}, ""},
+		{"path with a tab", "1\t2\ta\tb.txt\x00", []review.File{{Path: "a\tb.txt", Additions: 1, Deletions: 2}}, ""},
+		{"binary", "-\t-\tbin.dat\x00", []review.File{{Path: "bin.dat"}}, ""},
+		{"rename", "2\t1\t\x00old.txt\x00new name.txt\x00", []review.File{{Path: "new name.txt", Additions: 2, Deletions: 1}}, ""},
+		{"same path twice", "1\t0\ta.txt\x002\t3\ta.txt\x00", []review.File{{Path: "a.txt", Additions: 3, Deletions: 3}}, ""},
+		{"needs sorting", "1\t0\tz.txt\x001\t0\ta.txt\x001\t0\tm.txt\x00", []review.File{
+			{Path: "a.txt", Additions: 1},
+			{Path: "m.txt", Additions: 1},
+			{Path: "z.txt", Additions: 1},
+		}, ""},
+		{"too few fields", "1\t2\x00", nil, "1\t2"},
+		{"bad added count", "x\t1\ta.txt\x00", nil, "x\t1\ta.txt"},
+		{"bad deleted count", "1\tx\ta.txt\x00", nil, "1\tx\ta.txt"},
+		{"rename with no paths", "1\t2\t\x00", nil, "1\t2\t"},
+		{"rename with only the old path", "1\t2\t\x00old.txt\x00", nil, "1\t2\t"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := numstat(tc.out)
+			if tc.bad != "" {
+				if err == nil {
+					t.Fatalf("numstat(%q) = %+v, nil; want an error", tc.out, got)
+				}
+				if got != nil {
+					t.Errorf("numstat(%q) = %+v on error; want no files", tc.out, got)
+				}
+				if !strings.Contains(err.Error(), fmt.Sprintf("%q", tc.bad)) {
+					t.Errorf("error %q does not quote bad token %q", err, tc.bad)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("numstat(%q): %v", tc.out, err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("numstat(%q) = %+v; want %+v", tc.out, got, tc.want)
+			}
+		})
 	}
 }
