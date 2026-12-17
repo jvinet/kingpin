@@ -147,9 +147,10 @@ type Untested struct {
 // Where is `path:line`.
 func (u Untested) Where() string { return Finding{Path: u.Path, Line: u.Line}.Where() }
 
-// Behavior is one way the change makes the program behave differently from
-// the base branch, as the review's Behavior pass lists it: stated in one of
-// the texts the change is checked against, or a finding.
+// Behavior is one way the change makes the program behave differently, as the
+// review's Behavior pass lists it: from the base branch, or, in a review of the
+// change since a ready verdict, from the commit that review read. It is stated
+// in one of the texts the change is checked against, or a finding.
 type Behavior struct {
 	Path string `json:"path"`
 	Line int    `json:"line,omitempty"`
