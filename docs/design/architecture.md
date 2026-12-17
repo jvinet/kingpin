@@ -907,10 +907,12 @@ after a needs-work verdict in four ways:
   request they made, and covers the change since the ready review's commit. The
   next review's ledger holds the picked findings, beside any blocking ones. So
   that review says whether each one was fixed, and lists one that is still open
-  again, at its severity. A picked finding listed again has its `previous` set,
-  so neither the full_reviews rule nor the reopen rule exempts it, and it blocks.
-  The prompt tells the reviewer that a change the request asks for is part of the
-  PR now, though the issue does not ask for it, and to review it as the rest.
+  again, at its severity. A picked finding still open is below the gate, so it
+  does not block, unless a rule had exempted it: it is listed again with its
+  `previous` set, which neither the full_reviews rule nor the reopen rule
+  exempts, so it blocks. The prompt tells the reviewer that a change the request
+  asks for is part of the PR now, though the issue does not ask for it, and to
+  review it as the rest.
 
 After the fix, the loop goes on as it does after any fix: checks, then a review at
 the run's `--block-on`. That review covers the change since the ready verdict,
