@@ -929,8 +929,14 @@ kingpin records the reopen as an event, `REOPEN` in the console, with the findin
 and who picked them, what the person asked, and the conflict, so it shows in the
 console, in `kingpin watch` and in the view's timeline. Reopening writes `run.json`
 once, after its checks, with the request beside the round it follows (`request` in
-`run.json`). From then on, the run is a stopped run at step Fix, and a plain
-`kingpin resume` goes on with it if the loop dies.
+`run.json`). As it reopens with a request, kingpin also records the request among
+the run's decisions, as a person's decision, in the words "After round N's review
+found the pull request ready, a person asked for this: `<request>`". The fix's
+push writes it into the PR's `## Decisions`, in a ship run and in a review run. It
+stays there for the rest of the run, through later rounds and later reopens. So a
+review after the one that quotes the request finds a change the request asks for
+stated in `decisions`. From then on, the run is a stopped run at step Fix, and a
+plain `kingpin resume` goes on with it if the loop dies.
 
 In the view, `:fix` checks the findings, then opens the input line. What is typed
 there is the request. Enter on an empty line reopens the run with the findings
@@ -1698,9 +1704,10 @@ as ship_issue.py's own resume command does.
   does: its first turn tells it that it did not write the code, and to read the
   diff first.
 - kingpin leaves the PR body as it is, with one addition: decisions from the lead's
-  questions go under `## Decisions`. So a fix cannot correct the description here,
-  as it can in a run that opened its PR: kingpin sends such a correction back, and
-  a finding about the description is for a person.
+  questions, and a person's request after a ready verdict, go under `## Decisions`.
+  So a fix cannot correct the description here, as it can in a run that opened its
+  PR: kingpin sends such a correction back, and a finding about the description is
+  for a person.
 
 ### The review contract
 
@@ -1741,7 +1748,9 @@ checked:
   `decisions` or `comments`, or `finding`, the number of its finding counting
   from 1; in the review of a fix for a person's request after a ready verdict,
   whose prompt quotes the request, `stated` may also be `request`, for a change
-  the request asks for; it is `[]` when the change alters no behavior. kingpin
+  the request asks for, and a later review finds such a change in `decisions`,
+  where kingpin records the request; it is `[]` when the change alters no
+  behavior. kingpin
   sends a review back once, as it does for `untested_paths`, when the list is
   missing; an entry has no path or no `what`; an entry has neither field, or
   both; `finding` is out of range; or `stated` is not one of the places that
@@ -2229,9 +2238,10 @@ keeps the lead's reasons as the decision's why. Any other answer is recorded in 
 person's own words.
 
 kingpin writes each decision into the PR body under `## Decisions`, marked as a
-person's answer or the lead's own choice. The reviewer's intent pass reads the PR
-body, so it judges the work against those decisions, and a decision a person made
-does not look like a departure from the issue.
+person's answer or the lead's own choice. A person's request after a ready verdict
+is recorded there too, as a person's decision. The reviewer's intent pass reads the
+PR body, so it judges the work against those decisions, and a decision a person
+made does not look like a departure from the issue.
 
 `--unattended` is for runs that nobody is watching. The lead then keeps
 ship_issue.py's rule: take the cautious option and keep going, and stop only when
