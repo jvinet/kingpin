@@ -1418,6 +1418,10 @@ func (a *App) mergeCommand(words []string) (string, tea.Cmd) {
 		return "kingpin is reading the PR's comments, and asks next", nil
 	}
 	a.reading = true
+	// The line gives up the keys, as it does when :fix starts: a line that kept
+	// them would hold back the dialog when the read comes in.
+	a.typing = false
+	a.input.blur()
 	a.say(chrome.LevelInfo, false, "Reading colleagues' comments on the PR…")
 	read := a.opts.Colleagues
 	return "", func() tea.Msg {

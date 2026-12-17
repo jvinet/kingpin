@@ -661,3 +661,48 @@ func TestMergeShowsALongErrorWholeWhenItFits(t *testing.T) {
 		t.Errorf("prompt does not hold all 600 x: %q", p)
 	}
 }
+
+// :merge typed from the input line opens its dialog even when the line had
+// the keys, empty or after a message.
+func TestMergeFromTheInputLine(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		start func(a *App)
+	}{
+		{
+			name: "empty line",
+			start: func(a *App) {
+				press(a, "i")
+			},
+		},
+		{
+			name: "after a message",
+			start: func(a *App) {
+				press(a, "i")
+				typeIn(a, "hello")
+				press(a, "enter")
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := mergeApp(t, nil)
+			m.record = mergeCommentsRecord()
+			a := m.app
+			a.Update(loopDoneMsg{})
+			c.start(a)
+			press(a, ":")
+			typeIn(a, "merge")
+			cmd := update(a, keyMsg("enter"))
+			if cmd == nil {
+				t.Fatal(":merge returned no read command")
+			}
+			update(a, cmd())
+			if !a.modal.Active() {
+				t.Fatal("no dialog")
+			}
+			if got := a.modal.Prompt(); !strings.HasPrefix(got, "2 comments from colleagues are unanswered") {
+				t.Errorf("prompt = %q", got)
+			}
+		})
+	}
+}
