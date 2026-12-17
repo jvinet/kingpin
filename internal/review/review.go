@@ -142,9 +142,6 @@ type Behavior struct {
 	Finding int `json:"finding,omitempty"`
 }
 
-// Where is `path:line`.
-func (b Behavior) Where() string { return Finding{Path: b.Path, Line: b.Line}.Where() }
-
 // Where a change in behavior can be stated.
 const (
 	StatedIssue       = "issue"
