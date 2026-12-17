@@ -2,7 +2,10 @@ package github
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -245,6 +248,8 @@ func TestDiscussionReadsTheRestOfAThread(t *testing.T) {
   echo '{"data":{"repository":{"pullRequest":{
     "reviews":{"pageInfo":{"hasNextPage":false},"nodes":[]},
     "reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[
+      {"id":"T0","isResolved":false,"isOutdated":false,"path":"z.go","line":1,
+       "comments":{"pageInfo":{"hasNextPage":false,"endCursor":"tc0"},"nodes":[{"id":"C0"}]}},
       {"id":"T1","isResolved":false,"isOutdated":false,"path":"a.go","line":10,
        "comments":{"pageInfo":{"hasNextPage":true,"endCursor":"tc1"},"nodes":[{"id":"C1"}]}},
       {"id":"T2","isResolved":false,"isOutdated":false,"path":"b.go","line":20,
@@ -262,22 +267,25 @@ func TestDiscussionReadsTheRestOfAThread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := threadIDs(d.Threads); !reflect.DeepEqual(got, []string{"T1", "T2"}) {
+	if got := threadIDs(d.Threads); !reflect.DeepEqual(got, []string{"T0", "T1", "T2"}) {
 		t.Errorf("threads = %v", got)
 	}
 	for i, want := range []struct {
 		path string
 		line int
-	}{{"a.go", 10}, {"b.go", 20}} {
+	}{{"z.go", 1}, {"a.go", 10}, {"b.go", 20}} {
 		th := d.Threads[i]
 		if th.Path != want.path || th.Line != want.line || th.Resolved || th.Outdated {
 			t.Errorf("thread %d = %+v, want path %q line %d, not resolved or outdated", i, th, want.path, want.line)
 		}
 	}
-	if got := remarkIDs(d.Threads[0].Comments); !reflect.DeepEqual(got, []string{"C1", "C2", "C3", "C4"}) {
+	if got := remarkIDs(d.Threads[0].Comments); !reflect.DeepEqual(got, []string{"C0"}) {
+		t.Errorf("T0 comments = %v", got)
+	}
+	if got := remarkIDs(d.Threads[1].Comments); !reflect.DeepEqual(got, []string{"C1", "C2", "C3", "C4"}) {
 		t.Errorf("T1 comments = %v", got)
 	}
-	if got := remarkIDs(d.Threads[1].Comments); !reflect.DeepEqual(got, []string{"C9"}) {
+	if got := remarkIDs(d.Threads[2].Comments); !reflect.DeepEqual(got, []string{"C9"}) {
 		t.Errorf("T2 comments = %v", got)
 	}
 
@@ -285,8 +293,11 @@ func TestDiscussionReadsTheRestOfAThread(t *testing.T) {
 	if len(calls) != 3 {
 		t.Fatalf("calls = %d, want 3:\n%s", len(calls), strings.Join(calls, "\n"))
 	}
-	if !strings.Contains(calls[1], "-f id=T1 -f after=tc1") {
-		t.Errorf("first thread call:\n%s", calls[1])
+	if want := "-f query=" + discussionQuery + " -f owner=o -f name=r -F number=5 "; !strings.HasPrefix(calls[0], want) {
+		t.Errorf("first call does not start with %q:\n%s", want, calls[0])
+	}
+	if want := "-f query=" + threadCommentsQuery + " -f id=T1 -f after=tc1"; calls[1] != want {
+		t.Errorf("first thread call:\n got %q\nwant %q", calls[1], want)
 	}
 	if !strings.Contains(calls[2], "-f id=T1 -f after=tc2") {
 		t.Errorf("second thread call:\n%s", calls[2])
@@ -295,6 +306,28 @@ func TestDiscussionReadsTheRestOfAThread(t *testing.T) {
 		if strings.Contains(c, "id=T2") {
 			t.Errorf("T2 was asked for again:\n%s", c)
 		}
+	}
+}
+
+// The fake gh answers any query, so only GitHub can check one. Run a changed
+// query against GitHub, on a PR whose lists have more than one page, before
+// you change its file.
+func TestTheQueriesAreTheFilesOnes(t *testing.T) {
+	for _, c := range []struct {
+		name, file, want string
+	}{
+		{"discussion", "discussion.graphql", discussionQuery},
+		{"thread comments", "thread-comments.graphql", threadCommentsQuery},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b, err := os.ReadFile(filepath.Join("testdata", c.file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSuffix(string(b), "\n"); got != c.want {
+				t.Errorf("testdata/%s differs from its constant", c.file)
+			}
+		})
 	}
 }
 
@@ -342,6 +375,10 @@ func TestDiscussionRejectsNonJSON(t *testing.T) {
 	if err == nil || !strings.HasPrefix(err.Error(), "gh api graphql: ") {
 		t.Fatalf("error = %v", err)
 	}
+	var se *json.SyntaxError
+	if !errors.As(err, &se) {
+		t.Errorf("error %v is %T, want a *json.SyntaxError", err, err)
+	}
 }
 
 // A null pull request is an error, not an empty Discussion, and so is a null
@@ -354,8 +391,9 @@ func TestDiscussionRejectsANullPullRequest(t *testing.T) {
 
 	for _, n := range []int{5, 6} {
 		_, err := (&Client{Slug: "o/r"}).Discussion(context.Background(), n)
-		if err == nil || !strings.Contains(err.Error(), strconv.Itoa(n)) || !strings.Contains(err.Error(), "o/r") {
-			t.Fatalf("n=%d: error = %v, want the PR number and repository", n, err)
+		want := "o/r#" + strconv.Itoa(n) + ": no pull request"
+		if err == nil || err.Error() != want {
+			t.Fatalf("n=%d: error = %v, want %q", n, err, want)
 		}
 	}
 }
