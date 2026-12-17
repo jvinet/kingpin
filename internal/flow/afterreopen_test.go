@@ -1290,3 +1290,177 @@ func TestAPersonCanPickAFindingOnOlderCode(t *testing.T) {
 		}
 	})
 }
+
+func TestKillAtEveryPointAfterAReopen(t *testing.T) {
+	setup := func(t *testing.T, w *world) *run.Dir {
+		t.Helper()
+		d, st := readyRun(t, w)
+		st.Limits.MaxRounds = 5
+		moveMain(w)
+		w.agent.findings = map[int][]review.Finding{
+			2: belowTheGate[2],
+			3: {{Severity: "med", Path: "a.go", Line: 3, What: "change bug",
+				Trigger: "an empty input", Consequence: "it panics"}},
+			4: {
+				{Severity: "med", Path: "a.go", Line: 8, What: "base bug",
+					Trigger: "an empty input", Consequence: "it panics"},
+				{Severity: "low", Path: "b.go", Line: 4, What: "older low"},
+			},
+		}
+		w.agent.untested = map[int][]review.Untested{}
+		w.repo.mu.Lock()
+		w.repo.blame = map[string]string{
+			"a.go:3": sha("fix: round 2"),
+			"a.go:8": mainMoved,
+			"b.go:4": sha("feat: implement X"),
+		}
+		w.repo.mu.Unlock()
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), "Keep the old flag as an alias."); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	lastVerdict := func(t *testing.T, d *run.Dir, prefix string) string {
+		t.Helper()
+		last := ""
+		for _, e := range eventsOf(t, d, KindVerdict) {
+			if strings.HasPrefix(e.Text, prefix) {
+				last = e.Text
+			}
+		}
+		if last == "" {
+			t.Fatalf("no verdict event starts with %q", prefix)
+		}
+		return last
+	}
+	findingsWithoutNotes := func(t *testing.T, d *run.Dir, round int) *review.Reviewed {
+		t.Helper()
+		rev, err := readFindings(d, round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rev.Notes = ""
+		return rev
+	}
+
+	var (
+		baseline         *world
+		baselineState    *run.State
+		baseline3        *review.Reviewed
+		baseline4        *review.Reviewed
+		baselineMarkers  map[string]int
+		baselineComment  string
+		baselineVerdict  string
+		baselineWarnings []string
+		baselineProblem  string
+		base             int
+	)
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d := setup(t, w)
+		base = len(w.points)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 4 {
+			t.Fatalf("baseline: %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		wantVerdict := "round 4: ready-to-merge (0 findings blocking, 1 not blocking after the reopen; checks: 1 pass)"
+		if got := lastVerdict(t, d, "round 4:"); got != wantVerdict {
+			t.Fatalf("baseline: round 4 verdict = %q, want %q", got, wantVerdict)
+		}
+		baseline4 = findingsWithoutNotes(t, d, 4)
+		if len(baseline4.Findings) != 2 {
+			t.Fatalf("baseline: round 4 findings = %+v, want 2", baseline4.Findings)
+		}
+		med, low := baseline4.Findings[0], baseline4.Findings[1]
+		if med.ID != "R4-F1" || med.Older != review.OlderBase || !med.ExemptReopen {
+			baselineProblem = fmt.Sprintf("baseline: med = %+v, want Older base and ExemptReopen true", med)
+		}
+		if low.ID != "R4-F2" || low.Older != review.OlderReviewed {
+			t.Fatalf("baseline: low = %+v, want Older reviewed", low)
+		}
+		if st.Reopened == nil || st.Reopened.Round != 2 || st.Reopened.Commit != sha("fix: round 1") {
+			t.Fatalf("baseline: Reopened = %+v, want round 2 at %s", st.Reopened, sha("fix: round 1"))
+		}
+		baseline = w
+		baselineState = st
+		baseline3 = findingsWithoutNotes(t, d, 3)
+		baselineMarkers = w.gh.markers()
+		baselineComment = commentOf(w, "round=4 kind=review")
+		baselineVerdict = lastVerdict(t, d, "round 4:")
+		baselineWarnings = roundWarnings(t, d)
+	})
+	if baseline == nil {
+		return
+	}
+	points := baseline.points[base:]
+	t.Logf("%d crash points after the reopen: %s", len(points), strings.Join(points, " "))
+	for k := 1; k <= len(points); k++ {
+		t.Run(fmt.Sprintf("%02d-%s", k, points[k-1]), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				d := setup(t, w)
+				base := len(w.points)
+				w.crashAt = base + k
+				crashed, err := w.loop(t.Context(), d)
+				if crashed == "" {
+					t.Fatalf("no crash at point %d (err %v)", k, err)
+				}
+				w.crashAt = 0
+				st := mustLoop(t, w, d)
+				if st.Status != run.Ended || !st.Ready || st.Round != 4 {
+					t.Fatalf("after a crash at %s: %s ready %v round %d: %s", crashed, st.Status, st.Ready, st.Round, st.Reason)
+				}
+				m, bm := w.gh.markers(), baselineMarkers
+				for marker, n := range m {
+					if n != 1 {
+						t.Errorf("comment marker %s posted %d times after a crash at %s", marker, n, crashed)
+					}
+				}
+				// A fix's comment marker names its turn, which changes when a
+				// crash before the turn starts makes the resume use a new turn.
+				withoutTurn := func(m map[string]int) map[string]int {
+					out := map[string]int{}
+					for marker, n := range m {
+						if i := strings.LastIndex(marker, "-t"); i >= 0 {
+							marker = marker[:i]
+						}
+						out[marker] += n
+					}
+					return out
+				}
+				if got, want := withoutTurn(m), withoutTurn(bm); !reflect.DeepEqual(got, want) {
+					t.Errorf("comment markers after a crash at %s = %v, baseline %v", crashed, got, want)
+				}
+				if !reflect.DeepEqual(w.completed, baseline.completed) {
+					t.Errorf("completed turns after a crash at %s = %v, baseline %v", crashed, w.completed, baseline.completed)
+				}
+				if got, want := strings.Join(w.repo.shas(), " "), strings.Join(baseline.repo.shas(), " "); got != want {
+					t.Errorf("commits after a crash at %s = %s, baseline %s", crashed, got, want)
+				}
+				if !reflect.DeepEqual(st.Reopened, baselineState.Reopened) {
+					t.Errorf("Reopened after a crash at %s = %+v, baseline %+v", crashed, st.Reopened, baselineState.Reopened)
+				}
+				if got := findingsWithoutNotes(t, d, 3); !reflect.DeepEqual(got, baseline3) {
+					t.Errorf("round 3 findings after a crash at %s = %+v, baseline %+v", crashed, got, baseline3)
+				}
+				if got := findingsWithoutNotes(t, d, 4); !reflect.DeepEqual(got, baseline4) {
+					t.Errorf("round 4 findings after a crash at %s = %+v, baseline %+v", crashed, got, baseline4)
+				}
+				if got := commentOf(w, "round=4 kind=review"); got != baselineComment {
+					t.Errorf("round 4 review comment after a crash at %s =\n%s\nbaseline\n%s", crashed, got, baselineComment)
+				}
+				if got := lastVerdict(t, d, "round 4:"); got != baselineVerdict {
+					t.Errorf("last round 4 verdict after a crash at %s = %q, baseline %q", crashed, got, baselineVerdict)
+				}
+				for _, warning := range roundWarnings(t, d) {
+					if !slices.Contains(baselineWarnings, warning) {
+						t.Errorf("warning after a crash at %s is not in the baseline: %q", crashed, warning)
+					}
+				}
+			})
+		})
+	}
+	if baselineProblem != "" {
+		t.Errorf("%s", baselineProblem)
+	}
+}
