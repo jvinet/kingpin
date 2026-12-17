@@ -378,8 +378,8 @@ func TestMergeNamesAsManyAsFit(t *testing.T) {
 	}
 }
 
-// When even the short count is too tall for the long request list and base
-// branch, the prompt falls back to Short().
+// When not even the sentence that names no comment fits the long request list
+// and base branch, the prompt falls back to Short().
 func TestMergeFallsBackToShort(t *testing.T) {
 	m := mergeApp(t, nil)
 	rec := colleagues.Record{At: t0}

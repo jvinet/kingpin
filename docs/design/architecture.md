@@ -998,17 +998,20 @@ same question:
 ```
 
 The dialog still offers Merge, with focus on Cancel. It names as many comments as
-fit, and when not even the short count fits it uses `Short()` in place of the
-list. A failed read is said in one safe line, and the dialog still asks. When it does
-not fit, the error text is cut ten cells at a time, from 400 cells, until it
-does; when not even ten cells of it fit, the dialog leaves the error out and
-says only that kingpin could not read the PR's reviews. tuikit draws the text as
-one paragraph and wraps it twice, once for the text and again for the box, so
-the view measures through both styles. The dialog does not open over something the person
-is typing, a command or a filter: `y` answers yes from anywhere in the dialog, so
-one that opened while the person types could merge; the flash says `:merge asks
-again` instead. `kingpin watch` runs no loop, so its `:merge` text shows the last
-count before the `gh pr merge` command while something is outstanding.
+fit; when only the sentence that names none (`Sentence(0)`) fits, it shows that,
+and when not even that fits, `Short()` takes its place. A failed read is said in
+one safe line, and the dialog still asks. When it does not fit, the error text is
+cut ten cells at a time, from 400 cells, until it does; when not even ten cells
+of it fit, the dialog leaves the error out and says only that kingpin could not
+read the PR's reviews. tuikit draws the text as one paragraph and wraps it twice,
+once for the text and again for the box, so the view measures through both
+styles. The dialog does not open over something the person is typing, a command,
+a filter or another dialog: `y` answers yes from anywhere in the dialog, so one
+that opened while the person types could merge; the flash says `:merge asks
+again` instead. While kingpin reads the comments, `:fix` and a second `:merge`
+are refused, each with a message saying so. `kingpin watch` runs no loop, so its
+`:merge` text shows the last count before the `gh pr merge` command while
+something is outstanding.
 
 kingpin merges nothing unless each of these holds:
 
@@ -1196,8 +1199,11 @@ open item's label, URL and words.
 
 **Accepted limits.** kingpin judges no comment by what it says, so "looks good"
 is unanswered until the person replies, and the person's last word is an answer
-whatever it says. An outsider's comment is not counted or shown. On a pull
-request someone else opened, its author is a colleague like any other.
+whatever it says. Between two reads the record can be out of date, which is why
+`kingpin status` and the exit line give the time of the read. A reviewer who was
+asked for a review and has not given one is not shown. An outsider's comment is
+not counted or shown. On a pull request someone else opened, its author is a
+colleague like any other.
 
 ### Watching and steering a run
 
