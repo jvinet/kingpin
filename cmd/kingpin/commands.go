@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/jvinet/kingpin/internal/colleagues"
 	"github.com/jvinet/kingpin/internal/console"
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
@@ -176,6 +177,16 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter, wi
 	if st.PR != nil {
 		row("pr", st.PR.URL)
 	}
+	if rec, err := colleagues.Load(dir); err != nil {
+		row("colleagues", "unknown: "+err.Error())
+	} else if !rec.At.IsZero() {
+		line := rec.Short() + ", read " + console.Since(rec.At)
+		style := console.StyleNone
+		if rec.Outstanding() {
+			style = console.StyleYellow
+		}
+		g.row(g.cell("colleagues", console.StyleDim), g.cell(line, style))
+	}
 	row("worktree", st.Worktree+", branch "+st.Branch)
 	row("step", fmt.Sprintf("%s, round %d; %d turns, %d delegations, %d check fixes in a row", st.Step, st.Round, st.Turns, st.Tasks, st.CheckFixes))
 	for _, role := range roles {
@@ -258,20 +269,25 @@ func lastEvent(dir *run.Dir) (harness.Event, bool) {
 	if err != nil {
 		return harness.Event{}, false
 	}
-	const tail = 256 * 1024
-	off := max(fi.Size()-tail, 0)
-	b := make([]byte, fi.Size()-off)
-	if _, err := f.ReadAt(b, off); err != nil && !errors.Is(err, io.EOF) {
-		return harness.Event{}, false
-	}
-	lines := bytes.Split(b, []byte("\n"))
-	for i := len(lines) - 1; i >= 0; i-- {
-		var e harness.Event
-		if json.Unmarshal(lines[i], &e) == nil && e.Kind != "" {
-			return e, true
+	tail := int64(256 * 1024)
+	for {
+		off := max(fi.Size()-tail, 0)
+		b := make([]byte, fi.Size()-off)
+		if _, err := f.ReadAt(b, off); err != nil && !errors.Is(err, io.EOF) {
+			return harness.Event{}, false
 		}
+		lines := bytes.Split(b, []byte("\n"))
+		for i := len(lines) - 1; i >= 0; i-- {
+			var e harness.Event
+			if json.Unmarshal(lines[i], &e) == nil && e.Kind != "" {
+				return e, true
+			}
+		}
+		if off == 0 {
+			return harness.Event{}, false
+		}
+		tail *= 4
 	}
-	return harness.Event{}, false
 }
 
 func shellQuote(s string) string {

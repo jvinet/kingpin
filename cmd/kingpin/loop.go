@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jvinet/kingpin/internal/colleagues"
 	"github.com/jvinet/kingpin/internal/console"
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/git"
@@ -113,7 +114,7 @@ func cmdShip(ctx context.Context, args []string) int {
 	if err != nil {
 		return errf("ship", "%v", err)
 	}
-	return drive(dir, lock, gh, *plain, cfg.Notify)
+	return drive(dir, lock, gh, *plain, cfg)
 }
 
 func cmdReview(ctx context.Context, args []string) int {
@@ -174,7 +175,7 @@ func cmdReview(ctx context.Context, args []string) int {
 	if err != nil {
 		return errf("review", "%v", err)
 	}
-	return drive(dir, lock, gh, *plain, cfg.Notify)
+	return drive(dir, lock, gh, *plain, cfg)
 }
 
 func cmdResume(ctx context.Context, args []string) int {
@@ -263,16 +264,16 @@ func cmdResume(ctx context.Context, args []string) int {
 			return errf("resume", "%v", err)
 		}
 	}
-	// The run keeps what it started with, so only the notify command, which
-	// is not part of it, comes from the config. A config that does not load
-	// costs only that.
-	var notifyArgv []string
-	if cfg, err := profile.Load(profile.ConfigPath()); err != nil {
-		fmt.Fprintf(os.Stderr, "kingpin: warning: %v; this loop runs without a notify command\n", err)
+	// The run keeps what it started with, so only the notify command and the
+	// bots that count as colleagues, neither of which is part of it, come
+	// from the config. A config that does not load costs both.
+	cfg := &profile.Config{}
+	if loaded, err := profile.Load(profile.ConfigPath()); err != nil {
+		fmt.Fprintf(os.Stderr, "kingpin: warning: %v; this loop runs without a notify command, and counts no bot's comments\n", err)
 	} else {
-		notifyArgv = cfg.Notify
+		cfg = loaded
 	}
-	return drive(dir, lock, gh, *plain, notifyArgv)
+	return drive(dir, lock, gh, *plain, cfg)
 }
 
 // runLimits applies the flags to the configured limits.
@@ -331,18 +332,21 @@ const plainUsage = "Print lines at a prompt, not the full-screen view"
 // drive runs the run's loop in the foreground, and reports how the run came
 // out. On a terminal it runs under the full-screen view, unless plain; off a
 // terminal, on a dumb one, or plain, under the line console. It releases the
-// lock. notifyArgv, the config's notify command, is told of each change in
-// what the run asks of a person, and that this process exits.
-func drive(dir *run.Dir, lock *run.Lock, gh flow.GitHub, plain bool, notifyArgv []string) int {
+// lock. The config's notify command is told of each change in what the run
+// asks of a person, and that this process exits; its colleagues bots are
+// the ones whose comments count as a colleague's.
+func drive(dir *run.Dir, lock *run.Lock, gh flow.GitHub, plain bool, cfg *profile.Config) int {
 	code := ""
 	if st, err := dir.Load(); err == nil {
 		code = st.Code
 	}
-	n := notify.New(notifyArgv, dir.ID, code)
+	n := notify.New(cfg.Notify, dir.ID, code)
+	deps := loopDeps(gh, n)
+	deps.Bots = cfg.Colleagues.Bots
 	if !plain && canView(isTerminal(os.Stdin), isTerminal(os.Stdout), os.Getenv) {
-		return driveView(dir, lock, gh, n)
+		return driveView(dir, lock, deps, n)
 	}
-	return driveConsole(dir, lock, gh, n)
+	return driveConsole(dir, lock, deps, n)
 }
 
 // loopDeps is what a foreground loop runs against.
@@ -363,14 +367,13 @@ func notifyExit(n *notify.Command) {
 }
 
 // driveConsole runs the run's loop in the foreground with the line console.
-func driveConsole(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) int {
+func driveConsole(dir *run.Dir, lock *run.Lock, deps flow.Deps, n *notify.Command) int {
 	defer lock.Release()
 	loopCtx, stopLoop := context.WithCancel(context.Background())
 	defer stopLoop()
 	c := console.New(dir, stopLoop, styled(isTerminal(os.Stdout), os.Getenv))
 	defer c.Close()
 
-	deps := loopDeps(gh, n)
 	deps.Sink = c.Sink
 	deps.Wake = c.Wake()
 	if c.Raw() {
@@ -414,7 +417,7 @@ func driveConsole(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Comman
 	c.Close()
 	notifyExit(n)
 	st = loop.State()
-	return report(&st, err)
+	return report(dir, &st, err)
 }
 
 // driveView runs the run's loop in the foreground under the full-screen
@@ -422,28 +425,12 @@ func driveConsole(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Comman
 // After a ready verdict, :fix in the view reopens the run and runs a new loop
 // on it, and :merge merges its PR; after a stop, :resume runs a new loop on
 // the run. Each runs in this process, which holds the run's lock throughout.
-func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) int {
+func driveView(dir *run.Dir, lock *run.Lock, deps flow.Deps, n *notify.Command) int {
 	defer lock.Release()
 	loopCtx, stopLoop := context.WithCancel(context.Background())
 	defer stopLoop()
 	fg := &foreground{ctx: loopCtx, dir: dir}
-	ui := tui.New(tui.Options{
-		Dir:        dir,
-		Foreground: true,
-		Leave:      stopLoop,
-		Cancel: func() (string, error) {
-			// This process runs the loop: it ends the run when it reads
-			// the request, after stopping the running turn.
-			if err := dir.Post(run.Message{Kind: run.MsgCancel}); err != nil {
-				return "", err
-			}
-			return "Ending the run: the loop stops the running turn first.", nil
-		},
-		Fix:    fg.fix,
-		Resume: fg.resume,
-		Merge:  fg.merge,
-	})
-	deps := loopDeps(gh, n)
+	ui := tui.New(fg.viewOptions(stopLoop))
 	deps.Sink = ui.Sink
 	deps.Wake = ui.Wake()
 	deps.Takeover = ui.Takeover
@@ -491,7 +478,7 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) 
 	if viewErr != nil {
 		fmt.Fprintf(os.Stderr, "kingpin: the full-screen view failed: %v; --plain prints lines instead\n", viewErr)
 	}
-	return report(&st, err)
+	return report(dir, &st, err)
 }
 
 // foreground runs the loops of one view: the run's, and the loop of each fix
@@ -601,6 +588,46 @@ func (f *foreground) resume(maxRounds int) (string, error) {
 	return said, nil
 }
 
+// colleagues reads what colleagues wrote on the PR again, before :merge
+// asks. Unlike a merge, it uses f.ctx itself: leaving the view stops the
+// read, so it does not hold up the exit.
+func (f *foreground) colleagues() (colleagues.Record, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case f.closed, f.ctx.Err() != nil:
+		return colleagues.Record{}, errors.New("the view is closing")
+	case f.running:
+		return colleagues.Record{}, errors.New("the run's loop has not returned yet")
+	}
+	st, err := f.dir.Load()
+	if err != nil {
+		return colleagues.Record{}, err
+	}
+	return flow.ReadColleagues(f.ctx, f.dir, st, f.deps)
+}
+
+// viewOptions are the view's options, wired to this foreground loop.
+func (f *foreground) viewOptions(leave func()) tui.Options {
+	return tui.Options{
+		Dir:        f.dir,
+		Foreground: true,
+		Leave:      leave,
+		Cancel: func() (string, error) {
+			// This process runs the loop: it ends the run when it reads
+			// the request, after stopping the running turn.
+			if err := f.dir.Post(run.Message{Kind: run.MsgCancel}); err != nil {
+				return "", err
+			}
+			return "Ending the run: the loop stops the running turn first.", nil
+		},
+		Fix:        f.fix,
+		Resume:     f.resume,
+		Merge:      f.merge,
+		Colleagues: f.colleagues,
+	}
+}
+
 // mergeWait bounds a merge, which goes on when the person leaves the view
 // meanwhile: GitHub may have merged by then, and the run must record it.
 const mergeWait = time.Minute
@@ -651,7 +678,7 @@ func (f *foreground) close() (run.State, error) {
 
 // report prints how the run came out and what each role used, and returns
 // kingpin's exit status: 0 when a review found the PR ready to merge.
-func report(st *run.State, err error) int {
+func report(dir *run.Dir, st *run.State, err error) int {
 	code := 1
 	switch {
 	case st.Status == run.Ended && st.Ready:
@@ -664,12 +691,30 @@ func report(st *run.State, err error) int {
 	default:
 		fmt.Printf("kingpin: the run stopped: %s\n%s goes on with it.\n", st.Reason, flow.ResumeCommand(st, "--run", st.Handle()))
 	}
+	if line := colleaguesLine(dir, st); line != "" {
+		fmt.Printf("kingpin: %s\n", line)
+	}
 	paint := console.Plain
 	if styled(isTerminal(os.Stdout), os.Getenv) {
 		paint = console.ANSI
 	}
 	fmt.Print(usageTable(st, paint))
 	return code
+}
+
+// colleaguesLine is the report's line on unanswered comments from colleagues,
+// or "" when there is nothing to say.
+func colleaguesLine(dir *run.Dir, st *run.State) string {
+	if st.PR == nil {
+		return ""
+	}
+	// A record that does not load is empty, so nothing is printed; each
+	// verdict's read has already warned, and kingpin status says it.
+	rec, _ := colleagues.Load(dir)
+	if !rec.Outstanding() {
+		return ""
+	}
+	return fmt.Sprintf("%s (read %s): %s", rec.Sentence(0), console.Since(rec.At), st.PR.URL)
 }
 
 // usageTable is what each role the run binds has used, and their total: the

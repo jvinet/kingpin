@@ -38,6 +38,7 @@ func samples() []harness.Event {
 		{Kind: flow.KindChecks, Text: "checks on 90ad92d: 2 pass, 1 fail, 1 pending (failing: lint)"},
 		{Kind: flow.KindVerdict, Text: "round 1: needs-work (1 finding blocking; checks: 3 pass)"},
 		{Kind: flow.KindVerdict, Text: "round 2: ready-to-merge (0 findings blocking; checks: 3 pass)"},
+		{Kind: flow.KindColleagues, Text: "2 unanswered: C1 bob internal/x.go:336, C3 bob's review; carol requests changes\n\nC1 bob internal/x.go:336\nhttps://github.com/o/r/pull/9#discussion_r1\n\nplease look"},
 		{Kind: harness.KindUsage, Role: profile.Reviewer, Usage: used},
 		{Kind: flow.KindWarning, Text: "the sidekick's reply had no status"},
 		{Kind: flow.KindStopped, Text: "max rounds reached (kingpin resume goes on)"},
@@ -162,6 +163,22 @@ func TestKindColumn(t *testing.T) {
 	}
 	if style := styleOf(start, "12:54:53"); !slices.Equal(style, codes(StyleDim)) {
 		t.Errorf("the clock is %v, not dim", style)
+	}
+}
+
+// The colleagues' event is tagged PEERS, looks like an ask, and its text is
+// never marked: it holds colleagues' names and paths.
+func TestColleaguesEventStyle(t *testing.T) {
+	e := harness.Event{Time: at, Kind: flow.KindColleagues, Text: "round 2: 3 fail ready-to-merge"}
+	line := Render(e, 0, true)
+	if got := styleOf(line, "PEERS"); !slices.Equal(got, codes(StyleAsk)) {
+		t.Errorf("PEERS is %v, want %v", got, codes(StyleAsk))
+	}
+	if !strings.HasSuffix(line, e.Text) {
+		t.Errorf("the text is styled: %q", line)
+	}
+	if spans := marks(e, e.Text); len(spans) != 0 {
+		t.Errorf("marks = %+v, want none", spans)
 	}
 }
 

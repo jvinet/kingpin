@@ -91,6 +91,8 @@ func columns(e harness.Event) (clock, who, label, text string, ok bool) {
 		}
 	case flow.KindSteer:
 		text = steerNote(e) + ": " + text
+	case flow.KindColleagues:
+		text, _, _ = strings.Cut(text, "\n")
 	}
 	return clock, who, label, oneLine(text), true
 }
@@ -186,6 +188,8 @@ func Tag(e harness.Event) string {
 		return "WARN"
 	case flow.KindQuestions:
 		return "ASK"
+	case flow.KindColleagues:
+		return "PEERS"
 	}
 	return e.Kind
 }

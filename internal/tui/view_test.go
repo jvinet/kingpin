@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/jvinet/kingpin/internal/colleagues"
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/profile"
@@ -33,8 +34,55 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 		profile.Reviewer: {CacheReadTokens: 999_900_000, OutputTokens: 999_900, CostUSD: 9999.99},
 	}
 	f.save()
+	colleaguesFx := newFixture(t).shipRun()
+	rec := colleagues.Record{At: t0}
+	for i := 0; i < 123; i++ {
+		author, place := "bob", "a.go:1"
+		if i%3 == 0 {
+			author = "山田"
+		}
+		if i%2 == 0 {
+			place = strings.Repeat("internal/some/long/path/", 3) + fmt.Sprintf("file%d.go:%d", i, i+1)
+		}
+		kind := colleagues.KindComment
+		switch i % 4 {
+		case 0:
+			kind = colleagues.KindThread
+		case 1:
+			kind = colleagues.KindReview
+		}
+		rec.Items = append(rec.Items, colleagues.Item{
+			ID: fmt.Sprintf("C%d", i+1), Kind: kind, Author: author, Place: place,
+			URL:  fmt.Sprintf("https://github.com/o/r/pull/9#discussion_%d", i+1),
+			Text: fmt.Sprintf("comment text %d", i+1), Unanswered: true,
+		})
+	}
+	for i := 0; i < 12; i++ {
+		rec.Requests = append(rec.Requests, colleagues.Request{
+			Author: fmt.Sprintf("山田%d", i), URL: fmt.Sprintf("https://github.com/o/r/pull/9#pullrequestreview-%d", i+1),
+		})
+	}
+	saveColleagues(t, colleaguesFx, rec)
+	colleaguesFx.log(harness.Event{Kind: flow.KindColleagues, Text: rec.Text()})
+	wideFx := newFixture(t).shipRun()
+	wideFx.log(harness.Event{Kind: flow.KindWarning, Text: strings.Repeat("ok ✅ 山田 1\ufe0f\u20e3 ", 100)})
+	mergeFx := newFixture(t).shipRun().lowFindings()
+	saveColleagues(t, mergeFx, mergeLongListRecord())
 	states := map[string]func(a *App){
-		"panes":       func(*App) {},
+		"panes":           func(*App) {},
+		"colleagues":      func(*App) {},
+		"colleagues/text": func(a *App) { press(a, "tab", "enter") },
+		"wide/text":       func(a *App) { press(a, "tab", "enter") },
+		"merge": func(a *App) {
+			a.opts.Merge = func() (string, error) { return "", nil }
+			a.opts.Colleagues = func() (colleagues.Record, error) { return mergeLongListRecord(), nil }
+			a.Update(loopDoneMsg{})
+			press(a, ":")
+			typeIn(a, "merge")
+			if cmd := update(a, keyMsg("enter")); cmd != nil {
+				update(a, cmd())
+			}
+		},
 		"nousage":     func(a *App) { press(a, "u") },
 		"notimeline":  func(a *App) { press(a, "z") },
 		"notl/end":    func(a *App) { press(a, "z", "$") },
@@ -67,7 +115,7 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 	// page one that waits on the answers.
 	reply := strings.Repeat("a long reply, ", 60)
 	answered := newFixture(t).askingAfter(reply).answered(run.Answer{Answer: "b"}, run.Answer{Answer: strings.Repeat("in my own words, ", 30)})
-	on := map[string]*fixture{"questions": answered, "answers": answered}
+	on := map[string]*fixture{"questions": answered, "answers": answered, "colleagues": colleaguesFx, "colleagues/text": colleaguesFx, "wide/text": wideFx, "merge": mergeFx}
 	asking := newFixture(t).askingAfter(reply)
 	for name := range states {
 		if strings.HasPrefix(name, "page") {
@@ -250,6 +298,152 @@ func TestTheHeader(t *testing.T) {
 	}
 	if got := ansi.Strip(lines[5]); got != "Cost:     $0.00" {
 		t.Errorf("the cost's row before a turn ends: %q", got)
+	}
+}
+
+func saveColleagues(t *testing.T, f *fixture, rec colleagues.Record) {
+	t.Helper()
+	if err := rec.Save(f.dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func outstandingColleagues() colleagues.Record {
+	return colleagues.Record{
+		At: t0,
+		Items: []colleagues.Item{
+			{ID: "C1", Kind: colleagues.KindThread, Author: "bob", Place: "a.go:1", Unanswered: true},
+			{ID: "C3", Kind: colleagues.KindReview, Author: "bob", Unanswered: true},
+		},
+		Requests: []colleagues.Request{{Author: "carol"}},
+	}
+}
+
+// The PR row counts colleagues' unanswered comments right of the verdict,
+// and gives way from the issue, then the verdict's end, then the verdict,
+// so the count stays in view.
+func TestTheHeaderCountsColleaguesComments(t *testing.T) {
+	f := newFixture(t).shipRun()
+	saveColleagues(t, f, outstandingColleagues())
+	for _, c := range []struct {
+		width int
+		want  string
+	}{
+		{300, "PR:       #9, for issue #123 · round 2: ready-to-merge, 0 blocking · 2 unanswered · 1 requests changes"},
+		{149, "PR:       #9, for issue #123 · round 2: ready-to-merge, 0 blocking · 2 unanswered · 1 requests changes"},
+		{148, "PR:       #9 · round 2: ready-to-merge, 0 blocking · 2 unanswered · 1 requests changes"},
+		{133, "PR:       #9 · round 2: ready-to-merge, 0 blocking · 2 unanswered · 1 requests changes"},
+		{132, "PR:       #9 · round 2: ready-to-merge, 0 blocki… · 2 unanswered · 1 requests changes"},
+		{120, "PR:       #9 · round 2: ready-to-mer… · 2 unanswered · 1 requests changes"},
+		{110, "PR:       #9 · round 2: re… · 2 unanswered · 1 requests changes"},
+		{109, "PR:       #9 · 2 unanswered · 1 requests changes"},
+		{100, "PR:       #9 · 2 unanswered · 1 requests changes"},
+		{80, "PR:       #9 · 2 unanswered · 1 …"},
+		{64, "PR:       #9 · 2 unanswered …"},
+	} {
+		a := f.app(true, c.width, 40)
+		if got := ansi.Strip(a.sizeHeader()[1]); got != c.want {
+			t.Errorf("width %d:\n got %q\nwant %q", c.width, got, c.want)
+		}
+	}
+	a := f.app(true, 300, 40)
+	lines := a.sizeHeader()
+	if !strings.Contains(lines[1], a.st.ask.Render("2 unanswered · 1 requests changes")) {
+		t.Errorf("the count is not in the ask style: %q", lines[1])
+	}
+	if !strings.Contains(lines[1], sgrFg(colorGreen)) {
+		t.Errorf("the verdict is not green: %q", lines[1])
+	}
+	if len(lines) != 6 {
+		t.Errorf("the header has %d rows, want 6", len(lines))
+	}
+}
+
+// A short, unrecognized verdict at the exact width where the base row fits
+// still keeps it, rather than dropping it.
+func TestTheHeaderColleaguesShortVerdict(t *testing.T) {
+	f := newFixture(t).shipRun()
+	f.log(harness.Event{Kind: flow.KindVerdict, Text: "ok"})
+	saveColleagues(t, f, colleagues.Record{At: t0, Items: []colleagues.Item{
+		{ID: "C1", Kind: colleagues.KindThread, Author: "bob", Place: "a.go:1", Unanswered: true},
+		{ID: "C2", Kind: colleagues.KindComment, Author: "ann", Unanswered: true},
+	}})
+	a := f.app(true, 120, 40)
+	want := "PR:       #9 · ok · 2 unanswered"
+	if got := ansi.Strip(a.infoLines(35)[1]); got != want {
+		t.Errorf("row = %q, want %q", got, want)
+	}
+}
+
+// A record with nothing outstanding, and a run with no PR, leave the row as
+// it was.
+func TestTheHeaderColleaguesRowsUnchanged(t *testing.T) {
+	t.Run("nothing outstanding", func(t *testing.T) {
+		f := newFixture(t).shipRun()
+		saveColleagues(t, f, colleagues.Record{At: t0, Items: []colleagues.Item{
+			{ID: "C1", Kind: colleagues.KindThread, Author: "bob", Place: "a.go:1", Unanswered: false},
+		}})
+		a := f.app(true, 160, 40)
+		want := "PR:       #9, for issue #123 · round 2: ready-to-merge, 0 blocking"
+		if got := ansi.Strip(a.sizeHeader()[1]); got != want {
+			t.Errorf("row = %q, want %q", got, want)
+		}
+	})
+	t.Run("no PR", func(t *testing.T) {
+		f := newFixture(t).running()
+		saveColleagues(t, f, outstandingColleagues())
+		a := f.app(true, 160, 40)
+		want := "Issue:    #123 Fix the login"
+		if got := ansi.Strip(a.sizeHeader()[1]); got != want {
+			t.Errorf("row = %q, want %q", got, want)
+		}
+	})
+}
+
+// A PR with no verdict yet keeps the issue and puts the count after it.
+func TestTheHeaderColleaguesBeforeAVerdict(t *testing.T) {
+	f := newFixture(t)
+	f.st.PR = &run.PR{Number: 9, URL: "https://github.com/o/r/pull/9"}
+	f.save()
+	rec := colleagues.Record{At: t0, Items: []colleagues.Item{
+		{ID: "C1", Kind: colleagues.KindThread, Author: "bob", Place: "a.go:1", Unanswered: true},
+		{ID: "C2", Kind: colleagues.KindComment, Author: "ann", Unanswered: true},
+	}}
+	saveColleagues(t, f, rec)
+	a := f.app(true, 160, 40)
+	want := "PR:       #9, for issue #123 · 2 unanswered"
+	if got := ansi.Strip(a.sizeHeader()[1]); got != want {
+		t.Errorf("row = %q, want %q", got, want)
+	}
+}
+
+// The header follows colleagues.json on each tick, and keeps the last count
+// when the file does not load.
+func TestTheHeaderFollowsColleaguesFile(t *testing.T) {
+	f := newFixture(t).shipRun()
+	a := f.app(true, 160, 40)
+	row := func() string { return ansi.Strip(a.sizeHeader()[1]) }
+	if strings.Contains(row(), "unanswered") || strings.Contains(row(), "requests changes") {
+		t.Fatalf("no record, but the row counts: %q", row())
+	}
+	saveColleagues(t, f, outstandingColleagues())
+	a.Update(tickMsg{})
+	if !strings.Contains(row(), "2 unanswered · 1 requests changes") {
+		t.Errorf("after saving the record: %q", row())
+	}
+	if err := f.dir.WriteFile("colleagues.json", []byte("not json")); err != nil {
+		t.Fatal(err)
+	}
+	a.Update(tickMsg{})
+	if !strings.Contains(row(), "2 unanswered · 1 requests changes") {
+		t.Errorf("after breaking the record, the last count is gone: %q", row())
+	}
+	saveColleagues(t, f, colleagues.Record{At: t0, Items: []colleagues.Item{
+		{ID: "C1", Kind: colleagues.KindThread, Author: "bob", Place: "a.go:1", Unanswered: false},
+	}})
+	a.Update(tickMsg{})
+	if strings.Contains(row(), "unanswered") || strings.Contains(row(), "requests changes") {
+		t.Errorf("with nothing outstanding, the row still counts: %q", row())
 	}
 }
 
@@ -493,5 +687,81 @@ func TestTheSpinnerIsNeverDimmed(t *testing.T) {
 		if s := sgrBefore(row, "lead> "); !strings.Contains(s, c.prompt) {
 			t.Errorf("%s: the prompt is drawn in %q, want %q:\n%q", c.name, s, c.prompt, row)
 		}
+	}
+}
+
+// A pull request from a local issue shows only its number, with and without
+// colleagues' comments waiting.
+func TestTheHeaderShowsAPullRequestForALocalIssue(t *testing.T) {
+	f := newFixture(t).shipRun()
+	f.st.Issue.Local = true
+	f.st.Issue.URL = ""
+	f.save()
+	a := f.app(true, 160, 40)
+	if got, want := ansi.Strip(a.sizeHeader()[1]), "PR:       #9 · round 2: ready-to-merge, 0 blocking"; got != want {
+		t.Errorf("row = %q, want %q", got, want)
+	}
+	saveColleagues(t, f, outstandingColleagues())
+	a = f.app(true, 160, 40)
+	if got, want := ansi.Strip(a.sizeHeader()[1]), "PR:       #9 · round 2: ready-to-merge, 0 blocking · 2 unanswered · 1 requests changes"; got != want {
+		t.Errorf("row = %q, want %q", got, want)
+	}
+}
+
+// A pull request with no issue shows only its number, with and without
+// colleagues' comments waiting.
+func TestTheHeaderShowsAPullRequestWithoutAnIssue(t *testing.T) {
+	f := newFixture(t).shipRun()
+	f.st.Issue = nil
+	f.save()
+	a := f.app(true, 160, 40)
+	if got, want := ansi.Strip(a.sizeHeader()[1]), "PR:       #9 · round 2: ready-to-merge, 0 blocking"; got != want {
+		t.Errorf("row = %q, want %q", got, want)
+	}
+	saveColleagues(t, f, outstandingColleagues())
+	a = f.app(true, 160, 40)
+	if got, want := ansi.Strip(a.sizeHeader()[1]), "PR:       #9 · round 2: ready-to-merge, 0 blocking · 2 unanswered · 1 requests changes"; got != want {
+		t.Errorf("row = %q, want %q", got, want)
+	}
+}
+
+// A local issue shows its title and "(local)".
+func TestTheHeaderShowsALocalIssue(t *testing.T) {
+	f := newFixture(t)
+	f.st.Issue.Local = true
+	f.st.Issue.URL = ""
+	f.save()
+	a := f.app(true, 160, 40)
+	if got, want := ansi.Strip(a.sizeHeader()[1]), "Issue:    Fix the login (local)"; got != want {
+		t.Errorf("row = %q, want %q", got, want)
+	}
+}
+
+// A run with neither an issue nor a PR draws the verdict with no separator
+// before it.
+func TestTheHeaderWithoutAnIssueOrPR(t *testing.T) {
+	f := newFixture(t)
+	f.st.Issue, f.st.PR = nil, nil
+	f.log(harness.Event{Kind: flow.KindVerdict, Text: "round 1: ready-to-merge (0 findings blocking; checks: 3 pass)"})
+	f.save()
+	a := f.app(true, 160, 40)
+	got := ansi.Strip(a.sizeHeader()[1])
+	if !strings.HasPrefix(got, "Issue:") {
+		t.Errorf("row = %q", got)
+	}
+	if want := "Issue:    round 1: ready-to-merge, 0 blocking"; got != want {
+		t.Errorf("row = %q, want %q", got, want)
+	}
+}
+
+// At width 300 the PR row is cut to the info panel's cap.
+func TestTheHeaderPanelCap(t *testing.T) {
+	f := newFixture(t).shipRun()
+	saveColleagues(t, f, outstandingColleagues())
+	f.log(harness.Event{Kind: flow.KindVerdict, Text: strings.Repeat("v", 200)})
+	a := f.app(true, 300, 40)
+	lines := a.sizeHeader()
+	if got := ansi.StringWidth(lines[1]); got != 117 {
+		t.Errorf("PR row width = %d, want 117:\n%s", got, ansi.Strip(lines[1]))
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"image/color"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/blairham/tuikit/table"
 	"github.com/blairham/tuikit/theme"
@@ -13,6 +12,7 @@ import (
 	"github.com/jvinet/kingpin/internal/console"
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/printable"
 )
 
 // The log's columns: the time, who, and the kind's tag, each with the space
@@ -455,39 +455,17 @@ func fitWidth(s string, w int) string {
 	return s + strings.Repeat(" ", w-ansi.StringWidth(s))
 }
 
-// clean is e with what a worker wrote made safe to draw: a control
-// character, which could move the cursor or restyle the screen, is shown as
-// its Unicode picture, and a tab as a space.
+// clean is e with what a worker wrote made safe to draw, since a control
+// character could move the cursor or restyle the screen: a C0 control or DEL
+// is shown as its Unicode picture, a C1 control, which has none, as U+FFFD,
+// and a tab as a space.
 func clean(e harness.Event) harness.Event {
 	e.Text, e.Tool, e.Input = safe(e.Text), safe(e.Tool), safe(e.Input)
 	return e
 }
 
-func safe(s string) string { return shown(s, ' ') }
+func safe(s string) string { return printable.Text(s, ' ') }
 
 // safeTabs is safe, but keeps each tab, for a text that lays its tabs out
 // itself.
-func safeTabs(s string) string { return shown(s, '\t') }
-
-// shown is s with each control character but a newline shown as its
-// picture, and each tab as tab.
-func shown(s string, tab rune) string {
-	if !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != tab }) {
-		return s
-	}
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r == '\n':
-			return r
-		case r == '\t':
-			return tab
-		case r < 0x20:
-			return 0x2400 + r // ␀ to ␟: ESC is ␛
-		case r == 0x7f:
-			return '␡'
-		case unicode.IsControl(r):
-			return '�'
-		}
-		return r
-	}, s)
-}
+func safeTabs(s string) string { return printable.Text(s, '\t') }

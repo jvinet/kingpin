@@ -282,9 +282,10 @@ type ghPR struct {
 }
 
 type ghComment struct {
-	ID   int64  `json:"id"`
-	URL  string `json:"html_url"`
-	Body string `json:"body"`
+	ID   int64     `json:"id"`
+	URL  string    `json:"html_url"`
+	Body string    `json:"body"`
+	At   time.Time `json:"created_at"`
 }
 
 func loadGH() *ghState {
@@ -403,9 +404,80 @@ var (
 	commentsPath = regexp.MustCompile(`^repos/o/r/issues/(\d+)/comments(\?per_page=100)?$`)
 )
 
+// fakeDiscussion answers gh api graphql from $FAKE_STATE/discussion.json,
+// adding kingpin's own comments on the PR as comments of the person's.
+func fakeDiscussion(st *ghState, args []string) int {
+	if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "discussion.err")); err == nil {
+		fmt.Fprint(os.Stderr, string(b))
+		return 1
+	}
+	num := ""
+	for _, a := range args {
+		if v, ok := strings.CutPrefix(a, "number="); ok {
+			num = v
+		}
+	}
+	if st.pr(num) == nil {
+		_, _ = os.Stdout.WriteString("{\"data\":{\"repository\":{\"pullRequest\":null}}}\n")
+		return 0
+	}
+	var nodes map[string][]json.RawMessage
+	if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "discussion.json")); err == nil {
+		_ = json.Unmarshal(b, &nodes)
+	}
+	conn := func(ns []json.RawMessage) map[string]any {
+		if ns == nil {
+			ns = []json.RawMessage{}
+		}
+		return map[string]any{
+			"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""},
+			"nodes":    ns,
+		}
+	}
+	comments := append([]json.RawMessage(nil), nodes["comments"]...)
+	for _, c := range st.Comments[num] {
+		b, _ := json.Marshal(map[string]any{
+			"id": fmt.Sprintf("comment-%d", c.ID), "url": c.URL, "body": c.Body,
+			"isMinimized": false, "authorAssociation": "MEMBER", "viewerDidAuthor": true,
+			"at": c.At, "author": map[string]any{"__typename": "User", "login": "me"},
+		})
+		comments = append(comments, b)
+	}
+	out := json.NewEncoder(os.Stdout)
+	_ = out.Encode(map[string]any{
+		"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{
+			"reviews":                  conn(nodes["reviews"]),
+			"reviewThreads":            conn(nodes["reviewThreads"]),
+			"comments":                 conn(comments),
+			"latestOpinionatedReviews": conn(nodes["latestOpinionatedReviews"]),
+		}}},
+	})
+	return 0
+}
+
+// loggedGHArgs is the gh call as gh.log shows it: a GraphQL call's query is
+// many lines, so it is left out.
+func loggedGHArgs(args []string) []string {
+	if len(args) < 2 || args[0] != "api" || args[1] != "graphql" {
+		return args
+	}
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-f" && i+1 < len(args) && strings.HasPrefix(args[i+1], "query=") {
+			i++
+			continue
+		}
+		if strings.HasPrefix(args[i], "query=") {
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return out
+}
+
 // fakeGH answers the gh calls kingpin makes, for the repository o/r.
 func fakeGH(args []string) int {
-	logTo("gh.log", strings.Join(args, " ")+"\n")
+	logTo("gh.log", strings.Join(loggedGHArgs(args), " ")+"\n")
 	st := loadGH()
 	out := json.NewEncoder(os.Stdout)
 	sub := strings.Join(args[:min(2, len(args))], " ")
@@ -442,11 +514,13 @@ func fakeGH(args []string) int {
 		st.save()
 	case sub == "pr checks":
 		_ = out.Encode([]map[string]string{{"name": "ci", "bucket": "pass", "link": "https://ci.example/1"}})
+	case sub == "api graphql":
+		return fakeDiscussion(st, args)
 	case sub == "api --method":
 		m := commentsPath.FindStringSubmatch(args[3])
 		body, _ := os.ReadFile(strings.TrimPrefix(flagValue(args, "-F"), "body=@"))
 		st.NextID++
-		c := ghComment{ID: st.NextID, URL: fmt.Sprintf("https://github.com/o/r/pull/%s#issuecomment-%d", m[1], st.NextID), Body: string(body)}
+		c := ghComment{ID: st.NextID, URL: fmt.Sprintf("https://github.com/o/r/pull/%s#issuecomment-%d", m[1], st.NextID), Body: string(body), At: time.Now()}
 		st.Comments[m[1]] = append(st.Comments[m[1]], c)
 		st.save()
 		_ = out.Encode(c)

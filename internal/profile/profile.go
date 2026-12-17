@@ -38,6 +38,15 @@ type Config struct {
 	// running a run's loop runs each time the run's state changes (package
 	// notify). It is not part of the run: each loop reads it.
 	Notify []string `yaml:"notify"`
+	// Colleagues names the bots whose comments count as a colleague's. Like
+	// Notify, it is not part of the run: each process reads it as it starts.
+	Colleagues Colleagues `yaml:"colleagues"`
+}
+
+// Colleagues is the colleagues section of the config: the bots whose comments
+// count as a colleague's.
+type Colleagues struct {
+	Bots []string `yaml:"bots"`
 }
 
 // Roles names the profile each role is bound to.
@@ -215,6 +224,11 @@ func Load(path string) (*Config, error) {
 	}
 	if len(c.Notify) > 0 && strings.TrimSpace(c.Notify[0]) == "" {
 		return nil, fmt.Errorf("%s: notify: its first item is the program to run, and it is empty", path)
+	}
+	for _, login := range c.Colleagues.Bots {
+		if strings.TrimSpace(login) == "" {
+			return nil, fmt.Errorf("%s: colleagues.bots: a login in the list is empty", path)
+		}
 	}
 	return &c, nil
 }

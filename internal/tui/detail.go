@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -78,7 +79,7 @@ func (d *detail) resize(w, h int) {
 	first := !d.view.Ready()
 	if w != d.width {
 		d.width = w
-		d.view.ReplaceLines(d.lines(w))
+		d.view.ReplaceLines(unstraddled(d.lines(w), w))
 	}
 	d.view.Resize(w, h)
 	d.rows = h
@@ -89,6 +90,58 @@ func (d *detail) resize(w, h int) {
 		}
 		d.scrollTo(top)
 	}
+}
+
+// unstraddled makes bubbles' viewport soft wrap and the frame measure a line
+// the same way. The soft wrap cuts a plain opened text at fixed multiples of
+// w with ansi.Cut, without moving a wide character to the next row, which
+// makes the row one cell too wide; the frame then wraps it and the header
+// scrolls off.
+//
+// An ASCII character followed by U+FE0F counts as one cell to
+// ansi.DecodeSequence and to ansi.Cut, but as two to ansi.StringWidth, which
+// the frame measures with; the keycap is "1", U+FE0F, U+20E3. On 2026-12-17,
+// a sweep of every code point from U+0080 to U+10FFFF after "a" (also after
+// "1" and "#") found 524 where they disagree: U+FE0F and 523 others,
+// including 436 spacing combining marks, U+0E33, U+0EB3, U+FF9E, U+FF9F, and
+// the skin-tone modifiers U+1F3FB to U+1F3FF. Each in a line of "a", the
+// character and "b" six times then "END", with prefix "", "x", "xy" or "山",
+// soft-wrapped at every width 2 to 13, gave 48 of 25,152 screens a row too
+// wide without unstraddled (all with U+FE0F), and none with it, losing only
+// the U+FE0F it drops. So only U+FE0F needs dropping, and unstraddled drops
+// only U+FE0F. Each line first drops every U+FE0F that follows an ASCII
+// character, then pads with spaces before a wide character that would
+// straddle a fixed multiple of w.
+var asciiFE0F = regexp.MustCompile("([\x00-\x7f])\ufe0f+")
+
+func unstraddled(lines []string, w int) []string {
+	if w < 2 {
+		return lines
+	}
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		l = asciiFE0F.ReplaceAllString(l, "$1")
+		out[i] = l
+		if ansi.StringWidth(l) <= w {
+			continue
+		}
+		var b strings.Builder
+		var state byte
+		at := 0
+		for rest := l; rest != ""; {
+			seq, cells, n, next := ansi.DecodeSequence(rest, state, nil)
+			if cells > 1 && at%w+cells > w {
+				pad := w - at%w
+				b.WriteString(strings.Repeat(" ", pad))
+				at += pad
+			}
+			b.WriteString(seq)
+			at += cells
+			rest, state = rest[n:], next
+		}
+		out[i] = b.String()
+	}
+	return out
 }
 
 // scrollTo shows line at the top of the frame, or as near it as the end of

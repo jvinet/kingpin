@@ -53,9 +53,14 @@ merge (:merge) ◀── ready ◀── review (fresh) ◀── CI checks ◀�
                               fix (lead) ──▶ push ──┘
 ```
 
-When a run ends, kingpin prints the verdict and per-role token/cost breakdown.
-Delegation keeps frontier context and spend on planning and review while the
-sidekick absorbs the bulk of implementation:
+When a run ends, kingpin prints the verdict, an outstanding colleagues line
+when there is one and the run has a PR, and the per-role token/cost breakdown.
+The line gives how many comments from colleagues are unanswered, whose reviews
+request changes (up to two names, then a count), when kingpin read them, and the
+PR's link, for example `kingpin: 2 comments from colleagues are unanswered, and
+carol's review requests changes (read 5m ago): https://github.com/o/r/pull/7`;
+no comment's words are in it. Delegation keeps frontier context and spend on
+planning and review while the sidekick absorbs the bulk of implementation:
 
 ```
 kingpin: ready to merge: https://github.com/acme/payments/pull/418, round 2; 2 briefs to the sidekick
@@ -113,7 +118,8 @@ A run stays in the foreground in a k9s-style TUI: **timeline** on the left
 (grouped by step, brief, and review round, with per-role token/cost usage
 underneath), **events** of the selected item on the right, and an **input line**
 at the bottom. Select a brief to inspect only the sidekick's work on it, or
-round 2 to see that round's review and fix.
+round 2 to see that round's review and fix. The header's PR row counts what
+colleagues wrote that is still unanswered, right of the last review's verdict.
 
 | Key | Action |
 |---|---|
@@ -144,7 +150,7 @@ off a terminal), where `/takeover` and `/cancel` replace the `:` commands.
 | `:round 2`, `:turn 3`, `:brief 1` | Jump directly to a round, turn, or brief |
 | `:takeover` | Open the lead's live session in its own harness until you exit |
 | `:fix [ids\|severity\|none]` | After ready: reopen for findings that did not block (e.g. `:fix R2-F3`, `:fix low`, `:fix`, `:fix none`), an optional extra request, or a base-branch conflict; pushes and re-reviews (`esc` cancels) |
-| `:merge` | After ready: confirm and merge using your GitHub default method, only while HEAD still matches the reviewed commit and has no conflicts. Never bypasses branch protection; deletes a `ship` branch (`watch` prints `gh pr merge` instead) |
+| `:merge` | After ready: first reads what colleagues wrote and names what is unanswered, then asks you to confirm merging by your GitHub default method, only while HEAD still matches the reviewed commit and has no conflicts. Never bypasses branch protection; deletes a `ship` branch (`watch` shows the last count before the `gh pr merge` command) |
 | `:resume [rounds]` | Continue a stopped run in place (`:resume 5` raises `--max-rounds`; at the round limit, bare `:resume` adds 1 round; a queued message goes to the lead's next turn) |
 | `:cancel` / `:q` | Abandon the run / detach and leave the run resumable |
 
@@ -167,6 +173,12 @@ kingpin resume --fix none            # reopen just to merge a conflicted base br
 kingpin cancel                       # abandon a run
 ```
 
+`kingpin status --run <code>` shows a `colleagues` row with the counts and the
+time of the read, such as `2 unanswered · 1 requests changes, read 5m ago`, and
+has no such row before the first read; when the record does not load it shows
+`unknown: <error>`. Every unanswered comment's label, link and words are in the
+`PEERS` event of each verdict, which the view opens whole.
+
 - **Detach vs. cancel:** Detaching (second `Ctrl-C`, `:q`, or closing the
   terminal) keeps the worktree and branch for `kingpin resume`. `kingpin cancel`
   removes the worktree and a `ship` run's local branch unless uncommitted or
@@ -187,9 +199,9 @@ set), or the path in `$KINGPIN_CONFIG`. The file is optional: without it, pass
 fast.
 
 Runs snapshot their profiles, prompt set, and limits at startup, so editing
-`config.yaml` does not alter an in-progress run. `notify` is not part of the
-run snapshot: `resume` re-reads it (and warns and continues without it if the
-file fails to load).
+`config.yaml` does not alter an in-progress run. `notify` and `colleagues` are not
+part of the run snapshot: each process reads them as it starts, so `resume`
+re-reads them (and warns and continues without them if the file fails to load).
 
 ### Profiles
 
@@ -272,6 +284,31 @@ Omitted or `0` values use the default. Durations use Go syntax (`90s`, `5m`,
 `1h30m`). Every limit has a matching CLI flag (`--max-rounds`, etc.) that
 overrides the file for one run or on `kingpin resume` (e.g.
 `kingpin resume --max-rounds 5`).
+
+### Colleagues
+
+kingpin tells you which comments from colleagues on the pull request you have not
+answered. It changes no verdict, and kingpin answers none of them.
+
+A colleague is anyone but you whom GitHub marks as an owner, member or
+collaborator on the comment itself. A bot counts only when `colleagues.bots`
+names its login, in any letter case, with or without `[bot]`. The default is no
+bot:
+
+```yaml
+colleagues:
+  bots: [some-review-bot]
+```
+
+You are the account that `gh` is signed in as. A thread is answered when you have
+the last word in it, or it is resolved. A comment in the conversation and a
+review's summary are answered by any later comment of yours in the conversation.
+A comment kingpin posts, such as a round's review or its verdict, answers nothing:
+it carries kingpin's marker, even though it is posted from your account.
+
+You see it as a `PEERS` line with each verdict, the view's header on the PR row,
+the `:merge` dialog, a `colleagues` row in `kingpin status --run <code>`, and a
+line at exit when something is outstanding.
 
 ### Notify
 

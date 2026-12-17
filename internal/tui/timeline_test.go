@@ -141,6 +141,25 @@ func TestTimelineCutsOffATurnALoopLeft(t *testing.T) {
 	}
 }
 
+// A stretch of colleagues' events is named for them, not left to default to the
+// whole text, and a verdict in the stretch still names it.
+func TestColleaguesStretchLabel(t *testing.T) {
+	tl := newTimeline()
+	tl.add(harness.Event{Kind: flow.KindLoop, Text: "loop started at step review, round 1"})
+	tl.add(harness.Event{Kind: flow.KindColleagues, Step: flow.StepReview, Round: 1, Text: "2 unanswered: C1 bob a.go:1\n\nbody"})
+	g := tl.byKey["round-1"]
+	if g == nil || len(g.rows) != 1 {
+		t.Fatalf("round-1: %+v", g)
+	}
+	if got := tl.stretchLabel(g.rows[0]); got != "colleagues" {
+		t.Errorf("label = %q, want colleagues", got)
+	}
+	tl.add(harness.Event{Kind: flow.KindVerdict, Step: flow.StepReview, Round: 1, Text: "round 1: needs-work (1 finding blocking; checks: 3 pass)"})
+	if got := tl.stretchLabel(g.rows[0]); got != "verdict: needs-work" {
+		t.Errorf("label with verdict = %q, want verdict: needs-work", got)
+	}
+}
+
 // A turn that is stopped, or that fails, says so until a status says more.
 func TestTurnLabels(t *testing.T) {
 	for _, c := range []struct {

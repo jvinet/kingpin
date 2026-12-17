@@ -287,7 +287,7 @@ func (tl *timeline) shown(r *row) bool {
 var salience = []string{
 	flow.KindVerdict, flow.KindEnded, flow.KindStopped, flow.KindReopened, flow.KindMerged, flow.KindQuestions, flow.KindPR,
 	flow.KindChecks, flow.KindPush, flow.KindPaused, flow.KindTakeover, flow.KindSteer,
-	flow.KindAnswers, flow.KindWarning, flow.KindLoop, flow.KindComment, flow.KindInfo, flow.KindStep,
+	flow.KindAnswers, flow.KindColleagues, flow.KindWarning, flow.KindLoop, flow.KindComment, flow.KindInfo, flow.KindStep,
 }
 
 var (
@@ -361,6 +361,8 @@ func (tl *timeline) stretchLabel(r *row) string {
 			return "message to the " + e.Role
 		case flow.KindAnswers:
 			return "answered"
+		case flow.KindColleagues:
+			return "colleagues"
 		case flow.KindLoop:
 			return "loop started"
 		default:

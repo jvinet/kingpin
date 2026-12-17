@@ -5,15 +5,17 @@
 //	issue.md        the issue's title and body
 //	sessions.json   role -> harness session
 //	events.jsonl    every normalized event, and every decision kingpin makes
+//	colleagues.json what colleagues wrote on the PR when kingpin last read it, and each item's number
 //	turns/<n>/      one turn: turn.json, prompt.md, reply.md, stream.jsonl, stderr.log
 //	rounds/<n>/     a round's checks, findings, review comment and fix comment
 //	questions/<n>/  the lead's questions and a person's answers
 //	inbox/          messages, answers and a cancel request from other kingpin processes
 //	loop.lock       held by the process running the loop, for as long as it runs
 //
-// Only the loop writes run.json, sessions.json and events.jsonl. Every other
-// kingpin process reads them, and writes only to inbox/, by renaming a
-// finished file into place, so the loop never reads half a message.
+// Only the loop writes run.json, sessions.json, events.jsonl and
+// colleagues.json. Every other kingpin process reads them, and writes only to
+// inbox/, by renaming a finished file into place, so the loop never reads half
+// a message.
 //
 // Beside the run directories, retired-codes lists the codes of the runs that
 // kingpin prune deleted, which NewCode never draws again.

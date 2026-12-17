@@ -1,0 +1,33 @@
+query($owner: String!, $name: String!, $number: Int!,
+  $reviews: Boolean!, $reviewsAfter: String, $threads: Boolean!, $threadsAfter: String,
+  $comments: Boolean!, $commentsAfter: String, $opinions: Boolean!, $opinionsAfter: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviews(first: 100, after: $reviewsAfter) @include(if: $reviews) {
+        pageInfo { hasNextPage endCursor }
+        nodes { ...review }
+      }
+      reviewThreads(first: 100, after: $threadsAfter) @include(if: $threads) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id isResolved isOutdated path line
+          comments(first: 100) { pageInfo { hasNextPage endCursor } nodes { ...threadComment } }
+        }
+      }
+      comments(first: 100, after: $commentsAfter) @include(if: $comments) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id url body isMinimized authorAssociation viewerDidAuthor at: publishedAt author { __typename login } }
+      }
+      latestOpinionatedReviews(first: 100, after: $opinionsAfter) @include(if: $opinions) {
+        pageInfo { hasNextPage endCursor }
+        nodes { ...review }
+      }
+    }
+  }
+}
+fragment review on PullRequestReview {
+  id url body state isMinimized authorAssociation viewerDidAuthor at: submittedAt author { __typename login }
+}
+fragment threadComment on PullRequestReviewComment {
+  id url body state isMinimized authorAssociation viewerDidAuthor at: publishedAt author { __typename login }
+}

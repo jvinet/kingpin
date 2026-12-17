@@ -20,10 +20,14 @@ import (
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/blairham/tuikit/chrome"
 	"github.com/blairham/tuikit/theme"
 	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/ansi"
 
+	"github.com/jvinet/kingpin/internal/colleagues"
+	"github.com/jvinet/kingpin/internal/console"
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/profile"
@@ -59,6 +63,10 @@ type Options struct {
 	// its loop has returned, for a person who confirmed it. It says what it
 	// did. Nil when the TUI runs no loop.
 	Merge func() (string, error)
+	// Colleagues reads what colleagues wrote on the PR, in the foreground,
+	// before :merge asks. It is set whenever Merge is, and is nil when the
+	// TUI runs no loop.
+	Colleagues func() (colleagues.Record, error)
 }
 
 // Modes of the input line, as the line console has them.
@@ -109,6 +117,11 @@ type (
 		said string
 		err  error
 	}
+	// colleaguesMsg answers the read before :merge asks.
+	colleaguesMsg struct {
+		rec colleagues.Record
+		err error
+	}
 )
 
 // App is the TUI's Bubble Tea model.
@@ -120,18 +133,20 @@ type App struct {
 	chrome chrome.Chrome
 	now    func() time.Time
 
-	tl      *timeline
-	nav     *navPane
-	log     *logPane
-	feed    feed
-	state   *run.State // run.json, as last read
-	loopPID int        // the loop running the run, or 0
+	tl         *timeline
+	nav        *navPane
+	log        *logPane
+	feed       feed
+	state      *run.State        // run.json, as last read
+	colleagues colleagues.Record // colleagues.json, as last read
+	loopPID    int               // the loop running the run, or 0
 
 	input     *inputLine
 	command   *chrome.CommandBar
 	filter    *chrome.FilterBar
 	modal     *chrome.Modal
 	onModal   func() (string, tea.Cmd)
+	modalText func() string // the merge dialog's question, laid out again on resize
 	detail    *detail
 	searching bool // the filter bar searches the detail view
 	focus     int
@@ -146,6 +161,7 @@ type App struct {
 	pending *run.Pending
 	fixing  []string // the findings :fix picked, by their IDs, while the input line asks for a request
 	merging bool     // :merge asked GitHub to merge, and has not heard back
+	reading bool     // :merge is reading colleagues' comments
 	open    []int
 	answers []run.Answer
 	choice  int            // the option an empty answer takes, by its index, or -1
@@ -298,6 +314,9 @@ func (a *App) update(msg tea.Msg) tea.Cmd {
 		return tea.Batch(a.update(msg.m), a.listen())
 	case tea.WindowSizeMsg:
 		a.width, a.height = msg.Width, msg.Height
+		if a.modal.Active() && a.modalText != nil {
+			a.modal.Open(a.modalText(), chrome.ModalOpts{Title: "Confirm", OkLabel: "Merge", CancelLabel: "Cancel", FocusOK: a.modal.OKFocused()})
+		}
 		return nil
 	case tea.ColorProfileMsg:
 		a.st.mono = msg.Profile <= colorprofile.ASCII
@@ -377,6 +396,20 @@ func (a *App) update(msg tea.Msg) tea.Cmd {
 		if !a.loopDone {
 			a.say(chrome.LevelInfo, true, "%s", oneLine(msg.said))
 		}
+		return nil
+	case colleaguesMsg:
+		a.reading = false
+		a.pull()
+		a.loadState()
+		if a.typing || a.command.Active() || a.filter.Active() || a.modal.Active() || a.showHelp {
+			// y answers yes from anywhere in the dialog, so one that opened
+			// while the person types could merge. The help hides the dialog
+			// but not its keys.
+			a.say(chrome.LevelInfo, false, "Colleagues' comments are read: :merge asks again.")
+			return nil
+		}
+		a.say(chrome.LevelInfo, false, "%s", a.outcome())
+		a.openMergeDialog(msg.rec, msg.err)
 		return nil
 	case mergedMsg:
 		a.merging = false
@@ -505,13 +538,16 @@ func (a *App) checkQuestions(live bool) {
 	a.say(chrome.LevelWarn, false, "The lead asks %s: press i to answer them. :takeover lead talks it through.", numbers(a.open))
 }
 
-// loadState reads run.json, whether a loop runs the run, and the messages
-// that wait in inbox/.
+// loadState reads run.json and colleagues.json, whether a loop runs the run,
+// and the messages that wait in inbox/.
 func (a *App) loadState() {
 	if st, err := a.dir.Load(); err == nil {
 		a.state = st
 	} else if a.state == nil {
 		a.state = &run.State{ID: a.dir.ID}
+	}
+	if rec, err := colleagues.Load(a.dir); err == nil {
+		a.colleagues = rec
 	}
 	a.loopPID = a.dir.LoopPID()
 	a.syncQueued()
@@ -1246,6 +1282,7 @@ func (a *App) confirmCancel() {
 
 func (a *App) ask(prompt, ok string, onYes func() (string, tea.Cmd)) {
 	a.onModal = onYes
+	a.modalText = nil
 	a.modal.Open(prompt, chrome.ModalOpts{Title: "Confirm", OkLabel: ok, CancelLabel: "Cancel"})
 }
 
@@ -1298,6 +1335,9 @@ func (a *App) takeoverCommand(role string) (string, tea.Cmd) {
 func (a *App) fixCommand(words []string) (string, tea.Cmd) {
 	if a.merging {
 		return "the merge is under way", nil
+	}
+	if a.reading {
+		return "kingpin is reading the PR's comments for :merge: try again in a moment", nil
 	}
 	if a.loopDone && a.state.Status != run.Ended && a.opts.Resume != nil {
 		return fmt.Sprintf("run %s has not ended, so there is nothing to reopen: %s goes on with it", a.state.Handle(), a.resumeWord()), nil
@@ -1366,14 +1406,96 @@ func (a *App) mergeCommand(words []string) (string, tea.Cmd) {
 		return why, nil
 	}
 	if a.opts.Merge == nil {
+		if a.colleagues.Outstanding() {
+			return fmt.Sprintf("%s, read %s. Merge with: gh pr merge %s --match-head-commit %s",
+				a.colleagues.Short(), console.Since(a.colleagues.At), st.PR.URL, st.Reviewed), nil
+		}
 		return fmt.Sprintf("a merge needs the view that runs the run's loop: gh pr merge %s --match-head-commit %s", st.PR.URL, st.Reviewed), nil
 	}
 	if !a.loopDone {
 		return "the loop has not returned yet: try again in a moment", nil
 	}
-	a.ask(fmt.Sprintf("Merge PR #%d into %s? GitHub merges it only at %s, the commit round %d's review read.",
-		st.PR.Number, st.Base, shortSHA(st.Reviewed), st.Round), "Merge", a.startMerge)
-	return "", nil
+	if a.reading {
+		return "kingpin is reading the PR's comments, and asks next", nil
+	}
+	a.reading = true
+	// The line gives up the keys, as it does when :fix starts: a line that kept
+	// them would hold back the dialog when the read comes in.
+	a.typing = false
+	a.input.blur()
+	a.say(chrome.LevelInfo, false, "Reading colleagues' comments on the PR…")
+	read := a.opts.Colleagues
+	return "", func() tea.Msg {
+		rec, err := read()
+		return colleaguesMsg{rec: rec, err: err}
+	}
+}
+
+// mergeQuestion is the dialog's question about merging the PR; with anyway,
+// it says to merge over colleagues' unanswered comments.
+func (a *App) mergeQuestion(anyway bool) string {
+	st := a.state
+	extra := ""
+	if anyway {
+		extra = " anyway"
+	}
+	return fmt.Sprintf("Merge PR #%d into %s%s? GitHub merges it only at %s, the commit round %d's review read.",
+		st.PR.Number, st.Base, extra, shortSHA(st.Reviewed), st.Round)
+}
+
+// dialogFits reports whether the confirm dialog with prompt fits the screen,
+// measured through the two styles tuikit draws it with.
+func (a *App) dialogFits(prompt string) bool {
+	w := max(min(72, a.width-4), 20)
+	text := lipgloss.NewStyle().Width(w - 4).Align(lipgloss.Center).Render(chrome.WrapText(prompt, w-4))
+	rows := lipgloss.Height(lipgloss.NewStyle().Width(w).Border(lipgloss.RoundedBorder()).Padding(0, 1).Render(text)) + 3
+	_, h := a.chrome.ContentInnerSize(a.width, a.height, false, false, false, true)
+	return rows <= h+2
+}
+
+// mergePrompt is the question the :merge dialog shows, with colleagues'
+// unanswered comments or a failed read in front of it.
+func (a *App) mergePrompt(rec colleagues.Record, err error) string {
+	warning := a.mergeQuestion(true)
+	if err != nil {
+		line, _, _ := strings.Cut(err.Error(), "\n")
+		line = strings.TrimSuffix(safe(line), ".")
+		with := func(e string) string {
+			return fmt.Sprintf("kingpin could not read the PR's reviews: %s. %s", e, warning)
+		}
+		if p := with(line); a.dialogFits(p) {
+			return p
+		}
+		for limit := 400; limit > 0; limit -= 10 {
+			if p := with(ansi.Truncate(line, limit, "…")); a.dialogFits(p) {
+				return p
+			}
+		}
+		return "kingpin could not read the PR's reviews. " + warning
+	}
+	if !rec.Outstanding() {
+		return a.mergeQuestion(false)
+	}
+	best := ""
+	for n := 0; n <= len(rec.Open()); n++ {
+		p := rec.Sentence(n) + ". " + warning
+		if !a.dialogFits(p) {
+			break
+		}
+		best = p
+	}
+	if best == "" {
+		return rec.Short() + ". " + warning
+	}
+	return best
+}
+
+// openMergeDialog asks to merge, naming what colleagues wrote that is still
+// unanswered, or that the read failed.
+func (a *App) openMergeDialog(rec colleagues.Record, err error) {
+	prompt := a.mergePrompt(rec, err)
+	a.ask(prompt, "Merge", a.startMerge)
+	a.modalText = func() string { return a.mergePrompt(rec, err) }
 }
 
 // startMerge merges off the event loop: it asks GitHub, which takes a

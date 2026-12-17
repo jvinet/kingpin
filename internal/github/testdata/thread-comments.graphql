@@ -1,0 +1,10 @@
+query($id: ID!, $after: String) {
+  node(id: $id) {
+    ... on PullRequestReviewThread {
+      comments(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ...threadComment } }
+    }
+  }
+}
+fragment threadComment on PullRequestReviewComment {
+  id url body state isMinimized authorAssociation viewerDidAuthor at: publishedAt author { __typename login }
+}

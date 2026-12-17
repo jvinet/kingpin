@@ -406,6 +406,7 @@ run.json        issue number (none for a local issue), repo, worktree, branch, P
 issue.md        the issue's title and body: fetched from GitHub, or as a person wrote it
 sessions.json   role → harness session ID, and what the session had cost when its last turn finished
 events.jsonl    every normalized event, and every decision kingpin makes
+colleagues.json what colleagues wrote on the PR when kingpin last read it, and each item's number
 turns/<n>/      one turn: its role, prompt.md, reply.md, and the harness's stream as it came
 rounds/<n>/     the checks and any check fixes, findings.json (the commit the review read and the findings the full_reviews rule exempts), the review comment, the fix comment
 questions/<n>/  the lead's questions (questions.json), the answers kingpin took itself in an unattended run (auto.json), and a person's answers (answers.json)
@@ -430,10 +431,10 @@ run, and `--run` with it says that prune deleted the run. A code is unique only
 among the runs under one state directory, so it never goes in the PR. A run made
 before codes has none, and kingpin names it by its ID.
 
-Only the loop writes `run.json`, `sessions.json` and `events.jsonl`, so they need
-no lock of their own. Every other kingpin process reads them, and writes only to
-`inbox/`, by renaming a finished file into place, so the loop never reads half a
-message.
+Only the loop writes `run.json`, `sessions.json`, `events.jsonl` and
+`colleagues.json`, so they need no lock of their own. Every other kingpin
+process reads them, and writes only to `inbox/`, by renaming a finished file
+into place, so the loop never reads half a message.
 
 kingpin fixes a session's ID before its first turn where the harness allows it
 (claude's and pi's `--session-id`), so resuming them never depends on parsing the
@@ -988,6 +989,30 @@ Cancel, so an Enter typed by reflex merges nothing:
 Merge PR #9 into main? GitHub merges it only at def4567890, the commit round 2's review read.
 ```
 
+Before it asks, kingpin reads what colleagues wrote on the PR again, through
+`ReadColleagues`, and its question names what is still unanswered in front of the
+same question:
+
+```
+2 comments from colleagues are unanswered (C1 bob internal/x.go:336, C3 bob's review), and carol's review requests changes. Merge PR #9 into main anyway? GitHub merges it only at def4567890, the commit round 2's review read.
+```
+
+The dialog still offers Merge, with focus on Cancel. It names as many comments as
+fit; when only the sentence that names none (`Sentence(0)`) fits, it shows that,
+and when not even that fits, `Short()` takes its place. A failed read is said in
+one safe line, and the dialog still asks. When it does not fit, the error text is
+cut ten cells at a time, from 400 cells, until it does; when not even ten cells
+of it fit, the dialog leaves the error out and says only that kingpin could not
+read the PR's reviews. tuikit draws the text as one paragraph and wraps it twice,
+once for the text and again for the box, so the view measures through both
+styles. The dialog does not open over something the person is typing, a command,
+a filter or another dialog: `y` answers yes from anywhere in the dialog, so one
+that opened while the person types could merge; the flash says `:merge asks
+again` instead. While kingpin reads the comments, `:fix` and a second `:merge`
+are refused, each with a message saying so. `kingpin watch` runs no loop, so its
+`:merge` text shows the last count before the `gh pr merge` command while
+something is outstanding.
+
 kingpin merges nothing unless each of these holds:
 
 - The run ended on a ready verdict, and kingpin has not recorded a merge of its PR.
@@ -1036,6 +1061,151 @@ records what GitHub did. `kingpin watch` runs no loop, so there `:merge` shows t
 nothing. The line console exits when its loop returns, so after `--plain`, that
 command is the way too.
 
+### Colleagues' comments
+
+kingpin acts on its own reviewer's findings only, but colleagues review on GitHub
+too: a question on a changed line, a comment in the conversation, or a review that
+requests changes. A pull request can be ready by kingpin's review and still have a
+question from a teammate that nobody answered. `internal/colleagues` decides which
+of those comments are unanswered and keeps the record across reads.
+
+The evidence is three pull requests of a private repository that teammates had
+reviewed, read on 2026-12-16. One was merged with a teammate's comment on a line
+never answered and its thread never resolved; that teammate's review was an
+approval with a summary of 1,419 characters. One, which a kingpin run had opened,
+had three reviews that requested changes, from two teammates, with all their
+findings in summaries of 1,077 to 5,027 characters and none on a line; the first
+had been up for 43 hours when the person answered, in two comments in the
+conversation, and GitHub still reported the requests for changes after that. One
+had a review that requested changes, with a summary of 3,736 characters and three
+comments on lines, none answered.
+
+On each, one GraphQL query returned everything, for 1 of the 5,000 points an hour
+GitHub allows. GitHub marked the teammates and the person `MEMBER`; a CI bot's
+comments had an author of type `Bot` and the association `NONE`.
+
+Measured the same day on public pull requests: in 2 of the first 100 threads of a
+236-thread one, the order the comments were published in is not the order they
+were drafted in, which is why kingpin orders by publication.
+`latestOpinionatedReviews` leaves out a review that was dismissed. GitHub gives no
+line for an outdated thread (172 of 172). 1,244 of 4,888 comment bodies had CRLF
+line ends.
+
+**Who counts.** `colleagues.Read` sorts every GitHub remark into the person, a
+colleague, or nobody. An author GitHub no longer has (`Author` nil) is nobody; a
+remark with `Mine` is the person's, before any check on its author type or
+association. A `Bot` is a colleague only when `bots` names its login, whatever its
+association, and otherwise is nobody; names match in any letter case, with or
+without a `[bot]` suffix on either side. A name in `bots` never matches a `User`,
+because anyone could register an ordinary account with an app's login. A bot's
+association does not tell a colleague's bot from a stranger's, so the bots list
+names the ones whose comments count. The list is `colleagues.bots` in the config;
+each process reads it as it starts and it is not in the run's snapshot, so a
+person can name a bot while a run is under way. Among people, `OWNER`, `MEMBER`
+and `COLLABORATOR` are colleagues, and anyone else is nobody.
+
+**What is skipped.** A remark that is minimized, or whose state is `PENDING` or
+`DISMISSED`, counts neither as a question nor as an answer. So does one of the
+person's that `review.Marked` finds: kingpin posts its comments from the person's
+account, so their markers keep them from answering anyone. A colleague's comment
+that carries a marker counts like any other. A thread comment in a draft review is
+`PENDING`, and a `DISMISSED` review no longer stands.
+
+**What is unanswered.** A thread becomes an item once a colleague has a comment in
+it that is not skipped. It is unanswered when it is not resolved and the person's
+last non-skipped comment in it is not after the colleague's last one, so a comment
+in the same second is not an answer. Its author and URL are those of the
+colleague's last comment; its place is `path:line`, or the path alone when GitHub
+gives no line, as it does for an outdated thread; and its text is every
+non-skipped comment by the person and by colleagues, ordered by `At` (a stable
+sort) with the login on a line of its own above the comment. Comments are ordered
+by publication, since they are not always drafted in that order.
+
+A conversation comment is an item for each colleague's comment that is not
+skipped. A review is an item for each colleague's review that is not skipped and
+has a non-blank summary (`Body`). Both are unanswered unless the person's last
+non-skipped comment in the conversation is after them; the person's later review
+does not answer them. A request in `Opinions` stands when its state is
+`CHANGES_REQUESTED` and a colleague wrote it, whatever its minimized flag: only
+who wrote it and that state matter there. Requests are sorted by author so the
+record's wording and `Same` do not depend on GitHub's order.
+
+**IDs.** Every item keeps a number `C1`, `C2`, … across reads, held in the
+record's `IDs` map from GitHub's node ID to the number. Numbers are never reused:
+an item that is gone keeps its number in the map, so a number is never given to
+another item and an item that comes back has its own. An item already in the map
+keeps its number. New items get the next numbers above every number in the map,
+in the order they were written: a thread's is the `At` of its first colleague's
+comment, and a comment's or review's is its own `At`. A stable sort puts threads
+first, then comments, then reviews when times are equal. `Items` holds answered
+ones too, ordered by number, so a later read can show an item that was answered
+between reads.
+
+**The record.** `Record` holds `At`, when GitHub was read (zero when never),
+`Items`, `Requests`, and the `IDs` map. `colleagues.json` in the run directory
+holds it, written atomically through the run directory's `WriteJSON` so a reader
+never sees a half-written file. A missing file is an empty record, since a pull
+request not read yet has nothing to say; a file that does not parse is an error
+that names the file. `Same` compares the items and requests only, treating nil
+and empty alike and ignoring the time and the map, so a caller can tell whether
+what stands has changed between reads.
+
+The text comes from outside and no control character may reach a terminal, so
+`Read` cleans it as it makes the record. A comment's text has `\r\n` turned into
+`\n` first, since comment bodies often have CRLF line ends, then each C0 control
+shown as its picture (ESC is U+241B), DEL as U+2421, and each C1 control as
+U+FFFD, with tabs kept; then it is trimmed at both ends.
+A login, a path and a URL are made one line: a tab is a space and a newline is
+its picture, `U+240A`.
+
+**When kingpin reads.** `readColleagues` reads what colleagues wrote on the PR
+with each round's verdict, after the verdict is logged and before the loop acts
+on it; a resumed loop that computes a verdict again reads again. The second time
+is before `:merge` asks, through `ReadColleagues`: there the event is logged only
+when a read differs from the last record, and leaving the view stops the read.
+The verdict does not depend on the read. A read takes at most a minute, so a `gh`
+that hangs cannot hold the run. A read that fails is a warning, and the last
+record stays, with its time: without the last record, numbers would start again.
+A config that does not load costs a resumed loop the bots as well as the notify
+command. The record is saved before the event is logged, so an ID a person has
+seen is always on disk, and a loop killed between the two gives the item the same
+ID. The event is logged with every verdict while something is outstanding, and
+otherwise only when a read differs from the last record. No worker is given a
+colleague's text. The event is `PEERS` in the console, its line names each
+unanswered item and who requests changes, and the view shows the comments' text
+on `enter`.
+
+**Where it shows.** The view's header shows `Short()` on the PR row with no
+time; it reads `colleagues.json` each time it reads `run.json`, and a file that
+does not load leaves the last count in place. `kingpin status` on a run shows a
+`colleagues` row after `pr`: nothing when the PR was never read, `nothing
+unanswered, read 5m ago` when nothing stands, or `<Short()>, read 5m ago` in
+yellow when something is outstanding, or `unknown: <error>` when the record does
+not load. At exit, after the outcome and before the usage table, a run with
+something outstanding prints one line: the sentence at limit 0, the time of the
+read, and the PR's URL. The `:merge` dialog names the unanswered comments, cut to
+fit, and still offers Merge; `kingpin watch`'s `:merge` text shows `Short()` with
+the time of the read before the `gh pr merge` command. The status row and the exit
+line carry the time of the read because a view can stay open for hours after the
+last read; a record that does not load is silent at exit because each verdict's
+read has already warned, and `kingpin status` says it.
+
+**The words.** The package words the record: `Open` returns the unanswered
+items, `Outstanding` says whether an item is open or a request stands, `Label`
+names an item (`C1 bob internal/x.go:336`, `C2 ann's comment`, `C3 bob's
+review`), `Short` is a one-line count, `Sentence` is a sentence fragment naming
+at most its limit of items, and `Text` is the event's text, whose first line
+names each unanswered item and who requests changes and whose rest holds each
+open item's label, URL and words.
+
+**Accepted limits.** kingpin judges no comment by what it says, so "looks good"
+is unanswered until the person replies, and the person's last word is an answer
+whatever it says. Between two reads the record can be out of date, which is why
+`kingpin status` and the exit line give the time of the read. A reviewer who was
+asked for a review and has not given one is not shown. An outsider's comment is
+not counted or shown. On a pull request someone else opened, its author is a
+colleague like any other.
+
 ### Watching and steering a run
 
 Workers run headless, so no harness interface shows a running turn. A person
@@ -1078,10 +1248,12 @@ Watching:
   round, the last event, whether a loop is running, and for a stopped run the
   reason. The list puts the newest run first, by when each was created, with its
   code. On a terminal, where `watch` colors its lines, a key is dim, a value is
-  plain, and only a run's state is colored, by what it asks of a person: green
-  while all is well (a loop runs it, or it ended ready to merge), yellow when it
-  needs a person (it waits on answers, it stopped, or its loop died), and red when
-  it ended without being ready. The list dims the rows of the runs that ended. A
+  plain, what needs a person is yellow, and what says all is well is green: a
+  run's state is green while all is well (a loop runs it, or it ended ready to
+  merge), yellow when it needs a person (it waits on answers, it stopped, or its
+  loop died), and red when it ended without being ready. The `waiting` row and a
+  `colleagues` row with something outstanding are yellow. The list dims the rows
+  of the runs that ended. A
   long value wraps within the values' column, and a
   session's command, broken between its words, ends each line but its last with
   ` \`, so that its lines still paste as one command.
@@ -1149,13 +1321,17 @@ timeline to choose what that pane shows.
 From top to bottom:
 
 - **The header**: the run's code and kind, then its ID, which a narrow terminal
-  cuts first; the issue, or the PR with the last review's verdict; each role's
-  profile in the role's color, the limits and the prompt set, where the run stands
-  (the running turn and its purpose, the questions it waits on, or how it stopped
-  or ended), and on its Cost line, what the run has cost so far. A row too long
-  for the terminal is cut at its end, so the cost has a row of its own, where 80
-  columns still show it. The keys for what is open are listed on its right, as in
-  k9s.
+  cuts first; the issue, or the PR with the last review's verdict and, right of
+  it, the count of colleagues' comments still unanswered while something is
+  outstanding, in the style of what needs a person; each role's profile in the
+  role's color, the limits and the prompt set, where the run stands (the running
+  turn and its purpose, the questions it waits on, or how it stopped or ended),
+  and on its Cost line, what the run has cost so far. A row too long for the
+  terminal is cut at its end, so the cost has a row of its own, where 80 columns
+  still show it. The PR row is the exception: first the issue goes, then the
+  verdict's end, then the verdict, so 80 columns still show how many comments
+  are unanswered. Nothing shows when nothing is outstanding. The keys for what
+  is open are listed on its right, as in k9s.
 - **The timeline**, on the left: All, a group for each step before the pull
   request (Setup, Clarify, Implement, Publish), and a group for each round. A group
   lists its turns, each with its role, how it ended or the brief it worked on, and
@@ -2174,6 +2350,8 @@ limits:
   checks_settle: 60s
   checks_wait: 30m
 notify: ["/home/you/.tmux/plugins/pigeon/bin/pigeon", "hook", "kingpin"]  # optional
+colleagues:
+  bots: [some-review-bot]  # optional: the bots whose comments count
 ```
 
 ```sh
@@ -2209,8 +2387,9 @@ kingpin ship 123 --lead opus --sidekick deepseek --reviewer fable --prompts stro
 - **The loop, with fake in-process sessions**, under `testing/synctest`, so the
   waits for checks and the stop's grace period run on virtual time. Pipe I/O to a
   subprocess does not block durably, so the adapters stay outside the bubble. The
-  same tests kill the loop at every step, and before and after every push and
-  comment, then check that `kingpin resume` finishes the run with nothing done twice.
+  same tests kill the loop at every step, before and after every push and comment,
+  and after each read of colleagues' comments and after its record is written,
+  then check that `kingpin resume` finishes the run with nothing done twice.
 - **The full-screen view** is tested in two ways. Most tests drive its model
   directly, through `Update` and `View`, on a run directory that a fixture writes
   as the loop does. Every screen the view can open is checked at nine terminal

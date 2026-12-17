@@ -25,6 +25,8 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeGH(os.Args[1:]))
 	case "notify":
 		os.Exit(fakeNotify(os.Args[1:]))
+	case "kingpin":
+		os.Exit(Main(os.Args[1:]))
 	}
 	// Every fake is this binary. Under -race, a process that exits with status
 	// 0 first sleeps 1s for the race detector (atexit_sleep_ms), and those
@@ -202,6 +204,18 @@ func TestShipALocalIssueToReady(t *testing.T) {
 	}
 	if _, err := os.Stat(st.Worktree); !os.IsNotExist(err) {
 		t.Errorf("the worktree %s is still there: %v", st.Worktree, err)
+	}
+	evs, err := dir.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range evs {
+		if e.Kind == flow.KindWarning && strings.HasPrefix(e.Text, "reading colleagues' comments") {
+			t.Errorf("the run warned about reading colleagues' comments: %q", e.Text)
+		}
+	}
+	if _, err := os.Stat(dir.File("colleagues.json")); err != nil {
+		t.Errorf("colleagues.json is not in the run directory: %v", err)
 	}
 	if hasBranch(e.primary, "kingpin/add-the-feature") {
 		t.Error("the local branch is still there, though origin has all its commits")

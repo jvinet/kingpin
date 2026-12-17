@@ -20,7 +20,9 @@ import (
 const (
 	// The header's info panel takes what the shortcuts leave, within these.
 	minInfoWidth = 32
-	maxInfoWidth = 100
+	maxInfoWidth = 120
+	// minVerdict is the fewest cells of a verdict worth drawing: round 2: re…
+	minVerdict = 12
 	// inputRows are the rows of the input line's frame.
 	inputRows = 3
 	// minPaneRows are the fewest rows inside a pane worth drawing.
@@ -316,9 +318,10 @@ func (a *App) inputTitle() string {
 }
 
 // infoLines are the header's lines, for a panel w cells wide: the run, its
-// issue or pull request with the last review's verdict, the roles, the
-// limits, where it stands and what it has cost. Each is cut to one row, which
-// tuikit would otherwise wrap.
+// issue or pull request with the last review's verdict and, while colleagues'
+// comments are outstanding, their count, then the roles, the limits, where it
+// stands and what it has cost. Each is cut to one row, which tuikit would
+// otherwise wrap.
 func (a *App) infoLines(w int) []string {
 	st := a.state
 	room := max(w-3-10, 8) // the panel's inset and gap, and the label
@@ -327,22 +330,26 @@ func (a *App) infoLines(w int) []string {
 	}
 	val := a.st.value.Render
 	what := ""
-	switch {
-	case st.PR != nil && st.Issue != nil && !st.Issue.Local:
-		what = val(fmt.Sprintf("#%d, for issue #%d", st.PR.Number, st.Issue.Number))
-	case st.PR != nil:
-		what = val(fmt.Sprintf("#%d", st.PR.Number))
-	case st.Issue != nil && st.Issue.Local:
-		what = val(safe(st.Issue.Title) + " (local)")
-	case st.Issue != nil:
-		what = val(fmt.Sprintf("#%d %s", st.Issue.Number, safe(st.Issue.Title)))
-	}
-	if v := a.verdict(); v != "" {
-		// A review is of the pull request, so its verdict goes on its row.
-		if what != "" {
-			what += a.st.muted.Render(" · ")
+	if st.PR != nil && a.colleagues.Outstanding() {
+		what = a.prRow(room)
+	} else {
+		switch {
+		case st.PR != nil && st.Issue != nil && !st.Issue.Local:
+			what = val(fmt.Sprintf("#%d, for issue #%d", st.PR.Number, st.Issue.Number))
+		case st.PR != nil:
+			what = val(fmt.Sprintf("#%d", st.PR.Number))
+		case st.Issue != nil && st.Issue.Local:
+			what = val(safe(st.Issue.Title) + " (local)")
+		case st.Issue != nil:
+			what = val(fmt.Sprintf("#%d %s", st.Issue.Number, safe(st.Issue.Title)))
 		}
-		what += v
+		if v := a.verdict(); v != "" {
+			// A review is of the pull request, so its verdict goes on its row.
+			if what != "" {
+				what += a.st.muted.Render(" · ")
+			}
+			what += v
+		}
 	}
 	label := "Issue"
 	if st.PR != nil {
@@ -368,6 +375,40 @@ func (a *App) infoLines(w int) []string {
 		kv("Now", a.standing()),
 		kv("Cost", a.cost()),
 	}
+}
+
+// prRow is the PR row's value while colleagues' comments are outstanding:
+// the count sits right of the verdict, and when the row is too long what
+// stands left of it gives way, so the count stays in view.
+func (a *App) prRow(room int) string {
+	st := a.state
+	val := a.st.value.Render
+	short := fmt.Sprintf("#%d", st.PR.Number)
+	issue := short
+	if st.Issue != nil && !st.Issue.Local {
+		issue = fmt.Sprintf("#%d, for issue #%d", st.PR.Number, st.Issue.Number)
+	}
+	verdict := a.verdict()
+	sep := a.st.muted.Render(" · ")
+	tail := sep + a.st.ask.Render(a.colleagues.Short())
+	left := room - ansi.StringWidth(tail)
+
+	whole := val(issue)
+	base := val(short)
+	if verdict != "" {
+		whole += sep + verdict
+		base += sep + verdict
+	}
+	if ansi.StringWidth(whole) <= left {
+		return whole + tail
+	}
+	if ansi.StringWidth(base) <= left {
+		return base + tail
+	}
+	if left >= ansi.StringWidth(short+" · ")+minVerdict {
+		return ansi.Truncate(base, left, "…") + tail
+	}
+	return val(short) + tail
 }
 
 // standing says where the run stands.

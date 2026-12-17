@@ -12,6 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/jvinet/kingpin/internal/colleagues"
+	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/profile"
 	"github.com/jvinet/kingpin/internal/review"
@@ -626,6 +628,30 @@ func TestKillAtEveryPoint(t *testing.T) {
 			{Path: "a.go", Line: 7, What: "the branch for an empty list", Finding: 1},
 		}}
 		w.repo.blame = map[string]string{"a.go:7": sha("feat: the sidekick's part")}
+		start := time.Now()
+		bob := discussionRemark("bob", "bob", start.Add(-2*time.Hour))
+		bob.Body = "bob's comment"
+		bob.State = "SUBMITTED"
+		ann := discussionRemark("ann", "ann", start.Add(-time.Hour))
+		ann.Body = "ann's comment"
+		carol := discussionRemark("carol", "carol", start.Add(-3*time.Hour))
+		carol.Body = "carol's comment"
+		w.gh.discussion = github.Discussion{
+			Threads:  []github.Thread{{ID: "bob", Path: "a.go", Line: 1, Comments: []github.Remark{bob}}},
+			Comments: []github.Remark{ann},
+		}
+		carolAdded := false
+		w.gh.onDiscuss = func(context.Context) error {
+			if w.gh.markers()["round=2 kind=review"] > 0 {
+				w.gh.mu.Lock()
+				if !carolAdded {
+					w.gh.discussion.Comments = append(w.gh.discussion.Comments, carol)
+					carolAdded = true
+				}
+				w.gh.mu.Unlock()
+			}
+			return nil
+		}
 		return w.newRun(func(st *run.State) {
 			withSidekick(st)
 			st.Unattended = true
@@ -649,6 +675,16 @@ func TestKillAtEveryPoint(t *testing.T) {
 		}
 		if !hasVerdictContaining(t, d, "1 not blocking after --full-reviews 1") {
 			t.Fatal("baseline: no verdict event says 1 not blocking after --full-reviews 1")
+		}
+		rec, err := colleagues.Load(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rec.IDs) != 3 || rec.IDs["bob"] != 1 || rec.IDs["ann"] != 2 || rec.IDs["carol"] != 3 {
+			t.Fatalf("baseline: colleagues IDs = %v, want bob 1, ann 2, carol 3", rec.IDs)
+		}
+		if w.gh.discussions != 2 {
+			t.Fatalf("baseline: %d discussions, want 2", w.gh.discussions)
 		}
 		baseline = w
 	})
@@ -709,6 +745,31 @@ func TestKillAtEveryPoint(t *testing.T) {
 				}
 				if !hasVerdictContaining(t, d, "1 not blocking after --full-reviews 1") {
 					t.Errorf("after a crash at %s: no verdict event says 1 not blocking after --full-reviews 1", crashed)
+				}
+				rec, err := colleagues.Load(d)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(rec.IDs) != 3 || rec.IDs["bob"] != 1 || rec.IDs["ann"] != 2 || rec.IDs["carol"] != 3 {
+					t.Errorf("after a crash at %s: colleagues IDs = %v, want bob 1, ann 2, carol 3", crashed, rec.IDs)
+				}
+				ces := eventsOf(t, d, KindColleagues)
+				if len(ces) == 0 {
+					t.Errorf("after a crash at %s: no colleagues event", crashed)
+				} else {
+					last := ces[len(ces)-1].Text
+					for _, want := range []string{"C1 bob a.go:1", "C2 ann's comment", "C3 carol's comment"} {
+						if !strings.Contains(last, want) {
+							t.Errorf("after a crash at %s: last colleagues event lacks %q:\n%s", crashed, want, last)
+						}
+					}
+				}
+				wantDiscussions := baseline.gh.discussions
+				if strings.HasPrefix(crashed, "colleagues:") {
+					wantDiscussions++
+				}
+				if w.gh.discussions != wantDiscussions {
+					t.Errorf("after a crash at %s: %d discussions, want %d", crashed, w.gh.discussions, wantDiscussions)
 				}
 			})
 		})

@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/profile"
 )
@@ -53,6 +55,26 @@ func TestAToolCallShowsItsCommandWhole(t *testing.T) {
 	} {
 		if !strings.Contains(raw, a.st.t.On(c).Render(word)) {
 			t.Errorf("%q is not colored %v", word, c)
+		}
+	}
+}
+
+// A colleagues' event opens every line of its text on enter: each item's URL
+// and the comments' words included.
+func TestColleaguesEventShowsEveryLine(t *testing.T) {
+	f := newFixture(t).running()
+	text := "2 unanswered: C1 bob internal/x.go:336, C2 ann's comment; carol requests changes\n\n" +
+		"C1 bob internal/x.go:336\nhttps://github.com/o/r/pull/9#discussion_r1\n\nplease fix the nil check\n\n" +
+		"C2 ann's comment\nhttps://github.com/o/r/pull/9#issuecomment-2\n\nlooks good to me"
+	f.log(harness.Event{Kind: flow.KindColleagues, Text: text})
+	a := f.app(true, 160, 50)
+	_, shown := enterOnLast(t, a)
+	for _, want := range []string{
+		"C1 bob internal/x.go:336", "https://github.com/o/r/pull/9#discussion_r1", "please fix the nil check",
+		"C2 ann's comment", "https://github.com/o/r/pull/9#issuecomment-2", "looks good to me",
+	} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("the detail lacks %q:\n%s", want, shown)
 		}
 	}
 }
@@ -198,5 +220,39 @@ func TestSearchingColoredCode(t *testing.T) {
 	press(a, "enter")
 	if got := ansi.Strip(a.detailTitle()); !strings.HasSuffix(got, "</echo> 1/2") {
 		t.Errorf("title %q", got)
+	}
+}
+
+// unstraddled pads before a wide character that would straddle a fixed
+// multiple of the width, leaving every other line, including styled ones,
+// as it is.
+func TestUnstraddled(t *testing.T) {
+	long := strings.Repeat("a", 20)
+	cases := []struct {
+		name string
+		in   []string
+		w    int
+		want []string
+	}{
+		{name: "wide straddles", in: []string{"abc山d"}, w: 4, want: []string{"abc 山d"}},
+		{name: "second wide after a pad", in: []string{"abc山de山"}, w: 4, want: []string{"abc 山de山"}},
+		{name: "wide ends at edge", in: []string{"ab山x"}, w: 4, want: []string{"ab山x"}},
+		{name: "line fits", in: []string{"abc"}, w: 4, want: []string{"abc"}},
+		{name: "long ascii", in: []string{long}, w: 4, want: []string{long}},
+		{name: "styled", in: []string{"\x1b[31mabc山d\x1b[0m"}, w: 4, want: []string{"\x1b[31mabc 山d\x1b[0m"}},
+		{name: "emoji cluster", in: []string{"a👩‍💻b"}, w: 2, want: []string{"a 👩‍💻b"}},
+		{name: "keycap", in: []string{"a1\ufe0f\u20e3b"}, w: 4, want: []string{"a1\u20e3b"}},
+		{name: "ascii variation selector", in: []string{"ab#\ufe0fcd"}, w: 4, want: []string{"ab#cd"}},
+		{name: "non-ascii keeps variation selector", in: []string{"a\u2764\ufe0fb"}, w: 4, want: []string{"a\u2764\ufe0fb"}},
+		{name: "keycap line fits", in: []string{"1\ufe0f\u20e3"}, w: 8, want: []string{"1\u20e3"}},
+		{name: "width one", in: []string{"abc山d"}, w: 1, want: []string{"abc山d"}},
+		{name: "width zero", in: []string{"abc山d"}, w: 0, want: []string{"abc山d"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := unstraddled(c.in, c.w); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("unstraddled(%q, %d) = %q, want %q", c.in, c.w, got, c.want)
+			}
+		})
 	}
 }
