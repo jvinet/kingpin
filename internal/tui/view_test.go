@@ -689,3 +689,61 @@ func TestTheSpinnerIsNeverDimmed(t *testing.T) {
 		}
 	}
 }
+
+// A pull request from a local issue shows only its number, with and without
+// colleagues' comments waiting.
+func TestTheHeaderShowsAPullRequestForALocalIssue(t *testing.T) {
+	f := newFixture(t).shipRun()
+	f.st.Issue.Local = true
+	f.st.Issue.URL = ""
+	f.save()
+	a := f.app(true, 160, 40)
+	if got, want := ansi.Strip(a.sizeHeader()[1]), "PR:       #9 · round 2: ready-to-merge, 0 blocking"; got != want {
+		t.Errorf("row = %q, want %q", got, want)
+	}
+	saveColleagues(t, f, outstandingColleagues())
+	a = f.app(true, 160, 40)
+	if got, want := ansi.Strip(a.sizeHeader()[1]), "PR:       #9 · round 2: ready-to-merge, 0 blocking · 2 unanswered · 1 requests changes"; got != want {
+		t.Errorf("row = %q, want %q", got, want)
+	}
+}
+
+// A pull request with no issue shows only its number, with and without
+// colleagues' comments waiting.
+func TestTheHeaderShowsAPullRequestWithoutAnIssue(t *testing.T) {
+	f := newFixture(t).shipRun()
+	f.st.Issue = nil
+	f.save()
+	a := f.app(true, 160, 40)
+	if got, want := ansi.Strip(a.sizeHeader()[1]), "PR:       #9 · round 2: ready-to-merge, 0 blocking"; got != want {
+		t.Errorf("row = %q, want %q", got, want)
+	}
+	saveColleagues(t, f, outstandingColleagues())
+	a = f.app(true, 160, 40)
+	if got, want := ansi.Strip(a.sizeHeader()[1]), "PR:       #9 · round 2: ready-to-merge, 0 blocking · 2 unanswered · 1 requests changes"; got != want {
+		t.Errorf("row = %q, want %q", got, want)
+	}
+}
+
+// A local issue shows its title and "(local)".
+func TestTheHeaderShowsALocalIssue(t *testing.T) {
+	f := newFixture(t)
+	f.st.Issue.Local = true
+	f.st.Issue.URL = ""
+	f.save()
+	a := f.app(true, 160, 40)
+	if got, want := ansi.Strip(a.sizeHeader()[1]), "Issue:    Fix the login (local)"; got != want {
+		t.Errorf("row = %q, want %q", got, want)
+	}
+}
+
+// A run with neither an issue nor a PR draws an empty issue row.
+func TestTheHeaderWithoutAnIssueOrPR(t *testing.T) {
+	f := newFixture(t)
+	f.st.Issue, f.st.PR = nil, nil
+	f.save()
+	a := f.app(true, 160, 40)
+	if got := ansi.Strip(a.sizeHeader()[1]); !strings.HasPrefix(got, "Issue:") {
+		t.Errorf("row = %q", got)
+	}
+}

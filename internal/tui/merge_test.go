@@ -625,3 +625,37 @@ func TestMergeWatchShowsColleaguesCount(t *testing.T) {
 		})
 	}
 }
+
+// A failed read whose error starts with a newline still takes only its first
+// line, which is empty.
+func TestMergeReadsColleaguesErrorStartingWithNewline(t *testing.T) {
+	m := mergeApp(t, nil)
+	m.readErr = errors.New("\nsecond line")
+	a := m.app
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	a.Update(loopDoneMsg{})
+	mergeColonAndRead(t, a)
+	want := "kingpin could not read the PR's reviews: . Merge PR #9 into main anyway? GitHub merges it only at def4567890, the commit round 2's review read."
+	if got := a.modal.Prompt(); got != want {
+		t.Errorf("prompt = %q, want %q", got, want)
+	}
+}
+
+// When not even a ten-cell cut of the error fits, the dialog leaves the error
+// out rather than taking the loop's empty zero-cell cut.
+func TestMergeLeavesOutAnErrorWhenNoCutFits(t *testing.T) {
+	m := mergeApp(t, nil)
+	m.f.st.Base = strings.Repeat("b", 80)
+	m.f.save()
+	m.app.Update(tickMsg{})
+	m.readErr = errors.New("gh api graphql: exit status 1: " + strings.Repeat("word ", 100))
+	a := m.app
+	a.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
+	a.Update(loopDoneMsg{})
+	mergeColonAndRead(t, a)
+	want := "kingpin could not read the PR's reviews. Merge PR #9 into " + strings.Repeat("b", 80) +
+		" anyway? GitHub merges it only at def4567890, the commit round 2's review read."
+	if got := a.modal.Prompt(); got != want {
+		t.Errorf("prompt:\n got %q\nwant %q", got, want)
+	}
+}
