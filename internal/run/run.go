@@ -229,6 +229,12 @@ type State struct {
 	// as kingpin fetched it from origin, while the fix that merges it in is
 	// still to be pushed. The lead answers for it as the item "conflict".
 	Conflict string `json:"conflict,omitempty"`
+	// Reopened is the ready review that a person last reopened the run after:
+	// its round, and the commit it read. Every review since covers the change
+	// since that commit. A later reopen replaces it. It is nil in a run that
+	// was never reopened, and in one last reopened by a kingpin that did not
+	// record it.
+	Reopened *review.Ready `json:"reopened,omitempty"`
 	// Merged is the merge of the run's PR, once a person merged it with
 	// :merge in the view after a ready verdict, or :merge found it merged.
 	// The run has ended, and stays ended: nothing reopens it.
