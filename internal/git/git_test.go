@@ -669,3 +669,402 @@ func TestNumstat(t *testing.T) {
 		})
 	}
 }
+
+func TestOriginURLs(t *testing.T) {
+	ctx := context.Background()
+	isolate(t)
+
+	t.Run("no remote", func(t *testing.T) {
+		dir := t.TempDir()
+		run(t, dir, "init", "--quiet", "-b", "main")
+		configured, effective, err := (Repo{Dir: dir}).OriginURLs(ctx)
+		if configured != "" || effective != "" || err != nil {
+			t.Errorf(`OriginURLs with no remote = %q, %q, %v; want "", "", nil`, configured, effective, err)
+		}
+	})
+
+	t.Run("insteadOf", func(t *testing.T) {
+		primary := origin(t)
+		bare := filepath.Join(filepath.Dir(primary), "origin.git")
+		const github = "https://github.com/acme/payments.git"
+		run(t, primary, "config", "remote.origin.url", github)
+		run(t, primary, "config", "url."+bare+".insteadOf", github)
+		configured, effective, err := (Repo{Dir: primary}).OriginURLs(ctx)
+		if err != nil || configured != github || effective != bare {
+			t.Fatalf("OriginURLs = %q, %q, %v; want %q, %q", configured, effective, err, github, bare)
+		}
+		head := run(t, primary, "rev-parse", "HEAD")
+		if err := (Repo{Dir: primary}).PushCommit(ctx, head, "probe"); err != nil {
+			t.Fatal(err)
+		}
+		if got := run(t, primary, "--git-dir", bare, "rev-parse", "probe"); got != head {
+			t.Errorf("origin's probe = %q; want %q", got, head)
+		}
+	})
+
+	t.Run("plain clone", func(t *testing.T) {
+		primary := origin(t)
+		bare := filepath.Join(filepath.Dir(primary), "origin.git")
+		configured, effective, err := (Repo{Dir: primary}).OriginURLs(ctx)
+		if err != nil || configured != bare || effective != bare {
+			t.Errorf("OriginURLs = %q, %q, %v; want %q, %q", configured, effective, err, bare, bare)
+		}
+	})
+
+	t.Run("config fails", func(t *testing.T) {
+		dir := t.TempDir()
+		script := "#!/bin/sh\necho \"fatal: bad config\" >&2\nexit 2\n"
+		if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if configured, effective, err := (Repo{Dir: t.TempDir()}).OriginURLs(ctx); err == nil {
+			t.Errorf("OriginURLs = %q, %q, nil; want an error", configured, effective)
+		}
+	})
+
+	t.Run("remote get-url fails", func(t *testing.T) {
+		dir := t.TempDir()
+		script := "#!/bin/sh\n" +
+			"for arg in \"$@\"; do\n" +
+			"  if [ \"$arg\" = config ]; then\n" +
+			"    echo 'https://github.com/acme/payments.git'\n" +
+			"    exit 0\n" +
+			"  fi\n" +
+			"  if [ \"$arg\" = remote ]; then\n" +
+			"    echo \"fatal: no such remote 'origin'\" >&2\n" +
+			"    exit 2\n" +
+			"  fi\n" +
+			"done\n" +
+			"exit 0\n"
+		if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if configured, effective, err := (Repo{Dir: t.TempDir()}).OriginURLs(ctx); err == nil {
+			t.Errorf("OriginURLs = %q, %q, nil; want an error", configured, effective)
+		}
+	})
+
+	t.Run("canceled context", func(t *testing.T) {
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		if configured, effective, err := (Repo{Dir: t.TempDir()}).OriginURLs(cctx); err == nil {
+			t.Errorf("OriginURLs with a canceled context = %q, %q, nil; want an error", configured, effective)
+		}
+	})
+}
+
+func TestRemoteHead(t *testing.T) {
+	ctx := context.Background()
+	isolate(t)
+	base := t.TempDir()
+	bare := filepath.Join(base, "origin.git")
+	run(t, base, "init", "--quiet", "--bare", "-b", "trunk", bare)
+	clone := filepath.Join(base, "clone")
+	run(t, base, "clone", "--quiet", bare, clone)
+	commit(t, clone, "a.txt", "init")
+	run(t, clone, "push", "--quiet", "origin", "trunk")
+	r := Repo{Dir: clone}
+
+	t.Run("symbolic ref deleted", func(t *testing.T) {
+		run(t, clone, "remote", "set-head", "origin", "-d")
+		if err := exec.Command("git", "-C", clone, "symbolic-ref", "refs/remotes/origin/HEAD").Run(); err == nil {
+			t.Fatal("origin/HEAD still points at a branch after set-head -d")
+		}
+		branch, err := r.RemoteHead(ctx)
+		if err != nil || branch != "trunk" {
+			t.Errorf("RemoteHead = %q, %v; want trunk, nil", branch, err)
+		}
+	})
+
+	t.Run("detached", func(t *testing.T) {
+		sha := run(t, clone, "rev-parse", "trunk")
+		run(t, base, "--git-dir", bare, "update-ref", "--no-deref", "HEAD", sha)
+		branch, err := r.RemoteHead(ctx)
+		if err != nil || branch != "" {
+			t.Errorf(`RemoteHead = %q, %v; want "", nil`, branch, err)
+		}
+	})
+
+	t.Run("no origin", func(t *testing.T) {
+		dir := t.TempDir()
+		run(t, dir, "init", "--quiet", "-b", "main")
+		if branch, err := (Repo{Dir: dir}).RemoteHead(ctx); err == nil {
+			t.Errorf(`RemoteHead with no origin = %q, nil; want an error`, branch)
+		}
+	})
+}
+
+func TestMergeTree(t *testing.T) {
+	ctx := context.Background()
+	isolate(t)
+	write := func(t *testing.T, dir, name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	initRepo := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		run(t, dir, "init", "--quiet", "-b", "main")
+		write(t, dir, "a.txt", "one\ntwo\nthree\n")
+		write(t, dir, "b.txt", "b\n")
+		run(t, dir, "add", "a.txt", "b.txt")
+		run(t, dir, "commit", "--quiet", "-m", "init")
+		return dir
+	}
+
+	t.Run("clean", func(t *testing.T) {
+		dir := initRepo(t)
+		run(t, dir, "checkout", "--quiet", "-b", "change-a", "main")
+		write(t, dir, "a.txt", "ONE\ntwo\nthree\n")
+		run(t, dir, "add", "a.txt")
+		run(t, dir, "commit", "--quiet", "-m", "change a")
+		run(t, dir, "checkout", "--quiet", "main")
+		run(t, dir, "checkout", "--quiet", "-b", "change-b", "main")
+		write(t, dir, "b.txt", "B\n")
+		run(t, dir, "add", "b.txt")
+		run(t, dir, "commit", "--quiet", "-m", "change b")
+		tree, clean, err := (Repo{Dir: dir}).MergeTree(ctx, "change-a", "change-b")
+		if err != nil || !clean || !isObjectID(tree) {
+			t.Errorf("MergeTree(change-a, change-b) = %q, %v, %v; want a clean object ID", tree, clean, err)
+		}
+	})
+
+	t.Run("conflict", func(t *testing.T) {
+		dir := initRepo(t)
+		run(t, dir, "checkout", "--quiet", "-b", "one", "main")
+		write(t, dir, "a.txt", "ONE\ntwo\nthree\n")
+		run(t, dir, "add", "a.txt")
+		run(t, dir, "commit", "--quiet", "-m", "one")
+		run(t, dir, "checkout", "--quiet", "main")
+		run(t, dir, "checkout", "--quiet", "-b", "two", "main")
+		write(t, dir, "a.txt", "1\ntwo\nthree\n")
+		run(t, dir, "add", "a.txt")
+		run(t, dir, "commit", "--quiet", "-m", "two")
+		tree, clean, err := (Repo{Dir: dir}).MergeTree(ctx, "one", "two")
+		if err != nil || clean || !isObjectID(tree) {
+			t.Errorf("MergeTree(one, two) = %q, %v, %v; want a conflicted object ID", tree, clean, err)
+		}
+	})
+
+	t.Run("unknown head", func(t *testing.T) {
+		dir := initRepo(t)
+		tree, clean, err := (Repo{Dir: dir}).MergeTree(ctx, "main", "nosuch")
+		if err == nil || clean || tree != "" || !strings.Contains(err.Error(), "nosuch") {
+			t.Errorf(`MergeTree(main, nosuch) = %q, %v, %v; want "", false, and an error naming nosuch`, tree, clean, err)
+			return
+		}
+		var ge *Error
+		if !errors.As(err, &ge) {
+			t.Errorf("error %v is not a *Error from git", err)
+		} else if !strings.Contains(ge.Stderr, "nosuch") {
+			t.Errorf("the *Error carries stderr %q; want git's message naming nosuch", ge.Stderr)
+		}
+	})
+
+	t.Run("unrelated histories", func(t *testing.T) {
+		dir := initRepo(t)
+		run(t, dir, "checkout", "--quiet", "--orphan", "other")
+		run(t, dir, "commit", "--quiet", "-m", "orphan")
+		tree, clean, err := (Repo{Dir: dir}).MergeTree(ctx, "main", "other")
+		if err == nil || clean || tree != "" {
+			t.Errorf(`MergeTree(main, other) = %q, %v, %v; want "", false, and an error`, tree, clean, err)
+		}
+	})
+
+	t.Run("canceled context", func(t *testing.T) {
+		dir := initRepo(t)
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		tree, clean, err := (Repo{Dir: dir}).MergeTree(cctx, "main", "main")
+		if err == nil || clean || tree != "" {
+			t.Errorf(`MergeTree with a canceled context = %q, %v, %v; want "", false, and an error`, tree, clean, err)
+		}
+	})
+}
+
+func TestCanWriteTree(t *testing.T) {
+	ctx := context.Background()
+	isolate(t)
+
+	t.Run("real git", func(t *testing.T) {
+		primary := origin(t)
+		if err := (Repo{Dir: primary}).CanWriteTree(ctx); err != nil {
+			t.Errorf("CanWriteTree = %v; want nil", err)
+		}
+	})
+
+	t.Run("old git", func(t *testing.T) {
+		dir := t.TempDir()
+		script := "#!/bin/sh\n" +
+			"for arg in \"$@\"; do\n" +
+			"  if [ \"$arg\" = version ]; then\n" +
+			"    echo 'git version 2.37.0'\n" +
+			"    exit 0\n" +
+			"  fi\n" +
+			"  if [ \"$arg\" = merge-tree ]; then\n" +
+			"    echo \"error: unknown option 'write-tree'\" >&2\n" +
+			"    exit 129\n" +
+			"  fi\n" +
+			"done\n" +
+			"exit 0\n"
+		if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		err := (Repo{Dir: t.TempDir()}).CanWriteTree(ctx)
+		if err == nil || !strings.Contains(err.Error(), "git version 2.37.0") || !strings.Contains(err.Error(), "unknown option 'write-tree'") {
+			t.Errorf("CanWriteTree with an old git = %v; want an error naming the version and write-tree", err)
+		}
+	})
+
+	t.Run("version fails", func(t *testing.T) {
+		dir := t.TempDir()
+		script := "#!/bin/sh\necho \"fatal: nope\" >&2\nexit 1\n"
+		if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		err := (Repo{Dir: t.TempDir()}).CanWriteTree(ctx)
+		if err == nil || !strings.Contains(err.Error(), "git (version unknown)") {
+			t.Errorf("CanWriteTree with a failing git version = %v; want an error naming git (version unknown)", err)
+		}
+	})
+}
+
+func TestDiffFiles(t *testing.T) {
+	ctx := context.Background()
+	primary := origin(t)
+	commit(t, primary, "c.txt", "c")
+	run(t, primary, "checkout", "--quiet", "-b", "change")
+	run(t, primary, "mv", "a.txt", "renamed.txt")
+	if err := os.WriteFile(filepath.Join(primary, "c.txt"), []byte("c\nc2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(primary, "bin.dat"), []byte{0, 1, 2, 0}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, primary, "add", "c.txt", "bin.dat")
+	run(t, primary, "commit", "--quiet", "-m", "rename, change and binary")
+	got, err := (Repo{Dir: primary}).DiffFiles(ctx, "main", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []review.File{
+		{Path: "bin.dat", Additions: 0, Deletions: 0},
+		{Path: "c.txt", Additions: 1, Deletions: 0},
+		{Path: "renamed.txt", Additions: 0, Deletions: 0},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("DiffFiles(main, HEAD) = %+v; want %+v", got, want)
+	}
+	if _, err := (Repo{Dir: primary}).DiffFiles(ctx, "nosuch", "HEAD"); err == nil {
+		t.Error("DiffFiles with an unknown base returned no error")
+	}
+
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho garbage\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if got, err := (Repo{Dir: t.TempDir()}).DiffFiles(ctx, "main", "HEAD"); err == nil || got != nil {
+		t.Errorf("DiffFiles with bad numstat output = %+v, %v; want nil and an error", got, err)
+	}
+}
+
+func TestCommitTreeAndPushCommit(t *testing.T) {
+	ctx := context.Background()
+	primary := origin(t)
+	p := Repo{Dir: primary}
+	bare := filepath.Join(filepath.Dir(primary), "origin.git")
+
+	run(t, primary, "checkout", "--quiet", "-b", "feature")
+	feature := commit(t, primary, "feature.txt", "feature")
+	run(t, primary, "checkout", "--quiet", "main")
+	run(t, primary, "checkout", "--quiet", "-b", "other")
+	other := commit(t, primary, "other.txt", "other")
+
+	if err := p.PushCommit(ctx, other, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Fetch(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	base := run(t, primary, "rev-parse", "origin/main")
+	if base != other {
+		t.Fatalf("origin/main = %q; want %q", base, other)
+	}
+
+	tree, clean, err := p.MergeTree(ctx, "origin/main", "feature")
+	if err != nil || !clean {
+		t.Fatalf("MergeTree(origin/main, feature) = %q, %v, %v; want a clean merge", tree, clean, err)
+	}
+	const msg = "Merge branch 'feature' into main\n\nAdd the feature"
+	mergeCommit, err := p.CommitTree(ctx, tree, msg, "origin/main", "feature")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parents := strings.Fields(run(t, primary, "rev-list", "--parents", "-n", "1", mergeCommit))
+	if len(parents) != 3 || parents[0] != mergeCommit || parents[1] != base || parents[2] != feature {
+		t.Errorf("rev-list --parents = %v; want %q %q %q", parents, mergeCommit, base, feature)
+	}
+	if body := run(t, primary, "log", "-1", "--format=%B", mergeCommit); body != msg {
+		t.Errorf("commit body = %q; want %q", body, msg)
+	}
+	if err := p.PushCommit(ctx, mergeCommit, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, primary, "--git-dir", bare, "rev-parse", "refs/heads/main"); got != mergeCommit {
+		t.Errorf("origin's main = %q; want %q", got, mergeCommit)
+	}
+
+	run(t, primary, "checkout", "--quiet", "-b", "feature2", base)
+	commit(t, primary, "feature2.txt", "feature2")
+	tree2, clean, err := p.MergeTree(ctx, base, "feature2")
+	if err != nil || !clean {
+		t.Fatalf("MergeTree(base, feature2) = %q, %v, %v; want a clean merge", tree2, clean, err)
+	}
+	mergeCommit2, err := p.CommitTree(ctx, tree2, "Merge branch 'feature2' into main\n\nAdd feature2", base, "feature2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.PushCommit(ctx, mergeCommit2, "main"); err == nil {
+		t.Fatal("PushCommit of a non-fast-forward merge succeeded")
+	}
+	if got := run(t, primary, "--git-dir", bare, "rev-parse", "refs/heads/main"); got != mergeCommit {
+		t.Errorf("origin's main after the rejected push = %q; want %q", got, mergeCommit)
+	}
+	if _, err := p.CommitTree(ctx, "nosuch", "msg", base); err == nil {
+		t.Error("CommitTree with an unknown tree returned no error")
+	}
+}
+
+func TestDeleteRemoteBranch(t *testing.T) {
+	ctx := context.Background()
+	primary := origin(t)
+	p := Repo{Dir: primary}
+	bare := filepath.Join(filepath.Dir(primary), "origin.git")
+
+	run(t, primary, "checkout", "--quiet", "-b", "kingpin/x")
+	x := commit(t, primary, "x.txt", "x")
+	if err := p.PushCommit(ctx, x, "kingpin/x"); err != nil {
+		t.Fatal(err)
+	}
+	other := run(t, primary, "rev-parse", "main")
+	if err := p.DeleteRemoteBranch(ctx, "kingpin/x", other); err == nil {
+		t.Fatal("DeleteRemoteBranch with the wrong commit succeeded")
+	}
+	if got := run(t, primary, "--git-dir", bare, "rev-parse", "refs/heads/kingpin/x"); got != x {
+		t.Errorf("origin's kingpin/x = %q; want %q", got, x)
+	}
+	if err := p.DeleteRemoteBranch(ctx, "kingpin/x", x); err != nil {
+		t.Fatal(err)
+	}
+	if got := run(t, primary, "--git-dir", bare, "branch", "--list", "kingpin/x"); got != "" {
+		t.Errorf("origin still lists kingpin/x: %q", got)
+	}
+}
