@@ -264,3 +264,23 @@ func TestByteSize(t *testing.T) {
 		}
 	}
 }
+
+// Pruning an ended ready branch run that was not merged prints how to delete
+// its branch on origin; a merged branch run prints no such note.
+func TestPruneBranchRunNote(t *testing.T) {
+	p := newPruneEnv(t)
+	p.add(&run.State{ID: "r-branch", Code: "BRCH", Kind: run.KindShip, Status: run.Ended, Ready: true,
+		Publish: run.PublishBranch, Branch: "kingpin/x", Pushed: "abc"}, 2*week)
+	p.add(&run.State{ID: "r-merged", Code: "MRGD", Kind: run.KindShip, Status: run.Ended, Ready: true,
+		Publish: run.PublishBranch, Branch: "kingpin/y", Pushed: "def",
+		Merged: &run.Merge{At: time.Now(), Base: "main", Commit: "123", Method: "merge"}}, 2*week)
+	want := "  the branch kingpin/x stays on origin; to delete it: git push origin --delete kingpin/x\n"
+	code, out := kingpin(t, "prune", "--older-than", "1w", "--dry-run")
+	if code != 0 || !strings.Contains(out, want) || strings.Contains(out, "kingpin/y stays on origin") {
+		t.Errorf("dry run: exit %d:\n%s\nwant %q and no note for the merged run", code, out, want)
+	}
+	code, out = kingpin(t, "prune", "--older-than", "1w")
+	if code != 0 || !strings.Contains(out, want) || strings.Contains(out, "kingpin/y stays on origin") {
+		t.Errorf("prune: exit %d:\n%s\nwant %q and no note for the merged run", code, out, want)
+	}
+}

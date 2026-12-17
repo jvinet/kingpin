@@ -495,3 +495,30 @@ func TestTheSpinnerIsNeverDimmed(t *testing.T) {
 		}
 	}
 }
+
+// A branch run's header shows the issue before the branch is on origin, and
+// the branch on origin after, keeping six rows.
+func TestBranchRunHeader(t *testing.T) {
+	f := newFixture(t).shipRun()
+	f.st.Publish = run.PublishBranch
+	f.st.PR = nil
+	f.st.Pushed = ""
+	f.save()
+	before := f.app(true, 160, 40).sizeHeader()
+	if len(before) != 6 {
+		t.Fatalf("%d header rows, want 6", len(before))
+	}
+	if got := ansi.Strip(before[1]); !strings.HasPrefix(got, "Issue:") || !strings.Contains(got, "#123 Fix the login · round 2: ready-to-merge") {
+		t.Errorf("unpublished branch header row: %q", got)
+	}
+	f.st.Pushed = "abc1234567"
+	f.save()
+	after := f.app(true, 160, 40).sizeHeader()
+	if len(after) != 6 {
+		t.Fatalf("%d header rows, want 6", len(after))
+	}
+	got := ansi.Strip(after[1])
+	if !strings.HasPrefix(got, "Branch:") || !strings.Contains(got, "kingpin/123-fix-login on origin · round 2: ready-to-merge, 0 blocking") {
+		t.Errorf("published branch header row: %q", got)
+	}
+}

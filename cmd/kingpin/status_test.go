@@ -319,3 +319,47 @@ func TestStatusListsTheNewestRunFirst(t *testing.T) {
 		t.Errorf("the list:\n%s\nwant (code, run):\n%s", out.String(), strings.Join(want, "\n"))
 	}
 }
+
+// In a branch run, status names the branch on origin and the description
+// file once it exists, in place of the PR's URL.
+func TestStatusBranchRunRows(t *testing.T) {
+	d, st := statusRun(t)
+	st.PR = nil
+	st.Publish = run.PublishBranch
+	st.Branch = "kingpin/123-fix-login"
+	st.Origin = "ssh://git@example.org/r.git"
+	var out strings.Builder
+	showRun(&out, d, st, console.Plain, 0)
+	got := out.String()
+	want := "none: the run publishes kingpin/123-fix-login to origin (ssh://git@example.org/r.git)"
+	if !strings.Contains(got, want) {
+		t.Errorf("status lacks %q:\n%s", want, got)
+	}
+	for _, line := range strings.Split(got, "\n") {
+		if strings.HasPrefix(line, "description") {
+			t.Errorf("status shows a description row before description.md exists: %q", line)
+		}
+	}
+	path := d.File(run.DescriptionFile)
+	if err := d.WriteFile(run.DescriptionFile, []byte("Description body.")); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	showRun(&out, d, st, console.Plain, 0)
+	found := false
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(line, "description") && strings.Contains(line, path) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("status lacks a description row naming %s:\n%s", path, out.String())
+	}
+	// With no origin recorded, the pr row leaves the parentheses out.
+	st.Origin = ""
+	out.Reset()
+	showRun(&out, d, st, console.Plain, 0)
+	if want := "none: the run publishes kingpin/123-fix-login to origin"; !strings.Contains(out.String(), want) || strings.Contains(out.String(), want+" (") {
+		t.Errorf("status without an origin:\n%s", out.String())
+	}
+}

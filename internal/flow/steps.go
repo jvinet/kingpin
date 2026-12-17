@@ -697,7 +697,11 @@ func (l *Loop) toCheckFix(ctx context.Context, failing []review.CheckRun, confli
 		case conflict != "" && len(failing) > 0:
 			what += fmt.Sprintf(", and a conflict with %s,", l.st.Base)
 		case conflict != "":
-			what = "the pull request still conflicts with " + l.st.Base
+			if l.st.NoPR() {
+				what = l.prURL() + " still conflicts with " + l.st.Base
+			} else {
+				what = "the pull request still conflicts with " + l.st.Base
+			}
 		}
 		return stopf("%s on %s after %s in a row (--max-check-fixes %d)",
 			what, short(l.st.Pushed), plural(l.st.CheckFixes, "fix", "fixes"), l.st.Limits.MaxCheckFixes)
@@ -982,7 +986,7 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 			return err
 		}
 	}
-	body := review.RenderFix(l.st.ID, l.st.Round, kind, title, fs, from, head, described)
+	body := review.RenderFix(l.st.ID, l.st.Round, kind, title, fs, from, head, described, l.st.NoPR())
 	if err := l.postOnce(ctx, l.st.Round, kind, body); err != nil {
 		return err
 	}
@@ -1045,6 +1049,7 @@ func (l *Loop) review(ctx context.Context) error {
 		body := review.RenderReview(review.Input{
 			Run: l.st.ID, Round: round, Rev: rev, Verdict: v, Checks: checks, HeadSHA: l.st.Reviewed,
 			Reviewer: "`" + l.st.Bindings.Reviewer.String() + "`", BlockOn: l.st.Limits.BlockOn, FullReviews: l.fullReviews(), Previous: l.previousFixed(round),
+			NoPR: l.st.NoPR(),
 		})
 		if err := os.WriteFile(filepath.Join(l.Dir.RoundDir(round), "review.md"), []byte(body), 0o600); err != nil {
 			return err
@@ -1061,7 +1066,11 @@ func (l *Loop) review(ctx context.Context) error {
 		body := fmt.Sprintf("%s\n## kingpin: round %d's verdict is now %s\n\nChecks on `%s`: %s\n",
 			review.Marker(l.st.ID, round, "verdict"), round, v.Label(), short(l.st.Reviewed), checksSummary(checks))
 		if v.Conflict != "" {
-			body += fmt.Sprintf("\nThe pull request conflicts with %s at `%s`.\n", l.st.Base, short(v.Conflict))
+			if l.st.NoPR() {
+				body += fmt.Sprintf("\nThe branch conflicts with %s at `%s`.\n", l.st.Base, short(v.Conflict))
+			} else {
+				body += fmt.Sprintf("\nThe pull request conflicts with %s at `%s`.\n", l.st.Base, short(v.Conflict))
+			}
 		}
 		if err := l.postOnce(ctx, round, "verdict", body); err != nil {
 			return err
@@ -1175,7 +1184,7 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 		paths = append(paths, f.Path)
 	}
 	rctx := review.Context{Round: round, Files: paths, Previous: in.Previous, Change: in.Change != nil,
-		Request: strings.TrimSpace(in.Request) != ""}
+		Request: strings.TrimSpace(in.Request) != "", NoPR: l.st.NoPR()}
 	if in.Guide, err = l.reviewGuide(ctx); err != nil {
 		return nil, err
 	}

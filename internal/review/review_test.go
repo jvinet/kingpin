@@ -1618,13 +1618,15 @@ func TestCheckCoverageWarningNamesTheChange(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		change bool
+		noPR   bool
 		want   string
 	}{
-		{"whole pull request", false, "coverage lists extra.go, which the PR does not change"},
-		{"reopen's change", true, "coverage lists extra.go, which the change does not touch"},
+		{"whole pull request", false, false, "coverage lists extra.go, which the PR does not change"},
+		{"whole branch", false, true, "coverage lists extra.go, which the branch does not change"},
+		{"reopen's change", true, false, "coverage lists extra.go, which the change does not touch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, problems, warnings := Check(reply(t, "", js), Context{Round: 1, Files: []string{"a.go"}, Change: tc.change})
+			_, problems, warnings := Check(reply(t, "", js), Context{Round: 1, Files: []string{"a.go"}, Change: tc.change, NoPR: tc.noPR})
 			if len(problems) != 0 || !slices.Equal(warnings, []string{tc.want}) {
 				t.Errorf("problems %q, warnings %q; want no problems and [%q]", problems, warnings, tc.want)
 			}
@@ -1782,5 +1784,33 @@ func TestTheBehaviorPassComparesWithWhatTheReviewCovers(t *testing.T) {
 				t.Errorf("%s: the prompt has %q", c.name, n)
 			}
 		}
+	}
+}
+
+func TestRenderReviewHeaderWithChangeNoPR(t *testing.T) {
+	rev := &Reviewed{Change: &Change{
+		Ready:   Ready{Round: 2, Commit: "abcdef1234567890"},
+		Commits: 2, Additions: 30, Deletions: 15,
+	}}
+	body := RenderReview(Input{Run: "r1", Round: 4, Rev: rev, Verdict: Decide(rev, nil, "med"),
+		HeadSHA: "abcdef1234567890", Reviewer: "`rev`", NoPR: true})
+	want := "This review covers the change since round 2's review found the branch ready, at `abcdef1234`: 2 commits, 45 changed lines (+30/-15).\n\n"
+	if !strings.Contains(body, want) {
+		t.Errorf("branch review header lacks %q:\n%s", want, body)
+	}
+	if strings.Contains(body, "pull request ready") {
+		t.Errorf("branch review header names a pull request:\n%s", body)
+	}
+}
+
+func TestRenderFixDescriptionNoPR(t *testing.T) {
+	fs := status.FixedStatus{Status: "fixed", Fixes: []status.Fix{{Item: "R1-F1", Description: true}}}
+	pr := RenderFix("r1", 1, "fix", "Kingpin: fixes", fs, "", "", "the summary", false)
+	if !strings.Contains(pr, "\nkingpin corrected the pull request's description with the lead's text: the summary.\n") {
+		t.Errorf("PR fix comment:\n%s", pr)
+	}
+	branch := RenderFix("r1", 1, "fix", "Kingpin: fixes", fs, "", "", "the summary", true)
+	if !strings.Contains(branch, "\nkingpin corrected the description with the lead's text: the summary.\n") || strings.Contains(branch, "pull request") {
+		t.Errorf("branch fix comment:\n%s", branch)
 	}
 }

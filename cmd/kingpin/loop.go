@@ -30,7 +30,7 @@ func cmdShip(ctx context.Context, args []string) int {
 	rf.add(fs)
 	lf.add(fs)
 	file := fs.String("file", "", "Read the issue from a file; - reads standard input")
-	base := fs.String("base", "", "The PR's base branch (default: the repo's default)")
+	base := fs.String("base", "", "The base branch (default: the repo's default)")
 	publish := fs.String("publish", "", publishUsage)
 	branch := fs.String("branch", "", "The new branch (default kingpin/<issue>-<title>)")
 	worktree := fs.String("worktree", "", "The worktree (default ../<repo>-<issue>-<title>)")
@@ -129,7 +129,11 @@ func cmdShip(ctx context.Context, args []string) int {
 		if !isTerminal(os.Stdin) {
 			return errf("ship", "no issue: give an issue number, or --file; $EDITOR needs a terminal")
 		}
-		text, err := edit(primary, "issue.md", flow.IssueTemplate)
+		template := flow.IssueTemplate
+		if w.publish == run.PublishBranch {
+			template = flow.IssueTemplateNoPR
+		}
+		text, err := edit(primary, "issue.md", template)
 		if err != nil {
 			return errf("ship", "%v", err)
 		}

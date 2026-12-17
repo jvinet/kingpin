@@ -55,9 +55,9 @@ type Options struct {
 	// --max-rounds when that is above 0, and a new loop runs the run. It says
 	// what it did. Nil when the TUI runs no loop.
 	Resume func(maxRounds int) (string, error)
-	// Merge merges the PR of a run that ended ready, in the foreground, once
-	// its loop has returned, for a person who confirmed it. It says what it
-	// did. Nil when the TUI runs no loop.
+	// Merge merges the PR of a run that ended ready, or the branch of a run
+	// with no PR, in the foreground, once its loop has returned, for a person
+	// who confirmed it. It says what it did. Nil when the TUI runs no loop.
 	Merge func() (string, error)
 }
 
@@ -1353,9 +1353,9 @@ func (a *App) startFix(message string) tea.Cmd {
 	}
 }
 
-// mergeCommand asks, then merges the PR of a run that ended ready, once the
-// view's loop has returned. A view that runs no loop gives the gh command
-// that does.
+// mergeCommand asks, then merges the PR of a run that ended ready, or the
+// branch of a run with no PR, once the view's loop has returned. A view that
+// runs no loop gives the command that does.
 func (a *App) mergeCommand(words []string) (string, tea.Cmd) {
 	st := a.state
 	if st.NoPR() {

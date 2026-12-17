@@ -498,13 +498,24 @@ func WhyWorktreeStays(ctx context.Context, st *run.State, d Deps) string {
 }
 
 // ClosePRNote tells a person how to close the PR of a ship run they
-// canceled. kingpin leaves the PR open, since a person may cancel a run to
-// finish its PR by hand. A review run's PR was there before the run, so it
-// gets no note, and neither does a run with no PR. Call it after
-// RemoveWorktreeIfDone: while the worktree stays, so does the branch checked
-// out in it, which gh pr close --delete-branch would fail to delete.
+// canceled, or how to delete the branch on origin of a ship run with no pull
+// request. kingpin leaves it there, since a person may cancel a run to finish
+// it by hand. A review run's PR or branch was there before the run, so it
+// gets no note; neither does a branch run with nothing on origin or one whose
+// merge deleted the branch. Call it after RemoveWorktreeIfDone: while the
+// worktree stays, so does the branch checked out in it, which gh pr close
+// --delete-branch would fail to delete.
 func ClosePRNote(st *run.State) string {
-	if st.Kind == run.KindReview || st.PR == nil || st.PR.URL == "" {
+	if st.Kind == run.KindReview {
+		return ""
+	}
+	if st.NoPR() {
+		if st.Pushed == "" || st.Merged != nil {
+			return ""
+		}
+		return fmt.Sprintf("the branch %s stays on origin; to delete it: git push origin --delete %s", st.Branch, st.Branch)
+	}
+	if st.PR == nil || st.PR.URL == "" {
 		return ""
 	}
 	if _, err := os.Stat(st.Worktree); st.Worktree != "" && err == nil {

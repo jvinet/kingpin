@@ -818,7 +818,9 @@ PR always stay: a person may cancel a run to finish its PR by hand. After a canc
 kingpin says how to close a ship run's PR: with
 `gh pr close <url> --delete-branch` once no worktree holds the branch, and with
 `gh pr close <url>` while one does, since gh could not delete a branch that a
-worktree has checked out. Every other stop leaves the run stopped, not ended: its
+worktree has checked out. For a ship run with no PR, it says
+`the branch <branch> stays on origin; to delete it: git push origin --delete
+<branch>`, unless nothing was pushed or the run was merged. Every other stop leaves the run stopped, not ended: its
 worktree, its branch and its sessions stay, `kingpin status` shows it with the
 reason, and `kingpin resume` goes on with it, with new limits or a message for the
 lead when it is given them. Leaving a run, with a second Ctrl-C, `:q` or a closed
@@ -1153,7 +1155,9 @@ Watching:
   event says who answered (`Tool`), and only a person's are shown as a person's.
 - `kingpin status` prints a snapshot of each run: the role bindings, the step and
   round, the last event, whether a loop is running, and for a stopped run the
-  reason. The list puts the newest run first, by when each was created, with its
+  reason. For a run with no PR, the `pr` row reads
+  `none: the run publishes <branch> to origin (<origin>)`, and once `description.md`
+  exists a `description` row holds its path. The list puts the newest run first, by when each was created, with its
   code. On a terminal, where `watch` colors its lines, a key is dim, a value is
   plain, and only a run's state is colored, by what it asks of a person: green
   while all is well (a loop runs it, or it ended ready to merge), yellow when it
@@ -1226,7 +1230,9 @@ timeline to choose what that pane shows.
 From top to bottom:
 
 - **The header**: the run's code and kind, then its ID, which a narrow terminal
-  cuts first; the issue, or the PR with the last review's verdict; each role's
+  cuts first; the issue, or the PR with the last review's verdict (in a branch run,
+  its branch on origin with the verdict once it is pushed, and the issue before
+  that); each role's
   profile in the role's color, the limits and the prompt set, where the run stands
   (the running turn and its purpose, the questions it waits on, or how it stopped
   or ended), and on its Cost line, what the run has cost so far. A row too long
@@ -1237,7 +1243,9 @@ From top to bottom:
   request (Setup, Clarify, Implement, Publish), and a group for each round. A group
   lists its turns, each with its role, how it ended or the brief it worked on, and
   how long it took, and between them the events worth a row of their own: checks,
-  a verdict, a push, the PR. Each group shows how far into the run it began.
+  a verdict, a push, the PR (a branch publish, whose text holds ` is on origin` and
+  no pull request number, is labeled `branch on origin`). Each group shows how far
+  into the run it began.
   `z` hides it, with the usage under it, so that the events take the whole width,
   which helps most on a narrow terminal. `[`, `]` and the commands still choose
   what the events show, and the events' title names it.
@@ -1320,7 +1328,8 @@ commands: `round 2`, `turn 3`, `brief 1`, a step's name, `all`, `wrap`, `tools`,
 (see [Restarting a run](#restarting-a-run)), and `q`. `takeover` needs a loop that
 runs: once the view's loop has returned, it says so, and sends no request that a
 later loop would read. `kingpin help` lists the keys on the page of each command
-that opens the view.
+that opens the view. Its pages cover both ways a run publishes: a PR, or a branch
+with no PR.
 
 **Long lines.** Unwrapped, a line too long for the events pane is cut, and a `…`
 takes its last cell. In the events pane, `h` and `l`, or the arrow keys, scroll the
@@ -1375,7 +1384,9 @@ colors, which are Hangman's (`internal/markdown`):
 The text is laid out for the frame's width, and again when the width changes. A
 tool's output and kingpin's own words are shown as they are, since a line of output
 that starts with `#` is no heading, and the events pane's rows show every text as
-it was written.
+it was written. A comment event whose text is a path inside the run directory
+shows that file's text as Markdown, and a branch publish event shows
+`description.md` the same way.
 
 Code is colored as Hangman colors it, by a port of its highlighter
 (`internal/highlight`): a shell command, from the syntax tree of `mvdan.cc/sh`, and

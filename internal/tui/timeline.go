@@ -342,6 +342,9 @@ func (tl *timeline) stretchLabel(r *row) string {
 			if m := pullNumber.FindStringSubmatch(e.Text); m != nil {
 				return "PR #" + m[1]
 			}
+			if strings.Contains(e.Text, " is on origin") {
+				return "branch on origin"
+			}
 			return "pull request"
 		case flow.KindChecks:
 			if m := checkCounts.FindStringSubmatch(e.Text); m != nil {

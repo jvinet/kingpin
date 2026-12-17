@@ -618,3 +618,21 @@ func TestAConflictStopsAtMaxCheckFixes(t *testing.T) {
 		}
 	}
 }
+
+// A branch run that still conflicts stops at --max-check-fixes naming the
+// branch on origin.
+func TestAConflictStopsAtMaxCheckFixesForABranchRun(t *testing.T) {
+	w := newWorld(t)
+	d := w.newRun(func(st *run.State) {
+		branchRun(st)
+		st.CheckFixes, st.Pushed = st.Limits.MaxCheckFixes, sha("pushed")
+	})
+	l, err := New(d, w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "kingpin/1-do-x on origin still conflicts with main on " + sha("pushed")[:10] + " after 2 fixes in a row (--max-check-fixes 2)"
+	if err := l.toCheckFix(context.Background(), nil, mainMoved); err == nil || err.Error() != want {
+		t.Errorf("error %v, want %q", err, want)
+	}
+}

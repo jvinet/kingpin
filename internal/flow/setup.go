@@ -60,6 +60,18 @@ const IssueTemplate = "\n\n" + Scissors + `
 # reviewer checks the work against it.
 `
 
+// IssueTemplateNoPR is what `kingpin ship` opens in $EDITOR for a run with no
+// pull request: the same, with the run's description in place of a PR's.
+const IssueTemplateNoPR = "\n\n" + Scissors + `
+# Write the issue above the line: the first line is its title, the rest its
+# body, in Markdown. Everything from the line down is dropped. An empty issue
+# cancels the run.
+#
+# The lead reads it in Clarify and asks about what it leaves open, and kingpin
+# quotes it word for word in the run's description, where the reviewer checks
+# the work against it.
+`
+
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 
 // Slugify makes a branch-safe description of at most limit bytes, cut at a word

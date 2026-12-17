@@ -1044,6 +1044,9 @@ func TestAChangedVerdictIsRecordedOnceWithoutAPR(t *testing.T) {
 		if !strings.HasPrefix(string(body), marker) {
 			t.Errorf("verdict.md does not start with its marker %q:\n%s", marker, body)
 		}
+		if !strings.Contains(string(body), "The branch conflicts with main at `"+short(mainMoved)+"`.") {
+			t.Errorf("verdict.md lacks the branch conflict line:\n%s", body)
+		}
 		resumed := w.points[base:]
 		for i, p := range resumed {
 			switch {

@@ -11,8 +11,10 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/run"
 )
 
 // enterOnLast opens the text of the log's last event.
@@ -198,5 +200,43 @@ func TestSearchingColoredCode(t *testing.T) {
 	press(a, "enter")
 	if got := ansi.Strip(a.detailTitle()); !strings.HasSuffix(got, "</echo> 1/2") {
 		t.Errorf("title %q", got)
+	}
+}
+
+// A branch run's recorded comment event shows the comment file's Markdown; a
+// path outside the run directory shows the event's own text; and the publish
+// event shows description.md.
+func TestEventDetailShowsRunFiles(t *testing.T) {
+	f := newFixture(t)
+	a := f.app(true, 120, 40)
+	lines := func(d *detail) string { return ansi.Strip(strings.Join(d.lines(120), "\n")) }
+
+	comment := f.dir.File("rounds", "1", "comments", "review.md")
+	if err := os.MkdirAll(filepath.Dir(comment), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(comment, []byte("## Review\n\nGood work."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := lines(eventDetail(&a.st, f.dir, harness.Event{Kind: flow.KindComment, Text: comment})); !strings.Contains(got, "Good work.") {
+		t.Errorf("comment detail does not show the file's text:\n%s", got)
+	}
+
+	outside := filepath.Join(t.TempDir(), "outside.md")
+	if err := os.WriteFile(outside, []byte("outside comment body"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := lines(eventDetail(&a.st, f.dir, harness.Event{Kind: flow.KindComment, Text: outside})); strings.Contains(got, "outside comment body") {
+		t.Errorf("a comment path outside the run directory was read:\n%s", got)
+	}
+
+	desc := "Makes X work.\n\nDescription body here."
+	if err := f.dir.WriteFile(run.DescriptionFile, []byte(desc)); err != nil {
+		t.Fatal(err)
+	}
+	descPath := f.dir.File(run.DescriptionFile)
+	got := lines(eventDetail(&a.st, f.dir, harness.Event{Kind: flow.KindPR, Text: "kingpin/123-fix-login is on origin, with no pull request; its description is " + descPath}))
+	if !strings.Contains(got, "Description body here.") {
+		t.Errorf("branch publish detail does not show description.md:\n%s", got)
 	}
 }

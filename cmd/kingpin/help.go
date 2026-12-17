@@ -106,7 +106,7 @@ var (
 
 var pages = map[string]page{
 	"ship": {
-		summary: "Take an issue to a PR that a review finds ready to merge",
+		summary: "Take an issue to a PR, or a branch, ready to merge",
 		usage:   []string{"<issue> [flags]", "--file <path> [flags]", "[flags]"},
 		about: "<issue> is a GitHub issue number or URL. --file reads an issue written " +
 			"locally: its first line is the title, and the rest is the body. With " +
@@ -114,7 +114,9 @@ var pages = map[string]page{
 			"kingpin creates a worktree and a branch, and runs the loop in the " +
 			"foreground: clarify, implement, open the PR, then checks, review and fixes " +
 			"until a review finds the PR ready. It never merges on its own: :merge in " +
-			"the view merges the PR when you ask.",
+			"the view merges the PR when you ask. When origin is not on GitHub, ship " +
+			"pushes the branch to origin and opens no PR, and keeps the description and " +
+			"the review comments in the run directory; --publish chooses instead.",
 		groups: []group{
 			{title: "Issue and branch", flags: []string{"file", "base", "publish", "branch", "worktree"}},
 			rolesGroup,
@@ -163,7 +165,8 @@ var pages = map[string]page{
 			"or none. --message says what else the lead is to do, and the lead " +
 			"answers for it. When the PR now conflicts with its base branch, the lead " +
 			"merges the base in, and needs neither findings nor a message for that. " +
-			"The PR must be open and still at the commit that review read. A review " +
+			"The PR must be open and still at the commit that review read, or, in a " +
+			"run with no PR, origin's branch must be at it. A review " +
 			"of the fix follows, at the run's --block-on: it covers the change since the " +
 			"ready verdict, and a finding on older code does not block unless it ranks " +
 			"high or re-lists an earlier finding.",
@@ -233,8 +236,9 @@ var pages = map[string]page{
 		about: "Ends the run, and stops its running turn. Its worktree is removed unless " +
 			"something in it is uncommitted or unpushed, and a ship run's local branch " +
 			"with it. Origin's branch and the PR stay, and for a ship run it prints the " +
-			"command that closes the PR. Leaving a run instead keeps all of it for " +
-			"kingpin resume.",
+			"command that closes the PR, or, with no PR, the one that deletes the " +
+			"branch on origin. Leaving a run instead keeps all of it for kingpin " +
+			"resume.",
 		groups:   []group{{title: "Flags", flags: []string{"run"}}},
 		examples: []string{"kingpin cancel --run K7QX"},
 	},
@@ -267,7 +271,7 @@ var pages = map[string]page{
 
 // exitStatuses are the exit statuses of a command that runs a loop.
 var exitStatuses = [][2]string{
-	{"0", "A review found the PR ready to merge"},
+	{"0", "A review found the PR or branch ready to merge"},
 	{"1", "The run stopped, or ended without a ready verdict, or kingpin failed"},
 	{"2", "kingpin could not act on the command line"},
 }

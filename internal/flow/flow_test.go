@@ -1329,6 +1329,12 @@ func TestClosePRNote(t *testing.T) {
 			"the PR " + url + " stays open; to close it: gh pr close " + url},
 		{"ship, no PR", run.State{Kind: run.KindShip, Worktree: gone}, ""},
 		{"review", run.State{Kind: run.KindReview, Worktree: gone, PR: pr}, ""},
+		{"branch ship, pushed", run.State{Kind: run.KindShip, Publish: run.PublishBranch, Branch: "kingpin/x", Pushed: "abc", Worktree: gone},
+			"the branch kingpin/x stays on origin; to delete it: git push origin --delete kingpin/x"},
+		{"branch ship, not pushed", run.State{Kind: run.KindShip, Publish: run.PublishBranch, Branch: "kingpin/x", Worktree: gone}, ""},
+		{"branch ship, merged", run.State{Kind: run.KindShip, Publish: run.PublishBranch, Branch: "kingpin/x", Pushed: "abc",
+			Merged: &run.Merge{Base: "main", Commit: "def", Method: "merge"}, Worktree: gone}, ""},
+		{"branch review, pushed", run.State{Kind: run.KindReview, Publish: run.PublishBranch, Branch: "kingpin/x", Pushed: "abc", Worktree: gone}, ""},
 	} {
 		if got := ClosePRNote(&c.st); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
@@ -1470,5 +1476,18 @@ func TestSlugify(t *testing.T) {
 		if got := Slugify(in, 40); got != want {
 			t.Errorf("Slugify(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestParseLocalIssueNoPRTemplate(t *testing.T) {
+	li, err := ParseLocalIssue("# Add a flag\n\nIt does *this*.\n## Detail\nmore\n"+IssueTemplateNoPR, true)
+	if err != nil || li.Title != "Add a flag" || li.Body != "It does *this*.\n## Detail\nmore" {
+		t.Fatalf("%+v %v", li, err)
+	}
+	if _, err := ParseLocalIssue(IssueTemplateNoPR, true); err == nil {
+		t.Fatal("an empty no-PR issue was accepted")
+	}
+	if strings.Contains(IssueTemplateNoPR, "pull request") {
+		t.Errorf("IssueTemplateNoPR names a pull request:\n%s", IssueTemplateNoPR)
 	}
 }

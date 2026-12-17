@@ -180,6 +180,9 @@ kingpin resume --fix none            # reopen just to merge a conflicted base br
 kingpin cancel                       # abandon a run
 ```
 
+`kingpin status --run <code>` shows the PR URL, or, for a run with no PR, that it
+publishes the branch to origin and, once written, the path of `description.md`.
+
 After a reopen, the review covers the change since the ready verdict — the
 branch's own commits since then and each base-branch merge's conflict resolution,
 named in the prompt with `git log --first-parent --no-merges -p` and
@@ -193,13 +196,17 @@ reviewed again runs `kingpin review <pr>`.
   terminal) keeps the worktree and branch for `kingpin resume`. `kingpin cancel`
   removes the worktree and a `ship` run's local branch unless uncommitted or
   unpushed work exists (and reports what it kept). Origin's branch and the PR
-  stay, and kingpin prints the `gh pr close` command.
-- **Cleanup:** Runs live in `~/.local/state/kingpin/runs/`. Run
-  `kingpin prune --older-than 2w` to delete ended runs older than two weeks. Add
-  `--incomplete` to prune stopped/detached runs too (never active loops, and
-  never worktrees with unpushed work). Use `--dry-run` to preview.
+  stay, and kingpin prints the `gh pr close` command; a run with no PR prints
+  `git push origin --delete <branch>` instead.
+- **Cleanup:** Runs live in `~/.local/state/kingpin/runs/`. A run with no PR
+  keeps its description in `description.md` and each round's comments under
+  `rounds/<n>/comments/` in its run directory. Run `kingpin prune --older-than 2w`
+  to delete ended runs older than two weeks. Add `--incomplete` to prune
+  stopped/detached runs too (never active loops, and never worktrees with unpushed
+  work). Use `--dry-run` to preview.
 - **Help:** `kingpin help` and `kingpin help <command>` show every flag and
-  example.
+  example. The pages cover both ways a run publishes: a PR, or a branch with no
+  PR.
 
 ## Configuration
 

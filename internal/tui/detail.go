@@ -132,6 +132,11 @@ func eventDetail(st *styles, d *run.Dir, e harness.Event) *detail {
 	lead := strings.Join(head, " · ") + "\n\n"
 	title := fmt.Sprintf("%s %s", who, console.Tag(e))
 	body := e.Text
+	fileText := func(text string) *detail {
+		head := st.code(plainText(strings.TrimSuffix(lead, "\n")))
+		md := markdownText(st, strings.TrimSpace(text))
+		return newDetail(st, title, "event", func(width int) []string { return slices.Concat(head, md(width)) })
+	}
 	switch e.Kind {
 	case harness.KindToolCall:
 		if e.Tool != "" {
@@ -163,12 +168,38 @@ func eventDetail(st *styles, d *run.Dir, e harness.Event) *detail {
 				return answersDetail(st, title, st.code(plainText(lead+strings.TrimSpace(body))), set)
 			}
 		}
+	case flow.KindComment:
+		if text, ok := insideRunFile(d, e.Text); ok {
+			return fileText(text)
+		}
+	case flow.KindPR:
+		if strings.Contains(e.Text, " is on origin") {
+			if text, ok := insideRunFile(d, d.File(run.DescriptionFile)); ok {
+				return fileText(text)
+			}
+		}
 	case flow.KindTurn, flow.KindTurnEnd, harness.KindUsage, flow.KindSteer:
 		// What kingpin writes about these says more than their bare text:
 		// a turn's number, its cost, where a message went.
 		body, _ = console.Text(e, console.Plain)
 	}
 	return newDetail(st, title, "event", fixed(st.code(plainText(lead+strings.TrimSpace(body)))))
+}
+
+// insideRunFile reads path when it is a file inside the run directory d.
+func insideRunFile(d *run.Dir, path string) (string, bool) {
+	if d == nil || path == "" {
+		return "", false
+	}
+	rel, err := filepath.Rel(d.Path, path)
+	if err != nil || rel == "." || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	return string(b), true
 }
 
 // questionsDetail is a question set's whole text: the event's head line, the
