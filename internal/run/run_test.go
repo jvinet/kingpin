@@ -256,6 +256,50 @@ func TestLock(t *testing.T) {
 	l2.Release()
 }
 
+func TestPublishes(t *testing.T) {
+	for _, c := range []struct {
+		publish string
+		want    string
+		noPR    bool
+	}{
+		{"", PublishPR, false},
+		{PublishPR, PublishPR, false},
+		{PublishBranch, PublishBranch, true},
+	} {
+		s := &State{Publish: c.publish}
+		if got := s.Publishes(); got != c.want {
+			t.Errorf("Publishes with %q = %q, want %q", c.publish, got, c.want)
+		}
+		if got := s.NoPR(); got != c.noPR {
+			t.Errorf("NoPR with %q = %v, want %v", c.publish, got, c.noPR)
+		}
+	}
+}
+
+func TestRunWithoutPublishLoadsAsPR(t *testing.T) {
+	d, err := Create(t.TempDir(), "r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(d.File("run.json"), []byte(`{"id":"r"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := d.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Publishes() != PublishPR || s.NoPR() {
+		t.Errorf("a run with no publish = %q (NoPR %v), want pr", s.Publishes(), s.NoPR())
+	}
+}
+
+func TestCommentsDir(t *testing.T) {
+	d := &Dir{Path: "/runs/r", ID: "r"}
+	if got, want := d.CommentsDir(2), filepath.Join("/runs/r", "rounds", "2", "comments"); got != want {
+		t.Errorf("CommentsDir(2) = %q, want %q", got, want)
+	}
+}
+
 // The kernel releases the lock when its holder dies, however it dies.
 func TestLockReleasedWhenHolderIsKilled(t *testing.T) {
 	d, _ := Create(t.TempDir(), "r")

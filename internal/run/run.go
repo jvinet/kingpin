@@ -1,12 +1,13 @@
 // Package run keeps a run's state in a directory of files. There is no daemon,
 // so any kingpin process can pick a run up from its directory:
 //
-//	run.json        the run: issue, repo, worktree, branch, PR, bindings, limits; the loop's step and round, and the turn in flight
+//	run.json        the run: issue, repo, worktree, branch, PR, publish, bindings, limits; the loop's step and round, and the turn in flight
 //	issue.md        the issue's title and body
+//	description.md  the description of a run with no pull request
 //	sessions.json   role -> harness session
 //	events.jsonl    every normalized event, and every decision kingpin makes
 //	turns/<n>/      one turn: turn.json, prompt.md, reply.md, stream.jsonl, stderr.log
-//	rounds/<n>/     a round's checks, findings, review comment and fix comment
+//	rounds/<n>/     a round's checks, findings, review comment and fix comment; in a run with no pull request, the round's comments under comments/
 //	questions/<n>/  the lead's questions and a person's answers
 //	inbox/          messages, answers and a cancel request from other kingpin processes
 //	loop.lock       held by the process running the loop, for as long as it runs
@@ -64,6 +65,16 @@ type PR struct {
 	Number int    `json:"number"`
 	URL    string `json:"url"`
 }
+
+// How a run publishes, in run.json's publish.
+const (
+	PublishPR     = "pr"     // push the branch to origin and open a pull request on GitHub
+	PublishBranch = "branch" // push the branch to origin, and open no pull request
+	PublishLocal  = "local"  // push nothing; not built yet
+)
+
+// DescriptionFile is the description of a run with no pull request, in its directory.
+const DescriptionFile = "description.md"
 
 // Merge is how a run's PR was merged.
 type Merge struct {
@@ -151,16 +162,24 @@ type State struct {
 	ID string `json:"id"`
 	// Code is the run's short name for people: four characters, unique among
 	// the runs under the root (see NewCode). A run made before codes has none.
-	Code       string            `json:"code,omitempty"`
-	Kind       string            `json:"kind"`
-	Created    time.Time         `json:"created"`
-	Repo       string            `json:"repo"` // the primary checkout
-	Slug       string            `json:"slug"` // owner/name on GitHub
-	Base       string            `json:"base"` // the base branch
-	Issue      *Issue            `json:"issue,omitempty"`
-	Worktree   string            `json:"worktree"`
-	Branch     string            `json:"branch"`
-	PR         *PR               `json:"pr,omitempty"`
+	Code     string    `json:"code,omitempty"`
+	Kind     string    `json:"kind"`
+	Created  time.Time `json:"created"`
+	Repo     string    `json:"repo"` // the primary checkout
+	Slug     string    `json:"slug"` // owner/name on GitHub
+	Base     string    `json:"base"` // the base branch
+	Issue    *Issue    `json:"issue,omitempty"`
+	Worktree string    `json:"worktree"`
+	Branch   string    `json:"branch"`
+	PR       *PR       `json:"pr,omitempty"`
+	// Publish is how the run publishes (Publish*). A run recorded before
+	// kingpin recorded it has none, and is a pr run: see Publishes.
+	Publish string `json:"publish,omitempty"`
+	// PublishWhy says why kingpin chose Publish as it created the run, for
+	// the banner of every loop that runs it.
+	PublishWhy string `json:"publish_why,omitempty"`
+	// Origin is origin's URL as configured when the run was created.
+	Origin     string            `json:"origin,omitempty"`
 	Bindings   profile.Bindings  `json:"bindings"`
 	Prompts    string            `json:"prompts"`
 	Harnesses  map[string]string `json:"harnesses,omitempty"` // harness -> version
@@ -253,6 +272,17 @@ type Request struct {
 	Round int    `json:"round"` // the round of the ready review
 	Text  string `json:"text"`
 }
+
+// Publishes is how the run publishes: Publish, or PublishPR for a run recorded before kingpin recorded it.
+func (s *State) Publishes() string {
+	if s.Publish == "" {
+		return PublishPR
+	}
+	return s.Publish
+}
+
+// NoPR reports whether the run opens no pull request.
+func (s *State) NoPR() bool { return s.Publishes() != PublishPR }
 
 // Session is one role's harness session.
 type Session struct {
@@ -541,6 +571,11 @@ func (d *Dir) TurnDir(n int) string { return d.File("turns", strconv.Itoa(n)) }
 
 // RoundDir is rounds/<n>.
 func (d *Dir) RoundDir(n int) string { return d.File("rounds", strconv.Itoa(n)) }
+
+// CommentsDir is rounds/<n>/comments: the comments of round n of a run with no pull request.
+func (d *Dir) CommentsDir(n int) string {
+	return d.File("rounds", strconv.Itoa(n), "comments")
+}
 
 // QuestionsDir is questions/<n>.
 func (d *Dir) QuestionsDir(n int) string { return d.File("questions", strconv.Itoa(n)) }
