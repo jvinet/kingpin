@@ -1122,7 +1122,8 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 		paths = append(paths, f.Path)
 	}
 	prev := l.previousFixed(round)
-	rctx := review.Context{Round: round, Files: paths, Previous: prev}
+	request := l.requestBefore(round)
+	rctx := review.Context{Round: round, Files: paths, Previous: prev, Request: strings.TrimSpace(request) != ""}
 	guide, err := l.reviewGuide(ctx)
 	if err != nil {
 		return nil, err
@@ -1133,7 +1134,7 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 		prompt: review.Prompt(review.PromptInput{
 			PR: l.st.PR.Number, URL: l.st.PR.URL, Round: round, Branch: l.st.Branch,
 			BaseSHA: l.baseRef(), HeadSHA: l.st.Reviewed, Issue: l.issueRef(), Files: files,
-			Checks: checks, Previous: prev, BlockOn: l.st.Limits.BlockOn, Request: l.requestBefore(round),
+			Checks: checks, Previous: prev, BlockOn: l.st.Limits.BlockOn, Request: request,
 			Guide: guide,
 		}),
 		check: func(r status.Reply) []string {

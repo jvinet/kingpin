@@ -385,6 +385,59 @@ func TestCheckTheChangedBehaviors(t *testing.T) {
 	}
 }
 
+func TestCheckTakesARequestOnlyFromAReviewThatQuotesOne(t *testing.T) {
+	review := func(behaviors string) string {
+		return `{"status":"reviewed","findings":[],"coverage":[{"path":"a.go","findings":0}],"claims_checked":1,"claims_wrong":0,"code_paths":2,"untested_paths":[]` + behaviors + `}`
+	}
+	for _, c := range []struct {
+		name      string
+		request   bool
+		behaviors string
+		want      []string
+	}{
+		{
+			name:      "request stated in a request",
+			request:   true,
+			behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","stated":"request"}]`,
+		},
+		{
+			name:      "request stated with no request",
+			request:   false,
+			behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","stated":"request"}]`,
+			want:      []string{`changed_behaviors[1]: "stated" is "request": give one of "issue", "description", "decisions" or "comments"`},
+		},
+		{
+			name:      "unknown place with a request",
+			request:   true,
+			behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","stated":"pr"}]`,
+			want:      []string{`changed_behaviors[1]: "stated" is "pr": give one of "issue", "description", "decisions", "comments" or "request"`},
+		},
+		{
+			name:      "neither with a request",
+			request:   true,
+			behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x"}]`,
+			want:      []string{`changed_behaviors[1]: neither "stated" nor "finding": give in "stated" where the change is stated, one of "issue", "description", "decisions", "comments" or "request", or give the number of its finding in findings, counting from 1, in "finding"`},
+		},
+	} {
+		ctx := Context{Round: 3, Files: []string{"a.go"}, Request: c.request}
+		_, problems, warnings := Check(reply(t, "", review(c.behaviors)), ctx)
+		if !slices.Equal(problems, c.want) || len(warnings) != 0 {
+			t.Errorf("%s: problems\n%q, want\n%q; warnings %q", c.name, problems, c.want, warnings)
+		}
+	}
+}
+
+func TestThePromptTakesARequestAsStated(t *testing.T) {
+	p := flat(Prompt(PromptInput{Round: 3, BlockOn: "med", Request: "Make an empty name an error."}))
+	const want = `A change the person's request above asks for is stated there: give "stated": "request".`
+	if !strings.Contains(p, want) {
+		t.Errorf("the prompt with a request lacks %q", want)
+	}
+	if ordinary := Prompt(PromptInput{Round: 1, BlockOn: "med"}); strings.Contains(ordinary, `give "stated": "request"`) {
+		t.Errorf("the prompt without a request offers request as a place:\n%s", ordinary)
+	}
+}
+
 // A change in behavior that no text states is a finding in its own right, never
 // only a missing test: naming it as both is sent back.
 func TestCheckAChangeInBehaviorIsNotOnlyAMissingTest(t *testing.T) {

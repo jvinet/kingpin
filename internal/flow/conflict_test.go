@@ -104,6 +104,63 @@ func TestReopenDoesWhatAPersonAsked(t *testing.T) {
 	})
 }
 
+// A change the person's request asks for is stated by the request, and the
+// review of its fix accepts it without a correction.
+func TestARequestedChangeIsStatedByTheRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.agent.behaviors = map[int][]review.Behavior{3: {{Path: "a.go", Line: 9, What: "an empty name is now an error", Stated: "request"}}}
+		d, st := readyRun(t, w)
+		reviews := len(w.prompts[profile.Reviewer])
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "Make an empty name an error."); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("after the fix: %s in round %d (ready %v): %s", st.Status, st.Round, st.Ready, st.Reason)
+		}
+		if n := len(w.prompts[profile.Reviewer]); n != reviews+1 {
+			t.Errorf("reviews %d (was %d), want 1 more", n, reviews)
+		}
+		rev, err := readFindings(d, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rev.Behaviors) != 1 || rev.Behaviors[0].Stated != "request" {
+			t.Errorf("findings.json's changed behaviors: %+v", rev.Behaviors)
+		}
+	})
+}
+
+// In an ordinary review, whose prompt quotes no request, "request" is no
+// place a change can be stated; the review is sent back, and two invalid
+// replies stop the run.
+func TestARequestIsNoStatedPlaceInAnOrdinaryReview(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		w.agent.behaviors = map[int][]review.Behavior{1: {{Path: "a.go", Line: 9, What: "x", Stated: "request"}}}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status == run.Ended && st.Ready {
+			t.Fatalf("the run ended ready with request as a stated place: %s", st.Reason)
+		}
+		if st.Status != run.Stopped {
+			t.Errorf("status %q, want %s", st.Status, run.Stopped)
+		}
+		found := false
+		for _, p := range w.prompts[profile.Reviewer][1:] {
+			if strings.Contains(p, `"stated" is "request"`) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no reviewer prompt after the first names request as no place: %q", w.prompts[profile.Reviewer])
+		}
+	})
+}
+
 // A request the lead rejects leaves the code as the ready review read it: the
 // run ends ready again, and the fix comment carries the rejection.
 func TestARejectedRequestEndsReady(t *testing.T) {

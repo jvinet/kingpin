@@ -153,6 +153,11 @@ const (
 // StatedIn lists the places a change in behavior can be stated.
 var StatedIn = []string{StatedIssue, StatedDescription, StatedDecisions, StatedComments}
 
+// StatedRequest is where a change that a person's request asks for is
+// stated: the request after a ready verdict, which the review of its fix
+// quotes. Check takes it only from such a review (Context.Request).
+const StatedRequest = "request"
+
 // Coverage is one changed file and the findings in it.
 type Coverage struct {
 	Path     string `json:"path"`
@@ -266,6 +271,10 @@ type Context struct {
 	Round    int
 	Files    []string  // every file the PR changes
 	Previous []Finding // the findings the previous round's fix was for
+	// Request reports whether the review's prompt quotes a person's request
+	// after the previous round's ready verdict, so that a change the request
+	// asks for is stated there.
+	Request bool
 }
 
 // Check validates a reviewer's reply. Problems reject it (the reviewer is
@@ -377,6 +386,10 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 			p(`untested_paths[%d]: neither a finding nor a reason: give the number of its finding in findings, counting from 1, in "finding", or say in "why" why it is not a finding`, n)
 		}
 	}
+	places := StatedIn
+	if c.Request {
+		places = append(slices.Clone(StatedIn), StatedRequest)
+	}
 	if rev.Behaviors == nil {
 		p("no changed_behaviors list: the Behavior pass was not reported; list every change in behavior, and give [] when the change alters none")
 	}
@@ -397,9 +410,9 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 		case b.Finding != 0:
 			p(`changed_behaviors[%d]: "finding" is %d, and findings has %d: give the finding's number in findings, counting from 1`, n, b.Finding, len(now))
 		case b.Stated == "":
-			p(`changed_behaviors[%d]: neither "stated" nor "finding": give in "stated" where the change is stated, one of "issue", "description", "decisions" or "comments", or give the number of its finding in findings, counting from 1, in "finding"`, n)
-		case !slices.Contains(StatedIn, b.Stated):
-			p(`changed_behaviors[%d]: "stated" is %q: give one of "issue", "description", "decisions" or "comments"`, n, b.Stated)
+			p(`changed_behaviors[%d]: neither "stated" nor "finding": give in "stated" where the change is stated, one of %s, or give the number of its finding in findings, counting from 1, in "finding"`, n, oneOf(places))
+		case !slices.Contains(places, b.Stated):
+			p(`changed_behaviors[%d]: "stated" is %q: give one of %s`, n, b.Stated, oneOf(places))
 		}
 	}
 	for i, f := range rev.Findings {
@@ -461,6 +474,15 @@ var lineSuffix = regexp.MustCompile(`:\d+(-\d+)?$`)
 
 // FilePath reads `path:12`, `./path` or a path in backticks as the file it names.
 func FilePath(p string) string { return normPath(p) }
+
+// oneOf names words in quotes as a choice: `"a", "b" or "c"`.
+func oneOf(words []string) string {
+	q := make([]string, len(words))
+	for i, w := range words {
+		q[i] = strconv.Quote(w)
+	}
+	return strings.Join(q[:len(q)-1], ", ") + " or " + q[len(q)-1]
+}
 
 // normPath reads `path:12` as the file it names.
 func normPath(p string) string {

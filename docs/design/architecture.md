@@ -1739,10 +1739,13 @@ checked:
   entry per behavior, with `path`, `line` and `what` (the input, and what it now
   gets). Each entry gives either `stated`, one of `issue`, `description`,
   `decisions` or `comments`, or `finding`, the number of its finding counting
-  from 1; it is `[]` when the change alters no behavior. kingpin sends a review
-  back once, as it does for `untested_paths`, when the list is missing; an entry
-  has no path or no `what`; an entry has neither field, or both; `finding` is out
-  of range; or `stated` is not one of the four. kingpin keeps each entry on its
+  from 1; in the review of a fix for a person's request after a ready verdict,
+  whose prompt quotes the request, `stated` may also be `request`, for a change
+  the request asks for; it is `[]` when the change alters no behavior. kingpin
+  sends a review back once, as it does for `untested_paths`, when the list is
+  missing; an entry has no path or no `what`; an entry has neither field, or
+  both; `finding` is out of range; or `stated` is not one of the places that
+  review takes. kingpin keeps each entry on its
   finding when it sorts the findings by severity. A finding that an entry names
   may not carry `missing_test`: kingpin sends such a review back. So the
   `full_reviews` rule never exempts a change in behavior that the PR does not

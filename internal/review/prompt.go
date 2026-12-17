@@ -281,7 +281,12 @@ Then end your reply with the status block, the last thing in the reply:
   Otherwise the change is a finding: give its number in findings, counting
   from 1, in "finding". Give one of the two, never both. Such a finding is
   never only a missing test: leave missing_test out of it.
-- missing_test: set "missing_test": true on a finding that is only a missing
+`)
+	if strings.TrimSpace(in.Request) != "" {
+		b.WriteString("  A change the person's request above asks for is stated there: give\n" +
+			"  \"stated\": \"request\".\n")
+	}
+	b.WriteString(`- missing_test: set "missing_test": true on a finding that is only a missing
   test: the code does what the issue, the pull request's description and the
   code's own comments say it does, and the finding is that no test fails when
   the path is broken. Leave it out when the finding also names wrong behavior,
