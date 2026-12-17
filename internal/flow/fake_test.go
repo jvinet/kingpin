@@ -53,6 +53,12 @@ type fakeRepo struct {
 	blame    map[string]string
 	blames   []string
 	blameErr error
+	// files maps "ref:path" to the file's content as ref has it, as FileAt
+	// answers it; fileAts records each call as "ref:path". fileErr makes
+	// FileAt fail.
+	files   map[string]string
+	fileAts []string
+	fileErr error
 	// ancestors records each IsAncestor call as "a b".
 	ancestors []string
 	// ancestorErr makes IsAncestor fail when a is ancestorErrFor.
@@ -135,6 +141,17 @@ func (r *fakeRepo) Blame(_ context.Context, commit, path string, n int) (string,
 		return c, nil
 	}
 	return "", fmt.Errorf("fatal: no such line %s:%d in %s", path, n, commit)
+}
+
+// FileAt answers from the test's files map, or "" when it has no entry.
+func (r *fakeRepo) FileAt(_ context.Context, ref, path string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.fileAts = append(r.fileAts, ref+":"+path)
+	if r.fileErr != nil {
+		return "", r.fileErr
+	}
+	return r.files[ref+":"+path], nil
 }
 
 // holdsLocked reports whether commit at's history holds commit a.

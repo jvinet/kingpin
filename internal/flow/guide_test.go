@@ -1,0 +1,121 @@
+package flow
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"testing/synctest"
+
+	"github.com/jvinet/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/review"
+	"github.com/jvinet/kingpin/internal/run"
+)
+
+func implementPromptOf(t *testing.T, w *world) string {
+	t.Helper()
+	for _, p := range w.prompts[profile.Lead] {
+		if strings.Contains(p, "## Step: Implement") {
+			return p
+		}
+	}
+	t.Fatal("no Implement prompt")
+	return ""
+}
+
+func TestTheReviewQuotesTheBaseBranchsGuide(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		w.repo.files = map[string]string{
+			"origin/main:REVIEW.md": "Check the base rule.",
+			"HEAD:REVIEW.md":        "Check the PR's rule.",
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || st.Round != 1 {
+			t.Fatalf("%s %q round %d", st.Status, st.Reason, st.Round)
+		}
+		reviewer := w.prompts[profile.Reviewer][0]
+		if !strings.Contains(reviewer, "> Check the base rule.") {
+			t.Errorf("the reviewer's prompt does not quote the base branch's guide:\n%s", reviewer)
+		}
+		if strings.Contains(reviewer, "Check the PR's rule.") {
+			t.Errorf("the reviewer's prompt quotes the PR's guide:\n%s", reviewer)
+		}
+		if len(w.repo.fileAts) == 0 {
+			t.Error("the loop never read the guide")
+		}
+		for _, at := range w.repo.fileAts {
+			if at != "origin/main:REVIEW.md" {
+				t.Errorf("FileAt called for %q, want origin/main:REVIEW.md", at)
+			}
+		}
+		if impl := implementPromptOf(t, w); !strings.Contains(impl, "`git show origin/main:REVIEW.md`") {
+			t.Errorf("the implement prompt does not tell the lead to read the guide:\n%s", impl)
+		}
+	})
+}
+
+func TestThereIsNoGuideWhenTheBaseHasNone(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+	}{
+		{name: "a PR that adds the file", files: map[string]string{"HEAD:REVIEW.md": "Check the PR's rule."}},
+		{name: "a blank guide on the base", files: map[string]string{"origin/main:REVIEW.md": " \n\t "}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.gh.checksFor = passing
+				w.agent.findings = map[int][]review.Finding{1: {}}
+				w.repo.files = c.files
+				d := w.newRun(nil)
+				st := mustLoop(t, w, d)
+				if st.Status != run.Ended || st.Round != 1 {
+					t.Fatalf("%s %q round %d", st.Status, st.Reason, st.Round)
+				}
+				if impl := implementPromptOf(t, w); strings.Contains(impl, "REVIEW.md") {
+					t.Errorf("the implement prompt names REVIEW.md:\n%s", impl)
+				}
+				if reviewer := w.prompts[profile.Reviewer][0]; strings.Contains(reviewer, "review guide") {
+					t.Errorf("the reviewer's prompt speaks of a review guide:\n%s", reviewer)
+				}
+				if warns := eventsOf(t, d, KindWarning); len(warns) != 0 {
+					t.Errorf("warnings: %+v", warns)
+				}
+			})
+		})
+	}
+}
+
+func TestAGuideThatCannotBeReadIsAWarning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		w.repo.fileErr = errors.New("fatal: bad object origin/main")
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || st.Round != 1 {
+			t.Fatalf("%s %q round %d", st.Status, st.Reason, st.Round)
+		}
+		want := "reading REVIEW.md from origin/main: fatal: bad object origin/main: going on without the repository's review guide"
+		warns := eventsOf(t, d, KindWarning)
+		if len(warns) != 2 {
+			t.Errorf("warnings: %d %+v, want 2", len(warns), warns)
+		}
+		for _, e := range warns {
+			if !strings.Contains(e.Text, want) {
+				t.Errorf("warning %q lacks %q", e.Text, want)
+			}
+		}
+		if reviewer := w.prompts[profile.Reviewer][0]; strings.Contains(reviewer, "review guide") {
+			t.Errorf("the reviewer's prompt speaks of a review guide:\n%s", reviewer)
+		}
+		if impl := implementPromptOf(t, w); strings.Contains(impl, "REVIEW.md") {
+			t.Errorf("the implement prompt names REVIEW.md:\n%s", impl)
+		}
+	})
+}

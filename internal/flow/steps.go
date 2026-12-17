@@ -433,7 +433,7 @@ func (l *Loop) clarify(ctx context.Context) error {
 	l.st.ClarifyTasks = l.st.Tasks
 	// The step first: the prompt names the piece kingpin asks for in it.
 	l.st.Step = StepImplement
-	l.st.LeadInput = l.withSet(l.implementPrompt())
+	l.st.LeadInput = l.withSet(l.implementPrompt(strings.TrimSpace(l.reviewGuide(ctx)) != ""))
 	if err := l.save(); err != nil {
 		return err
 	}
@@ -1065,6 +1065,20 @@ func (l *Loop) review(ctx context.Context) error {
 	return l.decide(ctx, rev, v)
 }
 
+// reviewGuide returns the repository's review guide as the base branch has
+// it, and "" when the base branch has none. A pull request cannot change the
+// guide its own review reads. A git error is a warning, and the review or the
+// lead's bar goes on without the guide: the guide helps a review, and a run
+// does not stop for it.
+func (l *Loop) reviewGuide(ctx context.Context) string {
+	text, err := l.git().FileAt(ctx, l.baseRef(), review.GuideFile)
+	if err != nil {
+		l.warn("reading %s from %s: %v: going on without the repository's review guide", review.GuideFile, l.baseRef(), err)
+		return ""
+	}
+	return text
+}
+
 // runReview runs the reviewer in a fresh session on the whole pull request,
 // checks its reply against the contract, and checks that it changed nothing.
 func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
@@ -1100,6 +1114,7 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 	}
 	prev := l.previousFixed(round)
 	rctx := review.Context{Round: round, Files: paths, Previous: prev}
+	guide := l.reviewGuide(ctx)
 	reply, err := l.exchange(ctx, turnSpec{
 		role:    profile.Reviewer,
 		purpose: fmt.Sprintf("review round %d of %s", round, l.prURL()),
@@ -1107,6 +1122,7 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 			PR: l.st.PR.Number, URL: l.st.PR.URL, Round: round, Branch: l.st.Branch,
 			BaseSHA: l.baseRef(), HeadSHA: l.st.Reviewed, Issue: l.issueRef(), Files: files,
 			Checks: checks, Previous: prev, BlockOn: l.st.Limits.BlockOn, Request: l.requestBefore(round),
+			Guide: guide,
 		}),
 		check: func(r status.Reply) []string {
 			_, p, _ := review.Check(r, rctx)
