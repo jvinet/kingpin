@@ -1750,10 +1750,11 @@ checked:
   `--block-on`, defaults to `med`;
 - a fix makes the narrowest change and touches nothing else, except for a missing
   test. A lead that accepts a finding that a code path has no test does the Paths
-  pass again over the whole diff, and tests every path that has none, not only the
-  paths the finding names: a test for a path the PR adds or changes never widens a
-  fix. A test is also a fix that a finding below the gate can have, as a text-only
-  edit is.
+  pass again over the whole diff, or over the change since the ready review in
+  the fix a reopen starts and in a fix after a review of that change, and tests
+  every path that has none, not only the paths the finding names: a test for a
+  path the PR adds or changes never widens a fix. A test is also a fix that a
+  finding below the gate can have, as a text-only edit is.
 
 The list of untested paths took the place of a count on 2026-12-10. Nothing tied
 the count to the findings. Of 19 reviews across 12 runs on 2026-12-09 and
