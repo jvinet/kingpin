@@ -212,6 +212,9 @@ func TestMergeABranchRunAsksThenMerges(t *testing.T) {
 			return "Merged kingpin/123-fix-login into main by merge, as 1a2b3c4d5e.", nil
 		}})
 	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	if msg, _ := mergeColon(a, ""); msg != "the loop has not returned yet: try again in a moment" {
+		t.Errorf(":merge while the loop runs: %q", msg)
+	}
 	a.Update(loopDoneMsg{})
 	if !strings.Contains(a.outcome(), ":merge merges the branch") {
 		t.Errorf("outcome %q; want :merge merges the branch", a.outcome())
@@ -232,6 +235,9 @@ func TestMergeABranchRunAsksThenMerges(t *testing.T) {
 	cmd := update(a, keyMsg("y"))
 	if cmd == nil || calls != 0 || !a.merging || a.flash != "Merging the branch…" {
 		t.Fatalf("yes: command %v, %d merges, merging %v, flash %q", cmd != nil, calls, a.merging, a.flash)
+	}
+	if msg, _ := mergeColon(a, ""); msg != "the merge is under way" {
+		t.Errorf(":merge during the merge: %q", msg)
 	}
 	a.Update(cmd())
 	if calls != 1 || a.merging || a.flashLvl != chrome.LevelInfo ||
@@ -283,5 +289,19 @@ func TestMergeRefusesABranchRunNotEnded(t *testing.T) {
 	a.Update(loopDoneMsg{})
 	if msg, _ := mergeColon(a, ""); msg != "run K7QX has not ended: a branch is merged once a review finds it ready, and :resume 2 goes on with the run" {
 		t.Errorf("a stopped branch run: %q", msg)
+	}
+}
+
+// A branch run that is already merged refuses :merge with CanMerge's text.
+func TestMergeRefusesAMergedBranchRun(t *testing.T) {
+	f := branchMergeFixture(t)
+	f.st.Merged = &run.Merge{At: t0, Base: "main", Commit: "1a2b3c4d5e6f", Method: "merge"}
+	f.st.Reason = "merged: kingpin/123-fix-login into main by merge, as 1a2b3c4d5e"
+	f.save()
+	a := New(Options{Dir: f.dir, Foreground: true, Merge: func() (string, error) { return "", nil }})
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	a.Update(loopDoneMsg{})
+	if msg, _ := mergeColon(a, ""); msg != "run K7QX is merged: kingpin/123-fix-login went into main on origin, as 1a2b3c4d5e" {
+		t.Errorf(":merge on a merged branch run: %q", msg)
 	}
 }
