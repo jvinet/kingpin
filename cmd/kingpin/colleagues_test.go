@@ -309,7 +309,7 @@ func TestColleaguesReviewCountsNamedBot(t *testing.T) {
 	e := newEnv(t)
 	writeConfig(t, "colleagues:\n  bots: [review-bot]\n")
 	writeDiscussion(t, nil, nil, []map[string]any{botDiscussionComment(t)}, nil)
-	dir, st, code, out := shipReadyForColleagues(t)
+	_, st, code, out := shipReadyForColleagues(t)
 	if code != 0 || st.Status != run.Ended || !st.Ready {
 		t.Fatalf("ship: exit %d, %s ready %v: %s\n%s", code, st.Status, st.Ready, st.Reason, out)
 	}
@@ -351,5 +351,4 @@ func TestColleaguesReviewCountsNamedBot(t *testing.T) {
 	if len(rec.Items) != 1 || rec.Items[0].ID != "C1" || rec.Items[0].Author != "review-bot[bot]" {
 		t.Errorf("review record = %+v, want C1 by review-bot[bot]", rec.Items)
 	}
-	_ = dir
 }

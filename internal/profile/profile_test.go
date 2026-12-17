@@ -87,6 +87,7 @@ func TestLoadRejects(t *testing.T) {
 		"notify no prog":            "notify: [\"\", hook, kingpin]\n",
 		"unknown colleagues key":    "colleagues:\n  botz: [x]\n",
 		"blank colleagues bot":      "colleagues:\n  bots: [review-bot, \"\"]\n",
+		"spaces colleagues bot":     "colleagues:\n  bots: [\"  \"]\n",
 		"colleagues bots is string": "colleagues:\n  bots: review-bot\n",
 	} {
 		if _, err := Load(writeConfig(t, body)); err == nil {
