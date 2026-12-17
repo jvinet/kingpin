@@ -1149,10 +1149,11 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 			l.st.Branch, short(l.st.Reviewed), l.st.ReviewStatus, branch, short(head), porcelain)
 	}
 	rev.Commit, rev.Change = l.st.Reviewed, in.Change
+	var unplaced map[int]bool
 	if sc != nil {
-		l.exemptOlder(ctx, rev, round, sc.own)
+		unplaced = l.exemptOlder(ctx, rev, round, sc.own)
 	}
-	l.exempt(ctx, rev, round)
+	l.exempt(ctx, rev, round, unplaced)
 	dir := l.Dir.RoundDir(round)
 	if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte(rev.Notes), 0o600); err != nil {
 		return nil, err

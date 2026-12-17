@@ -44,7 +44,16 @@ func placesOf(rev *review.Reviewed, i int) []blamePlace {
 // The rule exists so that every line of the PR gets at least one review in
 // which a missing test on it blocks. When kingpin cannot tell whether a
 // finding meets the rule, the finding blocks and kingpin warns.
-func (l *Loop) exempt(ctx context.Context, rev *review.Reviewed, round int) {
+//
+// After a reopen, the reopen rule decides first. A finding it could not
+// place, in unplaced, is skipped: it blocks, and kingpin has already warned.
+// When the previous round's review covered only a reopen's change, it did not
+// read older code: a finding with Older set is left to the reopen rule, and
+// when this review covers the whole pull request, kingpin cannot tell what
+// the previous review read, so each candidate blocks with a warning. A
+// finding both rules keep from blocking counts under full_reviews, with this
+// rule's reason.
+func (l *Loop) exempt(ctx context.Context, rev *review.Reviewed, round int, unplaced map[int]bool) {
 	// A full_reviews at or above --max-rounds makes every round a full round,
 	// the review of a fix after a reopen past --max-rounds included.
 	if n := l.fullReviews(); round <= n || n >= l.st.Limits.MaxRounds {
@@ -69,6 +78,8 @@ func (l *Loop) exempt(ctx context.Context, rev *review.Reviewed, round int) {
 		reason = fmt.Sprintf("reading round %d's review: %v", round-1, err)
 	case prev.Commit == "":
 		reason = fmt.Sprintf("the commit round %d's review read is not recorded", round-1)
+	case prev.Change != nil && rev.Change == nil:
+		reason = fmt.Sprintf("round %d's review read only the change since round %d's review", round-1, prev.Change.Round)
 	default:
 		ok, err := g.IsAncestor(ctx, prev.Commit, rev.Commit)
 		switch {
@@ -82,7 +93,10 @@ func (l *Loop) exempt(ctx context.Context, rev *review.Reviewed, round int) {
 
 	for i := range rev.Findings {
 		f := &rev.Findings[i]
-		if !f.MissingTest || f.Previous != "" {
+		if !f.MissingTest || f.Previous != "" || unplaced[i] {
+			continue
+		}
+		if prev != nil && prev.Change != nil && f.Older != "" {
 			continue
 		}
 		why, changed := reason, false
@@ -114,7 +128,7 @@ func (l *Loop) exempt(ctx context.Context, rev *review.Reviewed, round int) {
 			continue
 		}
 		if !changed {
-			f.Exempt = true
+			f.Exempt, f.ExemptReopen = true, false
 		}
 	}
 }
