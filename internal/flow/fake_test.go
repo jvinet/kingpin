@@ -90,19 +90,25 @@ type fakeRepo struct {
 	diffs     []string
 	diffErr   error
 	// resolveErr makes Resolve("origin/main") fail; resolveEmpty makes it
-	// return no commit and no error.
-	resolveErr   error
-	resolveEmpty bool
-	// fetchErr makes Fetch fail.
-	fetchErr error
+	// return no commit and no error. resolveRefErr makes Resolve fail while
+	// ref is resolveRefErrFor.
+	resolveErr       error
+	resolveEmpty     bool
+	resolveRefErrFor string
+	resolveRefErr    error
+	// fetchErr makes Fetch fail; branchFetchErr makes Fetch(branch) fail and
+	// leaves main's fetch alone.
+	fetchErr       error
+	branchFetchErr error
 	// lacking makes Resolve fail for that commit while it is set; a fetch of
 	// the branch clears it and counts branchFetches.
 	lacking       string
 	branchFetches int
 	// parents records the parents each commit made by CommitTree has, and
-	// commitTrees records each CommitTree call.
-	parents     map[string][]string
-	commitTrees []commitTreeCall
+	// commitTrees records each CommitTree call; commitTreeErr makes it fail.
+	parents       map[string][]string
+	commitTrees   []commitTreeCall
+	commitTreeErr error
 	// remoteSHAs records each RemoteSHA call; remoteSHAErr makes it fail.
 	remoteSHAs   []string
 	remoteSHAErr error
@@ -166,6 +172,9 @@ func (r *fakeRepo) Fetch(_ context.Context, branch string) error {
 		r.fetches++
 	}
 	if branch == r.branch {
+		if r.branchFetchErr != nil {
+			return r.branchFetchErr
+		}
 		r.lacking = ""
 		r.branchFetches++
 	}
@@ -177,6 +186,9 @@ func (r *fakeRepo) Resolve(_ context.Context, ref string) (string, error) {
 	defer r.mu.Unlock()
 	if r.lacking != "" && ref == r.lacking {
 		return "", fmt.Errorf("unknown revision %s", ref)
+	}
+	if r.resolveRefErrFor != "" && ref == r.resolveRefErrFor && r.resolveRefErr != nil {
+		return "", r.resolveRefErr
 	}
 	if ref == "origin/main" {
 		if r.resolveErr != nil {
@@ -385,6 +397,9 @@ func (r *fakeRepo) CommitTree(_ context.Context, tree, message string, parents .
 	c := sha("commit " + tree + " " + strings.Join(parents, " "))
 	ps := append([]string(nil), parents...)
 	r.commitTrees = append(r.commitTrees, commitTreeCall{tree: tree, msg: message, parents: ps})
+	if r.commitTreeErr != nil {
+		return "", r.commitTreeErr
+	}
 	if r.parents == nil {
 		r.parents = map[string][]string{}
 	}

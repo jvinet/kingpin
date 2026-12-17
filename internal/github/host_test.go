@@ -22,6 +22,7 @@ func TestHostOf(t *testing.T) {
 		{"../r.git", ""},
 		{"file:///srv/r.git", ""},
 		{"dir/with:colon", ""},
+		{"https://[::1", ""},
 	} {
 		if got := HostOf(c.remote); got != c.want {
 			t.Errorf("HostOf(%q) = %q, want %q", c.remote, got, c.want)

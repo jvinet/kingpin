@@ -239,4 +239,15 @@ func TestEventDetailShowsRunFiles(t *testing.T) {
 	if !strings.Contains(got, "Description body here.") {
 		t.Errorf("branch publish detail does not show description.md:\n%s", got)
 	}
+
+	missing := f.dir.File("rounds", "1", "comments", "missing.md")
+	if got := lines(eventDetail(&a.st, f.dir, harness.Event{Kind: flow.KindComment, Text: missing})); !strings.Contains(got, missing) {
+		t.Errorf("a comment naming a missing run file does not show the event text %q:\n%s", missing, got)
+	}
+	if got := lines(eventDetail(&a.st, f.dir, harness.Event{Kind: flow.KindComment, Text: ""})); !strings.Contains(got, "comment") || strings.Contains(got, "Good work.") {
+		t.Errorf("a comment with an empty path does not fall back to its empty event text:\n%s", got)
+	}
+	if text, ok := insideRunFile(f.dir, ""); ok || text != "" {
+		t.Errorf("insideRunFile(empty path) = %q, %v; want \"\", false", text, ok)
+	}
 }

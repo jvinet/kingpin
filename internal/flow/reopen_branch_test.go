@@ -243,6 +243,44 @@ func TestReopenABranchRunRefuses(t *testing.T) {
 			wantErr: "fetching main to reopen the run: fetch boom",
 		},
 		{
+			name: "resolve base error",
+			mod: func(_ *testing.T, w *world, _ *run.Dir, _ *run.State, _ *Deps) {
+				w.repo.resolveErr = errors.New("base boom")
+			},
+			wantErr: "origin/main names no commit after a fetch: base boom",
+		},
+		{
+			name: "empty base",
+			mod: func(_ *testing.T, w *world, _ *run.Dir, _ *run.State, _ *Deps) {
+				w.repo.resolveEmpty = true
+			},
+			wantErr: "origin/main names no commit after a fetch",
+		},
+		{
+			name: "ancestor error",
+			mod: func(_ *testing.T, w *world, _ *run.Dir, st *run.State, _ *Deps) {
+				w.repo.ancestorErrFor = st.Reviewed
+				w.repo.ancestorErr = errors.New("ancestor boom")
+			},
+			wantErr: "ancestor boom",
+		},
+		{
+			name: "branch fetch error",
+			mod: func(_ *testing.T, w *world, _ *run.Dir, st *run.State, _ *Deps) {
+				w.repo.lacking = st.Reviewed
+				w.repo.branchFetchErr = errors.New("branch fetch boom")
+			},
+			wantErr: "fetching origin's kingpin/1-do-x for the fix: branch fetch boom",
+		},
+		{
+			name: "reviewed resolve error after fetch",
+			mod: func(_ *testing.T, w *world, _ *run.Dir, st *run.State, _ *Deps) {
+				w.repo.resolveRefErrFor = st.Reviewed
+				w.repo.resolveRefErr = errors.New("reviewed resolve boom")
+			},
+			wantErr: fmt.Sprintf("resolving %s, the commit round 2's review read, after fetching origin's kingpin/1-do-x: reviewed resolve boom", short(sha("fix: round 1"))),
+		},
+		{
 			name: "remote sha error",
 			mod: func(_ *testing.T, w *world, _ *run.Dir, _ *run.State, _ *Deps) {
 				w.repo.remoteSHAErr = errors.New("remote boom")

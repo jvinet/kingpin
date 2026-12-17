@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +44,92 @@ func writeLocalIssue(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return issue
+}
+
+// --publish takes pr or branch; local has its own refusal, and anything
+// else names the value it was given.
+func TestPublishRefusesLocalAndUnknownWays(t *testing.T) {
+	e := newEnv(t)
+	issue := writeLocalIssue(t)
+	for _, c := range []struct {
+		flag, want string
+	}{
+		{"local", "a run with no remote is not built yet"},
+		{"bogus", `--publish takes pr or branch, not "bogus"`},
+	} {
+		t.Run(c.flag, func(t *testing.T) {
+			code, out := kingpin(t, "ship", "--file", issue, "--publish", c.flag, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+			if code != 2 || !strings.Contains(out, c.want) {
+				t.Errorf("ship --publish %s: exit %d:\n%s; want exit 2 holding %q", c.flag, code, out, c.want)
+			}
+			if ids, _ := run.List(e.state); len(ids) != 0 {
+				t.Errorf("a refused run left run directories: %v", ids)
+			}
+		})
+	}
+	_, err := shipWay(context.Background(), t.TempDir(), "local")
+	const want = "--publish takes pr or branch: a run with no remote is not built yet"
+	if err == nil || err.Error() != want {
+		t.Errorf("shipWay local = %v; want error %q", err, want)
+	}
+}
+
+// A broken git config makes readOrigin fail with git's error, not the
+// no-origin refusal.
+func TestReadOriginReportsABadConfig(t *testing.T) {
+	dir := tempRepoWithOrigin(t, func(string) {})
+	f, err := os.OpenFile(filepath.Join(dir, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("\n[remote \"origin\"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = readOrigin(context.Background(), dir)
+	if err == nil || errors.Is(err, errNoOrigin) {
+		t.Errorf("readOrigin = %v; want an error that is not errNoOrigin", err)
+	}
+	if err != nil && !strings.Contains(err.Error(), "bad config line") {
+		t.Errorf("readOrigin error = %v; want git's bad config line error", err)
+	}
+}
+
+// When origin is not a repository git can reach, ship fails at ls-remote
+// with git's error and starts no run.
+func TestAShipFailsWhenOriginIsUnreachable(t *testing.T) {
+	e := newEnv(t)
+	branchOrigin(t, e)
+	missing := filepath.Join(t.TempDir(), "missing.git")
+	sh(t, e.primary, "git", "config", "remote.origin.url", missing)
+	issue := writeLocalIssue(t)
+	code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 1 {
+		t.Fatalf("ship: exit %d:\n%s; want exit 1", code, out)
+	}
+	if !strings.Contains(out, "ls-remote") || !strings.Contains(out, "does not appear to be a git repository") {
+		t.Errorf("ship output =\n%s\nwant git's ls-remote error", out)
+	}
+	if ids, _ := run.List(e.state); len(ids) != 0 {
+		t.Errorf("a refused run left run directories: %v", ids)
+	}
+}
+
+// A review with no origin names the no-origin refusal and calls no gh.
+func TestReviewNeedsOrigin(t *testing.T) {
+	e := newEnv(t)
+	sh(t, e.primary, "git", "remote", "remove", "origin")
+	_ = os.Remove(filepath.Join(e.fakes, "gh.log"))
+	code, out := kingpin(t, "review", "1", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 1 || !strings.Contains(out, errNoOrigin.Error()) {
+		t.Errorf("review: exit %d:\n%s; want exit 1 holding %q", code, out, errNoOrigin.Error())
+	}
+	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Errorf("review called gh:\n%s", b)
+	}
 }
 
 func TestTheseOriginsAreOnGitHub(t *testing.T) {
@@ -396,6 +483,21 @@ func TestTheBannerSaysHowTheRunPublishes(t *testing.T) {
 		_, st := onlyRun(t)
 		if st.Publish != run.PublishPR || st.Origin != "https://github.com/o/r.git" {
 			t.Errorf("run.json publish = %q, origin = %q", st.Publish, st.Origin)
+		}
+	})
+	t.Run("pr flag", func(t *testing.T) {
+		newEnv(t)
+		issue := writeLocalIssue(t)
+		code, out := kingpin(t, "ship", "--file", issue, "--publish", "pr", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet", "--checks-settle", "5s")
+		if code != 0 {
+			t.Fatalf("ship: exit %d:\n%s", code, out)
+		}
+		if want := "opens a pull request on GitHub: --publish pr chose it\n"; !strings.Contains(out, want) {
+			t.Errorf("the banner lacks %q:\n%s", want, out)
+		}
+		_, st := onlyRun(t)
+		if st.Publish != run.PublishPR || st.PublishWhy != "--publish pr chose it" {
+			t.Errorf("run.json publish = %q, why = %q", st.Publish, st.PublishWhy)
 		}
 	})
 }

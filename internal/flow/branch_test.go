@@ -323,6 +323,56 @@ func TestABranchRunsCorrectionRewritesItsDescription(t *testing.T) {
 	})
 }
 
+// A branch run whose description.md is gone when a review starts tells the
+// reviewer that it is missing from the run directory.
+func TestAReviewWithoutItsDescriptionSaysItIsMissing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		d := w.newRun(func(st *run.State) { branchRun(st) })
+		deps := w.deps()
+		sink := deps.Sink
+		removed := false
+		deps.Sink = func(e harness.Event) {
+			if e.Kind == KindStep && e.Text == StepReview && !removed {
+				removed = true
+				if err := os.Remove(d.File(run.DescriptionFile)); err != nil {
+					t.Errorf("removing description.md: %v", err)
+				}
+			}
+			sink(e)
+		}
+		l, err := New(d, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Run(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		st := w.state(d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if !removed {
+			t.Fatal("description.md was never removed before the review")
+		}
+		prompt := w.prompts[profile.Reviewer][0]
+		if !strings.Contains(prompt, "(description.md is missing from the run directory)") {
+			t.Errorf("the reviewer's prompt lacks the missing description note:\n%s", prompt)
+		}
+	})
+}
+
+// A branch run with no issue names the description as what the reviewer
+// reads.
+func TestIssueRefWithoutAnIssueForABranch(t *testing.T) {
+	l := &Loop{st: &run.State{Publish: run.PublishBranch}}
+	if got := l.issueRef(); got != "the description" {
+		t.Errorf("issueRef = %q, want %q", got, "the description")
+	}
+}
+
 func TestADescriptionThatWouldNotChangeIsNotWritten(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)

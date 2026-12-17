@@ -445,6 +445,7 @@ func TestAConflictBeforeTheChecksGoesToTheLead(t *testing.T) {
 func TestAConflictFixMustMergeTheBase(t *testing.T) {
 	for _, c := range []struct {
 		name    string
+		branch  bool
 		fix     func(w *world) status.Fix
 		problem string
 	}{
@@ -454,10 +455,19 @@ func TestAConflictFixMustMergeTheBase(t *testing.T) {
 			fix: func(w *world) status.Fix {
 				return status.Fix{Item: ItemConflict, Commit: w.repo.commit("fix: resolve by hand")[:10]}
 			}},
+		{name: "branch rejected", branch: true, problem: `fixes: "conflict" has no commit: the branch cannot merge while it conflicts with main. Merge origin/main in`,
+			fix: func(*world) status.Fix { return status.Fix{Item: ItemConflict, Rejected: "the conflict is not ours"} }},
+		{name: "branch no merge", branch: true, problem: `fixes: "conflict": HEAD's history does not hold ` + mainMoved[:10] + `, the commit of main that the branch conflicts with`,
+			fix: func(w *world) status.Fix {
+				return status.Fix{Item: ItemConflict, Commit: w.repo.commit("fix: resolve by hand")[:10]}
+			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				w := newWorld(t)
+				if c.branch {
+					w.noGH = true
+				}
 				w.gh.checksFor = passing
 				w.agent.findings = map[int][]review.Finding{1: {}}
 				moveMain(w)
@@ -473,7 +483,11 @@ func TestAConflictFixMustMergeTheBase(t *testing.T) {
 					}
 					return "", false, false
 				}
-				d := w.newRun(nil)
+				d := w.newRun(func(st *run.State) {
+					if c.branch {
+						branchRun(st)
+					}
+				})
 				st := mustLoop(t, w, d)
 				if st.Status != run.Ended || !st.Ready {
 					t.Fatalf("%s: %s", st.Status, st.Reason)

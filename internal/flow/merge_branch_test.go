@@ -37,6 +37,49 @@ func readyBranchRun(t *testing.T, w *world) (*run.Dir, *run.State) {
 	return d, st
 }
 
+// CanMerge refuses a branch run that has not ended, one that ended without
+// a ready verdict, and one that does not record the commit its review read.
+func TestCanMergeABranchRunRefuses(t *testing.T) {
+	ready := func() *run.State {
+		return &run.State{
+			ID: "r-1", Branch: "kingpin/1-do-x", Base: "main", Publish: run.PublishBranch,
+			Status: run.Ended, Ready: true, Reviewed: sha("reviewed"),
+		}
+	}
+	if why := CanMerge(ready()); why != "" {
+		t.Errorf("CanMerge(ready branch) = %q, want \"\"", why)
+	}
+	for _, c := range []struct {
+		name string
+		mod  func(*run.State)
+		want string
+	}{
+		{
+			name: "not ended",
+			mod:  func(st *run.State) { st.Status, st.Ready = run.Running, false },
+			want: "run r-1 has not ended: kingpin merges a branch only once a review finds it ready to merge",
+		},
+		{
+			name: "ended not ready",
+			mod:  func(st *run.State) { st.Ready, st.Reason = false, "canceled by a person" },
+			want: "run r-1 ended without a ready verdict (canceled by a person): kingpin merges only a branch that a review found ready to merge",
+		},
+		{
+			name: "no reviewed commit",
+			mod:  func(st *run.State) { st.Reviewed = "" },
+			want: "run r-1 does not record the commit its last review read, so kingpin cannot tell that origin's kingpin/1-do-x is still that commit",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := ready()
+			c.mod(st)
+			if got := CanMerge(st); got != c.want {
+				t.Errorf("CanMerge = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // A branch run that ended ready merges with a merge commit kingpin makes
 // and pushes to origin's main, deletes the branch, and records the merge.
 func TestMergeABranchRun(t *testing.T) {
@@ -200,6 +243,28 @@ func TestMergeABranchRunRefuses(t *testing.T) {
 			name:    "empty base",
 			mod:     func(w *world, _ *run.State) { w.repo.resolveEmpty = true },
 			wantErr: "origin/main names no commit after a fetch",
+		},
+		{
+			name: "branch fetch error",
+			mod: func(w *world, st *run.State) {
+				w.repo.lacking = st.Reviewed
+				w.repo.branchFetchErr = errors.New("branch fetch boom")
+			},
+			wantErr: "fetching origin's kingpin/1-do-x to merge it: branch fetch boom",
+		},
+		{
+			name: "reviewed resolve error after fetch",
+			mod: func(w *world, st *run.State) {
+				w.repo.resolveRefErrFor = st.Reviewed
+				w.repo.resolveRefErr = errors.New("reviewed resolve boom")
+			},
+			wantErr: fmt.Sprintf("resolving %s, the commit round 2's review read, after fetching origin's kingpin/1-do-x: reviewed resolve boom", short(sha("fix: round 1"))),
+		},
+		{
+			name:            "commit tree error",
+			mod:             func(w *world, _ *run.State) { w.repo.commitTreeErr = errors.New("commit tree boom") },
+			wantErr:         "creating the merge commit of kingpin/1-do-x into main: commit tree boom",
+			wantCommitTrees: 1,
 		},
 		{
 			name:    "remote sha error",

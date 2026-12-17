@@ -446,6 +446,47 @@ func TestAReviewAfterAReopenWarnsOfCoverageOutsideTheChange(t *testing.T) {
 	})
 }
 
+// When kingpin cannot work out the change since the ready review in a
+// branch run, round 3's review covers the whole branch and warns so.
+func TestABranchReviewAfterAReopenFallsBackToTheWholeBranch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyBranchRun(t, w)
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "Keep the old flag as an alias."); err != nil {
+			t.Fatal(err)
+		}
+		st = w.state(d)
+		st.Reopened.Commit = ""
+		if err := d.Save(st); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("after the fix: %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		const want = "review round 3 covers the whole branch, not only the change since round 2's review found it ready: the commit that review read is not recorded"
+		found := false
+		for _, e := range eventsOf(t, d, KindWarning) {
+			if e.Text == want {
+				found = true
+			}
+			if strings.Contains(e.Text, "covers the whole pull request") {
+				t.Errorf("branch warning uses the pull request wording: %q", e.Text)
+			}
+		}
+		if !found {
+			t.Errorf("warnings lack %q: %+v", want, eventsOf(t, d, KindWarning))
+		}
+		b, err := os.ReadFile(filepath.Join(d.RoundDir(3), "findings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(b), `"change"`) {
+			t.Errorf("round 3's findings.json has a change: %s", b)
+		}
+	})
+}
+
 func TestAReviewAfterAReopenFallsBackToTheWholePullRequest(t *testing.T) {
 	const request = "Keep the old flag as an alias."
 	const prefix = "review round 3 covers the whole pull request"
