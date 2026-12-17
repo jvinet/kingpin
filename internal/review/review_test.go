@@ -777,7 +777,7 @@ func promptSectionToCheckout(t *testing.T, p string) string {
 // keeps its wording.
 func TestABranchReviewPromptNamesNoPR(t *testing.T) {
 	patterns := []*regexp.Regexp{
-		regexp.MustCompile(`(?i)pull request`),
+		regexp.MustCompile(`(?i)pull\s+request`),
 		regexp.MustCompile(`pull_request`),
 		regexp.MustCompile(`\bPR\b`),
 		regexp.MustCompile(`\bgh\s`),
@@ -818,7 +818,7 @@ func TestABranchReviewPromptNamesNoPR(t *testing.T) {
 			in := base(true)
 			v.mod(&in)
 			p := Prompt(in)
-			for _, want := range []string{"## The description", "Title: feat: x", "> Makes X."} {
+			for _, want := range []string{"## The description", "Title: feat: x", "> Makes X.", "Do not push or post anything:\nkingpin records your review."} {
 				if !strings.Contains(p, want) {
 					t.Errorf("branch prompt lacks %q:\n%s", want, p)
 				}
@@ -836,7 +836,7 @@ func TestABranchReviewPromptNamesNoPR(t *testing.T) {
 			in := base(false)
 			v.mod(&in)
 			p := Prompt(in)
-			for _, want := range []string{"gh pr view", "pull request\n#7"} {
+			for _, want := range []string{"gh pr view", "pull request\n#7", "Do not post anything to GitHub:\nkingpin posts your review."} {
 				if !strings.Contains(p, want) {
 					t.Errorf("pr prompt lacks %q:\n%s", want, p)
 				}

@@ -65,7 +65,7 @@ func branchMarkerCounts(files map[string]string) map[string]int {
 }
 
 var promptNoPRRE = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)pull request`),
+	regexp.MustCompile(`(?i)pull\s+request`),
 	regexp.MustCompile(`pull_request`),
 	regexp.MustCompile(`\bPR\b`),
 	regexp.MustCompile(`\bgh\s`),
@@ -114,6 +114,9 @@ func TestABranchRunsPromptsNameNoPR(t *testing.T) {
 		}
 		d := w.newRun(func(st *run.State) {
 			branchRun(st)
+			if st.Origin == "" {
+				st.Origin = "/srv/git/r.git"
+			}
 			withSidekick(st)
 		})
 		done := make(chan *run.State)
@@ -148,6 +151,13 @@ func TestABranchRunsPromptsNameNoPR(t *testing.T) {
 			if !strings.Contains(all, want) {
 				t.Errorf("the run's prompts lack %q", want)
 			}
+		}
+		first := w.prompts[profile.Lead][0]
+		if want := fmt.Sprintf("- Repository: the checkout %s, whose origin is %s; base branch %s.\n", st.Repo, st.Origin, st.Base); !strings.Contains(first, want) {
+			t.Errorf("the first lead prompt lacks %q:\n%s", want, first)
+		}
+		if want := fmt.Sprintf("- Issue: %q, written for this run and never filed.\n", st.Issue.Title); !strings.Contains(first, want) {
+			t.Errorf("the first lead prompt lacks %q:\n%s", want, first)
 		}
 		reviewers := w.prompts[profile.Reviewer]
 		if len(reviewers) != 2 {
@@ -210,6 +220,9 @@ func TestABranchRunsPromptsNameNoPR(t *testing.T) {
 		if !strings.Contains(prompts[0].text, `"description": true`) {
 			t.Errorf("the fix prompt does not offer a description fix:\n%s", prompts[0].text)
 		}
+		if want := "The reviewer reviewed " + short("head1234567890") + " in a fresh session, and kingpin recorded its review.\n"; !strings.Contains(prompts[0].text, want) {
+			t.Errorf("the fix prompt lacks %q:\n%s", want, prompts[0].text)
+		}
 		if !strings.Contains(prompts[2].text, "This run has no pull") || !strings.Contains(prompts[3].text, "This run has no pull") {
 			t.Error("a fixed part does not say the run has no pull request")
 		}
@@ -225,15 +238,19 @@ func TestAPRRunsPromptsStillNameThePR(t *testing.T) {
 		if st.Status != run.Ended || !st.Ready {
 			t.Fatalf("%s: %s", st.Status, st.Reason)
 		}
-		if first := w.prompts[profile.Lead][0]; !strings.Contains(first, "opens the pull") {
+		first := w.prompts[profile.Lead][0]
+		if !strings.Contains(first, "opens the pull") {
 			t.Errorf("the lead's fixed part does not say kingpin opens the pull request:\n%s", first)
+		}
+		if want := "- Repository: " + st.Slug + "; base branch " + st.Base + ".\n"; !strings.Contains(first, want) {
+			t.Errorf("the first lead prompt lacks %q:\n%s", want, first)
 		}
 		if p := w.prompts[profile.Reviewer][0]; !strings.Contains(p, "gh pr view") {
 			t.Errorf("the reviewer prompt lacks gh pr view:\n%s", p)
 		}
 		fix := leadPrompt(t, w, "## Step: fix the review's findings")
-		if !strings.Contains(fix, "posted its review on https://") {
-			t.Errorf("the fix prompt does not say the review was posted on the PR:\n%s", fix)
+		if want := "in a fresh session and posted its review on " + st.PR.URL + ".\n"; !strings.Contains(fix, want) {
+			t.Errorf("the fix prompt lacks %q:\n%s", want, fix)
 		}
 	})
 }
