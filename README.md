@@ -53,9 +53,10 @@ merge (:merge) ◀── ready ◀── review (fresh) ◀── CI checks ◀�
                               fix (lead) ──▶ push ──┘
 ```
 
-When a run ends, kingpin prints the verdict, any unanswered comments from colleagues, and the per-role token/cost breakdown.
-Delegation keeps frontier context and spend on planning and review while the
-sidekick absorbs the bulk of implementation:
+When a run ends, kingpin prints the verdict, any unanswered comments from
+colleagues, and the per-role token/cost breakdown. Delegation keeps frontier
+context and spend on planning and review while the sidekick absorbs the bulk of
+implementation:
 
 ```
 kingpin: ready to merge: https://github.com/acme/payments/pull/418, round 2; 2 briefs to the sidekick
