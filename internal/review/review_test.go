@@ -197,6 +197,22 @@ func TestRecordedFieldsRoundTrip(t *testing.T) {
 	}
 }
 
+func TestUnstatedTakesOnlyAFindingInRange(t *testing.T) {
+	rev := &Reviewed{
+		Findings: []Finding{{ID: "R1-F1", Severity: "low", Path: "a.go", What: "x"}},
+		Behaviors: []Behavior{
+			{Path: "a.go", What: "in range", Finding: 1},
+			{Path: "a.go", What: "above", Finding: 2},
+			{Path: "a.go", What: "stated", Stated: StatedIssue},
+			{Path: "a.go", What: "below", Finding: -1},
+		},
+	}
+	got := rev.Unstated()
+	if len(got) != 1 || got[0].What != "in range" {
+		t.Errorf("Unstated() = %+v, want only the behavior in range", got)
+	}
+}
+
 func TestPromptStatesTheMissingTestContract(t *testing.T) {
 	for _, round := range []int{1, 3} {
 		p := Prompt(PromptInput{Round: round, BlockOn: "med"})
