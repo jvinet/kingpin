@@ -376,9 +376,11 @@ func RetryPrompt(problems []string) string {
 
 // FixRules are the rules a fix follows. base is what the pull request's whole
 // diff is read against. since is the ready verdict a person reopened the run
-// after, or nil when the fix follows a review of the whole pull request: with
-// it, a missing test sends the Paths pass over the change since the ready
-// commit instead.
+// after, in the fix that reopen starts and in a fix after a review of the
+// change since then; it is nil after a needs-work review of the whole pull
+// request, and in a run whose reopen recorded no ready verdict. With it, a
+// missing test sends the Paths pass over the change since the ready commit
+// instead.
 //
 // A missing test is the one finding whose fix is not the narrowest change, and
 // a test is a fix that a finding below the gate can have. The rule says what
@@ -399,8 +401,9 @@ func FixRules(base string, since *Ready, blockOn string) string {
 
 // PickedFixRules are the rules for a fix of findings that a person picked
 // from a review whose verdict was ready, though they do not block. since is
-// the ready verdict a person reopened the run after, or nil when the fix
-// follows a review of the whole pull request. The person has decided, so the
+// that ready verdict, which the person reopened the run after, whether or not
+// its review covered the whole pull request; it is nil only in a run whose
+// reopen recorded no ready verdict. The person has decided, so the
 // rule that keeps a finding below the gate to a text-only fix or a test gives
 // way, and every other finding stays as it is.
 func PickedFixRules(base string, since *Ready) string {
