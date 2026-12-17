@@ -377,3 +377,90 @@ func TestDiscussionSendsAnAllDigitOwnerAsAString(t *testing.T) {
 		t.Errorf("calls:\n%s", strings.Join(calls, "\n"))
 	}
 }
+
+// The last list still has pages after the other three have ended.
+func TestDiscussionReadsTheLastListAlone(t *testing.T) {
+	log := fakeGH(t, `*"-F number=5 -F reviews=true -F reviewsAfter=null -F threads=true -F threadsAfter=null -F comments=true -F commentsAfter=null -F opinions=true -F opinionsAfter=null"*)
+  echo '{"data":{"repository":{"pullRequest":{
+    "reviews":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"R1"}]},
+    "reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"T1"}]},
+    "comments":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"C1"}]},
+    "latestOpinionatedReviews":{"pageInfo":{"hasNextPage":true,"endCursor":"o1"},"nodes":[{"id":"O1"}]}
+  }}}}';;
+*"-F reviews=false -F reviewsAfter=null -F threads=false -F threadsAfter=null -F comments=false -F commentsAfter=null -F opinions=true -f opinionsAfter=o1"*)
+  echo '{"data":{"repository":{"pullRequest":{
+    "latestOpinionatedReviews":{"pageInfo":{"hasNextPage":false,"endCursor":"o2"},"nodes":[{"id":"O2"}]}
+  }}}}';;`)
+
+	d, err := (&Client{Slug: "o/r"}).Discussion(context.Background(), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := remarkIDs(d.Opinions); !reflect.DeepEqual(got, []string{"O1", "O2"}) {
+		t.Errorf("opinions = %v, want O1, O2", got)
+	}
+	if calls := loggedCalls(t, log); len(calls) != 2 {
+		t.Errorf("calls = %d, want 2:\n%s", len(calls), strings.Join(calls, "\n"))
+	}
+}
+
+// The review threads list still has pages after the other three have ended.
+func TestDiscussionReadsThreadsAlone(t *testing.T) {
+	log := fakeGH(t, `*"-F number=5 -F reviews=true -F reviewsAfter=null -F threads=true -F threadsAfter=null -F comments=true -F commentsAfter=null -F opinions=true -F opinionsAfter=null"*)
+  echo '{"data":{"repository":{"pullRequest":{
+    "reviews":{"pageInfo":{"hasNextPage":false},"nodes":[]},
+    "reviewThreads":{"pageInfo":{"hasNextPage":true,"endCursor":"t1"},"nodes":[{"id":"T1","comments":{"pageInfo":{"hasNextPage":false},"nodes":[]}}]},
+    "comments":{"pageInfo":{"hasNextPage":false},"nodes":[]},
+    "latestOpinionatedReviews":{"pageInfo":{"hasNextPage":false},"nodes":[]}
+  }}}}';;
+*"-F reviews=false -F reviewsAfter=null -F threads=true -f threadsAfter=t1 -F comments=false -F commentsAfter=null -F opinions=false -F opinionsAfter=null"*)
+  echo '{"data":{"repository":{"pullRequest":{
+    "reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":"t2"},"nodes":[{"id":"T2","comments":{"pageInfo":{"hasNextPage":false},"nodes":[]}}]}
+  }}}}';;`)
+
+	d, err := (&Client{Slug: "o/r"}).Discussion(context.Background(), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, th := range d.Threads {
+		ids = append(ids, th.ID)
+	}
+	if !reflect.DeepEqual(ids, []string{"T1", "T2"}) {
+		t.Errorf("threads = %v, want T1, T2", ids)
+	}
+	if calls := loggedCalls(t, log); len(calls) != 2 {
+		t.Errorf("calls = %d, want 2:\n%s", len(calls), strings.Join(calls, "\n"))
+	}
+}
+
+// The conversation comments list still has pages after the other three have
+// ended.
+func TestDiscussionReadsCommentsAlone(t *testing.T) {
+	log := fakeGH(t, `*"-F number=5 -F reviews=true -F reviewsAfter=null -F threads=true -F threadsAfter=null -F comments=true -F commentsAfter=null -F opinions=true -F opinionsAfter=null"*)
+  echo '{"data":{"repository":{"pullRequest":{
+    "reviews":{"pageInfo":{"hasNextPage":false},"nodes":[]},
+    "reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[]},
+    "comments":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[{"id":"M1"}]},
+    "latestOpinionatedReviews":{"pageInfo":{"hasNextPage":false},"nodes":[]}
+  }}}}';;
+*"-F reviews=false -F reviewsAfter=null -F threads=false -F threadsAfter=null -F comments=true -f commentsAfter=c1 -F opinions=false -F opinionsAfter=null"*)
+  echo '{"data":{"repository":{"pullRequest":{
+    "comments":{"pageInfo":{"hasNextPage":false,"endCursor":"c2"},"nodes":[{"id":"M2"}]}
+  }}}}';;`)
+
+	d, err := (&Client{Slug: "o/r"}).Discussion(context.Background(), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, c := range d.Comments {
+		ids = append(ids, c.ID)
+	}
+	if !reflect.DeepEqual(ids, []string{"M1", "M2"}) {
+		t.Errorf("comments = %v, want M1, M2", ids)
+	}
+	if calls := loggedCalls(t, log); len(calls) != 2 {
+		t.Errorf("calls = %d, want 2:\n%s", len(calls), strings.Join(calls, "\n"))
+	}
+}
