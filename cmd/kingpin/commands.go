@@ -258,20 +258,25 @@ func lastEvent(dir *run.Dir) (harness.Event, bool) {
 	if err != nil {
 		return harness.Event{}, false
 	}
-	const tail = 256 * 1024
-	off := max(fi.Size()-tail, 0)
-	b := make([]byte, fi.Size()-off)
-	if _, err := f.ReadAt(b, off); err != nil && !errors.Is(err, io.EOF) {
-		return harness.Event{}, false
-	}
-	lines := bytes.Split(b, []byte("\n"))
-	for i := len(lines) - 1; i >= 0; i-- {
-		var e harness.Event
-		if json.Unmarshal(lines[i], &e) == nil && e.Kind != "" {
-			return e, true
+	tail := int64(256 * 1024)
+	for {
+		off := max(fi.Size()-tail, 0)
+		b := make([]byte, fi.Size()-off)
+		if _, err := f.ReadAt(b, off); err != nil && !errors.Is(err, io.EOF) {
+			return harness.Event{}, false
 		}
+		lines := bytes.Split(b, []byte("\n"))
+		for i := len(lines) - 1; i >= 0; i-- {
+			var e harness.Event
+			if json.Unmarshal(lines[i], &e) == nil && e.Kind != "" {
+				return e, true
+			}
+		}
+		if off == 0 {
+			return harness.Event{}, false
+		}
+		tail *= 4
 	}
-	return harness.Event{}, false
 }
 
 func shellQuote(s string) string {

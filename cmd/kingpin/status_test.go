@@ -215,6 +215,62 @@ func statusRun(t *testing.T) (*run.Dir, *run.State) {
 	return d, st
 }
 
+// lastEvent grows its tail until it holds the whole last event, even when a
+// colleagues event holds 300 KB of comments.
+func TestLastEventReadsHoweverLong(t *testing.T) {
+	d, err := run.Create(t.TempDir(), "r-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Event(harness.Event{Time: time.Now(), Kind: harness.KindText, Text: "earlier"}); err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("x", 300*1024)
+	if err := d.Event(harness.Event{Time: time.Now(), Kind: harness.KindText, Text: long}); err != nil {
+		t.Fatal(err)
+	}
+	e, ok := lastEvent(d)
+	if !ok || e.Text != long {
+		t.Errorf("lastEvent = %q, %v; want the 300 KB event", e.Text[:min(len(e.Text), 40)], ok)
+	}
+}
+
+// A file with no whole event returns false rather than reading forever.
+func TestLastEventWithNoWholeEvent(t *testing.T) {
+	d, err := run.Create(t.TempDir(), "r-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteFile("events.jsonl", []byte(`{"kind":"text","text":"cut`)); err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := lastEvent(d); ok || e.Kind != "" {
+		t.Errorf("lastEvent = %+v, %v; want false", e, ok)
+	}
+}
+
+// The last row shows only the first line of a colleagues event.
+func TestStatusLastRowShowsFirstLineOfColleagues(t *testing.T) {
+	d, st := statusRun(t)
+	e := harness.Event{Time: time.Now(), Kind: flow.KindColleagues,
+		Text: "2 unanswered: C1 bob internal/x.go:336, C2 ann's comment; carol requests changes\n\nC1 bob internal/x.go:336\nhttps://github.com/o/r/pull/7#discussion_r1\n\nplease look at this"}
+	if err := d.Event(e); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	showRun(&out, d, st, console.Plain, 0)
+	var row string
+	for _, l := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(l, "last ") {
+			row = l
+		}
+	}
+	if !strings.Contains(row, "2 unanswered: C1 bob internal/x.go:336, C2 ann's comment; carol requests changes") ||
+		strings.Contains(row, "please look at this") || strings.Contains(row, "https://") {
+		t.Errorf("last row = %q", row)
+	}
+}
+
 // On a terminal, status colors by one rule, and changes no character of
 // what it shows: every key is dim, every value plain, and only what needs a
 // person (or says all is well) is colored.
