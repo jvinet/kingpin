@@ -1325,7 +1325,11 @@ func (a *App) fixCommand(words []string) (string, tea.Cmd) {
 	}
 	a.mode, a.fixing = modeFix, ids
 	if len(picked) == 0 {
-		a.say(chrome.LevelInfo, false, "Fix: type what the lead is to do. Enter on an empty line reopens the run only if the PR conflicts with %s, for the lead to merge it in. esc drops it.", a.state.Base)
+		who := "the PR"
+		if a.state.NoPR() {
+			who = "the branch"
+		}
+		a.say(chrome.LevelInfo, false, "Fix: type what the lead is to do. Enter on an empty line reopens the run only if %s conflicts with %s, for the lead to merge it in. esc drops it.", who, a.state.Base)
 	} else {
 		a.say(chrome.LevelInfo, false, "Fix %s: type anything else the lead is to do, or press Enter on an empty line to reopen the run. esc drops it.", flow.ListFindings(picked))
 	}
@@ -1333,9 +1337,9 @@ func (a *App) fixCommand(words []string) (string, tea.Cmd) {
 }
 
 // startFix reopens the run with the findings :fix picked, off the event
-// loop: it reads the PR on GitHub and makes the worktree again, which takes a
-// moment. From now on the view counts a loop as running, as startResume
-// says.
+// loop: it reads the PR on GitHub, or origin's branch for a run with no PR,
+// and makes the worktree again, which takes a moment. From now on the view
+// counts a loop as running, as startResume says.
 func (a *App) startFix(message string) tea.Cmd {
 	fix, ids := a.opts.Fix, a.fixing
 	a.mode, a.fixing = modeNormal, nil

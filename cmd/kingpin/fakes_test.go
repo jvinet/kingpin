@@ -170,7 +170,7 @@ func fakeReply(role, prompt string) (string, error) {
 }
 
 var (
-	reviewRound  = regexp.MustCompile(`\), round (\d+)\. A program reads`)
+	reviewRound  = regexp.MustCompile(`round (\d+)\. A program reads`)
 	ledgerEntry  = regexp.MustCompile(`(?m)^   - (R\d+-F\d+) \[`)
 	toFix        = regexp.MustCompile(`(?m)^- (R\d+-F\d+) \[`)
 	reviewFileRE = regexp.MustCompile(`(?m)^- (.+) \(\+\d+/-\d+\)$`)

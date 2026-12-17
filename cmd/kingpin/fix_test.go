@@ -360,3 +360,183 @@ func TestTheViewFixesWhatAPersonAsks(t *testing.T) {
 		t.Errorf("an empty fix: %q, %v", said, err)
 	}
 }
+
+// checkBranchOutput checks that branch-run output names no gh command and
+// speaks of no pull request except the banner's "no pull request" line.
+func checkBranchOutput(t *testing.T, out string) {
+	t.Helper()
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "gh ") {
+			t.Errorf("output names gh: %q", line)
+		}
+		if strings.Contains(line, "pull request") && !strings.Contains(line, "no pull request") {
+			t.Errorf("output names a pull request outside the banner: %q", line)
+		}
+	}
+}
+
+// A branch run that ended ready with a low finding reopens from origin's
+// branch, the lead fixes the finding, and a review finds it ready again.
+func TestResumeFixABranchRun(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("FAKE_LOW", "1")
+	branchOrigin(t, e)
+	issue := filepath.Join(t.TempDir(), "issue.md")
+	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fail := func(code int, out string) {
+		t.Helper()
+		claudeLog, _ := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
+		t.Fatalf("exit %d:\n%s\nclaude calls:\n%s", code, out, claudeLog)
+	}
+	if code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet"); code != 0 {
+		fail(code, out)
+	}
+	dir, st := onlyRun(t)
+	if st.Status != run.Ended || !st.Ready || st.Round != 1 {
+		t.Fatalf("status %s, ready %v, round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+	}
+	readyCommit := st.Reviewed
+
+	code, out := kingpin(t, "resume", "--run", st.Code)
+	if code != 1 || !strings.Contains(out, "or merge main in when the branch conflicts with it") {
+		t.Errorf("resume without --fix: exit %d:\n%s", code, out)
+	}
+	checkBranchOutput(t, out)
+
+	code, out = kingpin(t, "resume", "--run", st.Code, "--fix", "low")
+	if code != 0 {
+		fail(code, out)
+	}
+	if want := "kingpin: reopened run " + st.Code + " after round 1's review: its lead fixes R1-F1 [low]\n"; !strings.Contains(out, want) {
+		t.Errorf("the reopen was not printed, want %q:\n%s", want, out)
+	}
+	checkBranchOutput(t, out)
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Status != run.Ended || !st.Ready || st.Round != 2 || !strings.Contains(out, "ready to merge: "+st.Branch+" on origin, round 2") {
+		t.Fatalf("after the fix: %s, ready %v, round %d: %s\n%s", st.Status, st.Ready, st.Round, st.Reason, out)
+	}
+	if st.Reopened == nil || *st.Reopened != (review.Ready{Round: 1, Commit: readyCommit}) {
+		t.Errorf("Reopened = %+v, want round 1 at %s", st.Reopened, readyCommit)
+	}
+	head := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "refs/heads/"+st.Branch)
+	if head == readyCommit {
+		t.Errorf("origin's branch did not move past %s", readyCommit[:10])
+	}
+	if err := exec.Command("git", "--git-dir", e.origin, "merge-base", "--is-ancestor", readyCommit, "refs/heads/"+st.Branch).Run(); err != nil {
+		t.Errorf("origin's branch does not hold the ready commit %s: %v", readyCommit[:10], err)
+	}
+	if _, err := os.Stat(st.Worktree); !os.IsNotExist(err) {
+		t.Errorf("the worktree %s is still there: %v", st.Worktree, err)
+	}
+	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Errorf("a branch reopen called gh:\n%s", b)
+	}
+}
+
+// Reopening a branch run refuses when origin's branch moved off the commit
+// the review read, changing nothing.
+func TestResumeFixRefusesAMovedBranch(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("FAKE_LOW", "1")
+	branchOrigin(t, e)
+	issue := filepath.Join(t.TempDir(), "issue.md")
+	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet"); code != 0 {
+		t.Fatalf("ship: exit %d:\n%s", code, out)
+	}
+	dir, st := onlyRun(t)
+	readyCommit := st.Reviewed
+	before, err := os.ReadFile(dir.File("run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := sh(t, e.primary, "git", "commit-tree", readyCommit+"^{tree}", "-p", readyCommit, "-m", "moved on")
+	sh(t, e.primary, "git", "push", "--quiet", "origin", child+":refs/heads/"+st.Branch)
+
+	code, out := kingpin(t, "resume", "--run", st.Code, "--fix", "low")
+	if code != 1 || !strings.Contains(out, readyCommit[:10]) || !strings.Contains(out, child[:10]) {
+		t.Errorf("resume --fix low: exit %d:\n%s; want exit 1 naming %s and %s", code, out, readyCommit[:10], child[:10])
+	}
+	checkBranchOutput(t, out)
+	after, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != run.Ended || !after.Ready || after.Reopened != nil {
+		t.Errorf("after the refusal: %s, ready %v, reopened %+v", after.Status, after.Ready, after.Reopened)
+	}
+	got, err := os.ReadFile(dir.File("run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(before) {
+		t.Errorf("run.json changed:\n%s\nwas\n%s", got, before)
+	}
+	if _, err := os.Stat(st.Worktree); !os.IsNotExist(err) {
+		t.Errorf("a refused fix left the worktree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Errorf("a refused branch reopen called gh:\n%s", b)
+	}
+}
+
+// A branch run that ended ready and whose origin's main moved into a
+// conflict reopens on --fix none, the lead merges main in, and a review
+// finds it ready again.
+func TestResumeFixNoneMergesMainInWhenTheBranchConflicts(t *testing.T) {
+	e := newEnv(t)
+	branchOrigin(t, e)
+	t.Setenv("FAKE_MED_AFTER_REOPEN", "1")
+	issue := filepath.Join(t.TempDir(), "issue.md")
+	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet"); code != 0 {
+		t.Fatalf("ship: exit %d:\n%s", code, out)
+	}
+	dir, st := onlyRun(t)
+	other := filepath.Join(t.TempDir(), "other")
+	sh(t, e.primary, "git", "clone", "--quiet", e.origin, other)
+	if err := os.WriteFile(filepath.Join(other, "feature.txt"), []byte("main's own feature\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, other, "git", "add", "feature.txt")
+	sh(t, other, "git", "commit", "--quiet", "-m", "feat: main's own feature")
+	sh(t, other, "git", "push", "--quiet", "origin", "main")
+	main := sh(t, other, "git", "rev-parse", "HEAD")
+
+	code, out := kingpin(t, "resume", "--run", st.Code, "--fix", "none")
+	if code != 0 {
+		t.Fatalf("resume --fix none: exit %d:\n%s", code, out)
+	}
+	if want := "kingpin: reopened run " + st.Code + " after round 1's review: its lead merges main in, which the branch conflicts with\n"; !strings.Contains(out, want) {
+		t.Errorf("the reopen was not printed, want %q:\n%s", want, out)
+	}
+	checkBranchOutput(t, out)
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Status != run.Ended || !st.Ready || st.Round != 2 || st.Conflict != "" {
+		t.Fatalf("after the merge: %s, ready %v, round %d, conflict %q: %s\n%s", st.Status, st.Ready, st.Round, st.Conflict, st.Reason, out)
+	}
+	if err := exec.Command("git", "--git-dir", e.origin, "merge-base", "--is-ancestor", main, "refs/heads/"+st.Branch).Run(); err != nil {
+		t.Errorf("origin's branch does not hold main's %s: %v", main[:10], err)
+	}
+	if _, err := os.Stat(st.Worktree); !os.IsNotExist(err) {
+		t.Errorf("the worktree %s is still there: %v", st.Worktree, err)
+	}
+	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Errorf("a branch conflict reopen called gh:\n%s", b)
+	}
+}

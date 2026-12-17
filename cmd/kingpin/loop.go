@@ -268,8 +268,12 @@ func cmdResume(ctx context.Context, args []string) int {
 		case st.Merged != nil:
 			// Its reason says it is merged: nothing goes on with it.
 		case st.Ready:
+			who := "the PR"
+			if st.NoPR() {
+				who = "the branch"
+			}
 			hint = fmt.Sprintf("; kingpin resume --run %s --fix <findings|none> --message <what to do> reopens it, "+
-				"for its lead to fix findings of its last review, do what you ask, or merge %s in when the PR conflicts with it", st.Handle(), st.Base)
+				"for its lead to fix findings of its last review, do what you ask, or merge %s in when %s conflicts with it", st.Handle(), st.Base, who)
 		case st.PR != nil:
 			hint = fmt.Sprintf("; kingpin review %d starts a new run on its PR", st.PR.Number)
 		}

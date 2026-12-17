@@ -960,6 +960,20 @@ it. `kingpin watch` runs no loop, so there `:fix` shows the `kingpin resume`
 command to run instead. The line console exits when its loop returns, so after
 `--plain`, the command is the way.
 
+A run with no pull request reopens from origin's branch instead of a pull
+request. It checks, in order: fetch origin's base and resolve it, and refuse
+when the base already holds the reviewed commit; origin's branch is still at the
+reviewed commit; and the reviewed commit is in the primary checkout, fetching
+origin's branch when it is not. The base check comes first because a branch
+that was merged and then deleted would otherwise read as a branch that is gone.
+The refusals give the git command that puts each back: `git push origin
+<Reviewed>:refs/heads/<branch>` when the branch is gone, and `git push
+--force-with-lease=refs/heads/<branch>:<at> origin <Reviewed>:refs/heads/<branch>`
+when it moved. The conflict comes from `git merge-tree` on the primary checkout,
+with no wait for GitHub. The worktree is made again on origin's branch, and a
+request's decision reads `After round N's review found the branch ready, a person
+asked for this: ...`.
+
 ### A conflict with the base branch
 
 GitHub runs no `pull_request` workflow on a PR that conflicts with its base branch,
