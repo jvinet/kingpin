@@ -506,7 +506,7 @@ func TestMergeWhileReading(t *testing.T) {
 
 // The read does not open a dialog over something the person is doing.
 func TestMergeReadArrivesWhileBusy(t *testing.T) {
-	for _, name := range []string{"typing", "command", "filter", "cancel"} {
+	for _, name := range []string{"typing", "command", "filter", "cancel", "help"} {
 		t.Run(name, func(t *testing.T) {
 			m := mergeApp(t, nil)
 			m.record = mergeCommentsRecord()
@@ -526,6 +526,11 @@ func TestMergeReadArrivesWhileBusy(t *testing.T) {
 					t.Fatal("no cancel dialog")
 				}
 				cancelPrompt = a.modal.Prompt()
+			case "help":
+				press(a, "?")
+				if !a.showHelp {
+					t.Fatal("help is not open")
+				}
 			}
 			a.reading = true
 			update(a, colleaguesMsg{rec: mergeCommentsRecord()})
@@ -541,6 +546,15 @@ func TestMergeReadArrivesWhileBusy(t *testing.T) {
 			}
 			if a.flash != "Colleagues' comments are read: :merge asks again." {
 				t.Errorf("flash = %q", a.flash)
+			}
+			if name == "help" {
+				if !a.showHelp {
+					t.Error("the read closed the help")
+				}
+				press(a, "y")
+				if m.merges != 0 {
+					t.Errorf("%d merges after y behind the help", m.merges)
+				}
 			}
 		})
 	}

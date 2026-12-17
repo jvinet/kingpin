@@ -401,9 +401,10 @@ func (a *App) update(msg tea.Msg) tea.Cmd {
 		a.reading = false
 		a.pull()
 		a.loadState()
-		if a.typing || a.command.Active() || a.filter.Active() || a.modal.Active() {
+		if a.typing || a.command.Active() || a.filter.Active() || a.modal.Active() || a.showHelp {
 			// y answers yes from anywhere in the dialog, so one that opened
-			// while the person types could merge.
+			// while the person types could merge. The help hides the dialog
+			// but not its keys.
 			a.say(chrome.LevelInfo, false, "Colleagues' comments are read: :merge asks again.")
 			return nil
 		}
