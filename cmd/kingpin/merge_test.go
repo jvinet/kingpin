@@ -327,12 +327,29 @@ func TestTheViewRefusesToMergeABranchRun(t *testing.T) {
 		if err == nil {
 			t.Fatal("merge succeeded")
 		}
-		want := fmt.Sprintf("origin's %s is at %s, and round %d's review read %s: kingpin merges only the code a review found ready. :fix reopens the run from the commit that review read",
-			st.Branch, short10(child), st.Round, short10(st.Reviewed))
+		want := fmt.Sprintf("origin's %s is at %s, and round %d's review read %s: kingpin merges only the code a review found ready. git push --force-with-lease=refs/heads/%s:%s origin %s:refs/heads/%s puts it back",
+			st.Branch, short10(child), st.Round, short10(st.Reviewed), st.Branch, child, st.Reviewed, st.Branch)
 		if err.Error() != want {
 			t.Errorf("error %q, want %q", err, want)
 		}
 		check(t, e, dir, st, err, main, child)
+		_, hint, ok := strings.Cut(err.Error(), "ready. ")
+		if !ok {
+			t.Fatalf("refusal lacks the put-back command: %q", err)
+		}
+		hint, _, ok = strings.Cut(hint, " puts it back")
+		if !ok {
+			t.Fatalf("refusal lacks the end of the put-back command: %q", err)
+		}
+		fields := strings.Fields(hint)
+		sh(t, e.primary, fields[0], fields[1:]...)
+		if got := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "refs/heads/"+st.Branch); got != st.Reviewed {
+			t.Errorf("put-back command left origin's branch at %s, want %s", got, st.Reviewed)
+		}
+		if _, err := fg.merge(); err != nil {
+			t.Errorf("second merge after putting the branch back: %v", err)
+		}
+		sh(t, e.primary, "git", "--git-dir", e.origin, "merge-base", "--is-ancestor", st.Reviewed, "main")
 	})
 
 	t.Run("conflict", func(t *testing.T) {

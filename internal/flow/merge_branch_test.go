@@ -212,7 +212,7 @@ func TestMergeABranchRunRefuses(t *testing.T) {
 			mod: func(w *world, st *run.State) {
 				w.repo.remote[st.Branch] = sha("branch moved on")
 			},
-			wantErr: `origin's kingpin/1-do-x is at ` + short(sha("branch moved on")) + `, and round 2's review read ` + short(sha("fix: round 1")) + `: kingpin merges only the code a review found ready. :fix reopens the run from the commit that review read`,
+			wantErr: `origin's kingpin/1-do-x is at ` + short(sha("branch moved on")) + `, and round 2's review read ` + short(sha("fix: round 1")) + `: kingpin merges only the code a review found ready. git push --force-with-lease=refs/heads/kingpin/1-do-x:` + sha("branch moved on") + ` origin ` + sha("fix: round 1") + `:refs/heads/kingpin/1-do-x puts it back`,
 		},
 		{
 			name: "branch gone",

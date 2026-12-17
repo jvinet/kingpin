@@ -1081,7 +1081,8 @@ make the merge commit itself and push it to origin's base. It checks, in order:
    of the fetched base, kingpin records the merge as found and stops. This check
    comes before the branch check because a merge cut short after its push may
    already have deleted the branch.
-2. Origin's branch is still the commit the last review read.
+2. Origin's branch is still the commit the last review read. When it moved, the
+   refusal gives the command that puts it back, `git push --force-with-lease=refs/heads/<branch>:<at> origin <Reviewed>:refs/heads/<branch>`, as a reopen's does.
 3. The reviewed commit is present locally, fetching origin's branch when it is
    not.
 4. `git merge-tree --write-tree` says the reviewed commit merges cleanly into

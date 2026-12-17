@@ -150,7 +150,8 @@ func (l *Loop) mergeBranch(ctx context.Context) (string, error) {
 	case at == "":
 		return "", fmt.Errorf("origin has no branch %s, and origin's %s does not hold %s, the commit round %d's review read: kingpin merges only the code a review found ready", st.Branch, st.Base, short(st.Reviewed), st.Round)
 	case at != st.Reviewed:
-		return "", fmt.Errorf("origin's %s is at %s, and round %d's review read %s: kingpin merges only the code a review found ready. :fix reopens the run from the commit that review read", st.Branch, short(at), st.Round, short(st.Reviewed))
+		return "", fmt.Errorf("origin's %s is at %s, and round %d's review read %s: kingpin merges only the code a review found ready. git push --force-with-lease=refs/heads/%s:%s origin %s:refs/heads/%s puts it back",
+			st.Branch, short(at), st.Round, short(st.Reviewed), st.Branch, at, st.Reviewed, st.Branch)
 	}
 	if _, err := g.Resolve(ctx, st.Reviewed); err != nil {
 		if err := g.Fetch(ctx, st.Branch); err != nil {
