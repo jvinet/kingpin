@@ -53,10 +53,14 @@ merge (:merge) ◀── ready ◀── review (fresh) ◀── CI checks ◀�
                               fix (lead) ──▶ push ──┘
 ```
 
-When a run ends, kingpin prints the verdict, any unanswered comments from
-colleagues, and the per-role token/cost breakdown. Delegation keeps frontier
-context and spend on planning and review while the sidekick absorbs the bulk of
-implementation:
+When a run ends, kingpin prints the verdict, an outstanding colleagues line
+when there is one and the run has a PR, and the per-role token/cost breakdown.
+The line gives how many comments from colleagues are unanswered, whose reviews
+request changes (up to two names, then a count), when kingpin read them, and the
+PR's link, for example `kingpin: 2 comments from colleagues are unanswered, and
+carol's review requests changes (read 5m ago): https://github.com/o/r/pull/7`;
+no comment's words are in it. Delegation keeps frontier context and spend on
+planning and review while the sidekick absorbs the bulk of implementation:
 
 ```
 kingpin: ready to merge: https://github.com/acme/payments/pull/418, round 2; 2 briefs to the sidekick
@@ -169,8 +173,11 @@ kingpin resume --fix none            # reopen just to merge a conflicted base br
 kingpin cancel                       # abandon a run
 ```
 
-`kingpin status --run <code>` shows what colleagues wrote on the run's PR that
-is still unanswered, and when kingpin last read it.
+`kingpin status --run <code>` shows a `colleagues` row with the counts and the
+time of the read, such as `2 unanswered · 1 requests changes, read 5m ago`, and
+has no such row before the first read; when the record does not load it shows
+`unknown: <error>`. Every unanswered comment's label, link and words are in the
+`PEERS` event of each verdict, which the view opens whole.
 
 - **Detach vs. cancel:** Detaching (second `Ctrl-C`, `:q`, or closing the
   terminal) keeps the worktree and branch for `kingpin resume`. `kingpin cancel`
