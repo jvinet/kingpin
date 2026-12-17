@@ -2000,9 +2000,11 @@ after a ready verdict.
 
 The fix rules' Paths pass, for a fix that accepts a missing-test finding, covers
 the change since the ready commit, not the whole diff, in two cases: the
-reopen's own fix (`PickedFixRules`), and a fix after a review of the change
-(`FixRules`). After a whole-PR fallback review, it covers the whole diff as
-before.
+reopen's own fix, and a fix after a review of the change (`FixRules`). The
+reopen's own fix gets `PickedFixRules` when the person picked findings that do
+not block, and otherwise `FixRules`, when a gate the resume set makes a finding
+of the ready review block. After a whole-PR fallback review, it covers the whole
+diff as before.
 
 The review after a reopen does not read the rest of the PR again. In the
 evidence below, those reviews raised 8 med findings on such lines. A person who
