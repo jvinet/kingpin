@@ -388,6 +388,9 @@ func TestFileAt(t *testing.T) {
 			t.Errorf("FileAt(%s, %s) = %q, %v; want %q", c.ref, c.path, got, err, c.want)
 		}
 	}
+	if got, err := (Repo{Dir: filepath.Join(dir, "docs")}).FileAt(ctx, c3, "EXEC.md"); err != nil || got != "exec guide" {
+		t.Errorf("FileAt from a subdirectory (c3, EXEC.md) = %q, %v; want %q", got, err, "exec guide")
+	}
 }
 
 func TestBlameRefusesOutputThatIsNotAnObjectID(t *testing.T) {
