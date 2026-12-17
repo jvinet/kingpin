@@ -602,6 +602,16 @@ func findingLine(f review.Finding) string {
 	return s
 }
 
+// fixSince is the ready review that a fix's Paths pass starts from, or nil
+// for the whole diff: a fix of what a person reopened the run for, or a fix
+// after a review of the change since then.
+func (l *Loop) fixSince(rev *review.Reviewed) *review.Ready {
+	if r := l.st.Reopened; r != nil && (r.Round == l.st.Round || rev.Change != nil) {
+		return r
+	}
+	return nil
+}
+
 func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	var b strings.Builder
 	blockOn := l.st.Limits.BlockOn
@@ -652,7 +662,7 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	for _, f := range rev.Findings {
 		if !f.Blocks(blockOn) && !slices.Contains(picked, f) {
 			below = append(below, f)
-			if f.Exempt && review.Blocks(f.Severity, blockOn) {
+			if (f.Exempt || f.ExemptReopen) && review.Blocks(f.Severity, blockOn) {
 				exemptBelow = true
 			}
 		}
@@ -670,6 +680,8 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 			line := findingLine(f)
 			if f.Exempt && review.Blocks(f.Severity, blockOn) {
 				line += fmt.Sprintf(" It does not block: it is only a missing test, on code that round %d's review read, and round %d is past --full-reviews %d.", l.st.Round-1, l.st.Round, l.fullReviews())
+			} else if f.ExemptReopen && review.Blocks(f.Severity, blockOn) {
+				line += fmt.Sprintf(" It does not block: it is %s, not on the change since.", rev.OlderNote(f))
 			}
 			b.WriteString(line + "\n")
 		}
@@ -686,11 +698,12 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 		}
 	}
 	var rules string
+	since := l.fixSince(rev)
 	switch {
 	case len(picked) > 0:
-		rules = review.PickedFixRules(l.baseRef())
+		rules = review.PickedFixRules(l.baseRef(), since)
 	case len(v.Blocking) > 0:
-		rules = review.FixRules(l.baseRef(), blockOn)
+		rules = review.FixRules(l.baseRef(), since, blockOn)
 	case l.requestNow():
 		rules = requestRules
 	}

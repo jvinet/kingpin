@@ -2,6 +2,7 @@ package flow
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"strings"
 	"testing"
@@ -106,7 +107,7 @@ func TestReopenDoesWhatAPersonAsked(t *testing.T) {
 			t.Errorf("fix comment:\n%s", c)
 		}
 		rp := w.prompts["reviewer"][reviews]
-		if !strings.Contains(rp, "After round 2's review found the pull request ready, a person asked its author\nfor this, and the fix since then is the author's answer:\n\n> Keep the old flag as an alias.\n> Say so in the help.\n") {
+		if !strings.Contains(rp, "They asked the author for this:\n\n> Keep the old flag as an alias.\n> Say so in the help.\n") {
 			t.Errorf("round 3's review prompt does not hold the request:\n%s", rp)
 		}
 		if strings.Contains(rp, "**Ledger.**") {
@@ -118,9 +119,11 @@ func TestReopenDoesWhatAPersonAsked(t *testing.T) {
 	})
 }
 
-// A person's request is recorded among the PR's decisions, so a review after
-// the one that quotes the request finds the requested change stated in
-// "decisions", through a later round and a later reopen.
+// A person's request is recorded among the PR's decisions, so a review whose
+// prompt does not quote the request finds the requested change stated in
+// "decisions": here a review of the whole pull request, which follows when
+// kingpin cannot work out the change since the ready verdict, in a later round
+// and after a later reopen.
 func TestALaterReviewFindsTheRequestInTheDecisions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
@@ -136,6 +139,16 @@ func TestALaterReviewFindsTheRequestInTheDecisions(t *testing.T) {
 			5: {{Path: "a.go", Line: 9, What: what, Stated: "decisions"}},
 		}
 		st.Limits.MaxRounds = 5
+		// Once round 3's review has run, git cannot list the change, so
+		// every later review covers the whole pull request.
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Reviewer && strings.Contains(prompt, ", round 3. A program reads") {
+				w.repo.mu.Lock()
+				w.repo.changeErr = errors.New("git cannot list the change")
+				w.repo.mu.Unlock()
+			}
+			return "", false, false
+		}
 		reviews := len(w.prompts[profile.Reviewer])
 		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "Make an empty name an error."); err != nil {
 			t.Fatal(err)
@@ -160,8 +173,12 @@ func TestALaterReviewFindsTheRequestInTheDecisions(t *testing.T) {
 				t.Errorf("round %d's review ran without the request in the PR's decisions:\n%s", round, body)
 			}
 		}
-		if strings.Contains(w.prompts[profile.Reviewer][reviews+1], "a person asked its author") {
-			t.Errorf("round 4's review prompt quotes the request:\n%s", w.prompts[profile.Reviewer][reviews+1])
+		if r3 := w.prompts[profile.Reviewer][reviews]; !strings.Contains(r3, "> Make an empty name an error.") {
+			t.Errorf("round 3's review prompt does not quote the request:\n%s", r3)
+		}
+		r4 := w.prompts[profile.Reviewer][reviews+1]
+		if !strings.Contains(r4, "The ENTIRE pull request") || strings.Contains(r4, "Make an empty name an error.") {
+			t.Errorf("round 4's review prompt is not a whole-PR review that quotes no request:\n%s", r4)
 		}
 		if _, err := Reopen(t.Context(), d, w.state(d), w.deps(), SplitPicks("low"), ""); err != nil {
 			t.Fatal(err)
@@ -182,6 +199,9 @@ func TestALaterReviewFindsTheRequestInTheDecisions(t *testing.T) {
 		st = mustLoop(t, w, d)
 		if st.Status != run.Ended || !st.Ready || st.Round != 5 {
 			t.Fatalf("after the second loop: %s in round %d (ready %v): %s", st.Status, st.Round, st.Ready, st.Reason)
+		}
+		if r5 := w.prompts[profile.Reviewer][reviews+2]; !strings.Contains(r5, "The ENTIRE pull request") || strings.Contains(r5, "Make an empty name an error.") {
+			t.Errorf("round 5's review prompt is not a whole-PR review that quotes no request:\n%s", r5)
 		}
 		if !strings.Contains(w.agent.bodyAt[5], decision) {
 			t.Errorf("round 5's review ran without the request in the PR's decisions:\n%s", w.agent.bodyAt[5])
@@ -282,6 +302,7 @@ func TestARequestFixedInTheDescription(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
 		d, st := readyRun(t, w)
+		readyCommit := st.Reviewed
 		reviews := len(w.prompts["reviewer"])
 		w.agent.override = func(role, prompt string) (string, bool, bool) {
 			if role == profile.Lead && strings.Contains(prompt, "asked you for this:") {
@@ -306,6 +327,25 @@ func TestARequestFixedInTheDescription(t *testing.T) {
 		}
 		if len(w.prompts["reviewer"]) != reviews+1 {
 			t.Errorf("%d reviews after the fix, want 1", len(w.prompts["reviewer"])-reviews)
+		}
+		rp := w.prompts["reviewer"][reviews]
+		if !strings.Contains(rp, "No commit was made since: a fix changed only the pull request's description.") {
+			t.Errorf("round 3's review prompt lacks the no-commit paragraph:\n%s", rp)
+		}
+		if !strings.Contains(rp, "No commit was made since, so there is no hunk to walk.") {
+			t.Errorf("round 3's review prompt lacks the empty-change Hunks pass:\n%s", rp)
+		}
+		if strings.Contains(rp, "commands above") {
+			t.Errorf("round 3's review prompt names commands above:\n%s", rp)
+		}
+		rev, err := readFindings(d, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := &review.Change{Ready: review.Ready{Round: 2, Commit: readyCommit}}
+		if rev.Change == nil || rev.Change.Ready != want.Ready || rev.Change.Commits != 0 ||
+			rev.Change.Additions != 0 || rev.Change.Deletions != 0 || len(rev.Change.Merges) != 0 {
+			t.Errorf("round 3's change = %+v, want %+v", rev.Change, want)
 		}
 	})
 }

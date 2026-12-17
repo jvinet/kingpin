@@ -41,7 +41,8 @@ effort):
   verifies what comes back, and handles review fixes.
 - **sidekick** *(optional)* — implements and tests the briefs the lead sends it.
 - **reviewer** — reviews the PR in a fresh session every round, with the
-  repository's own `REVIEW.md` when its base branch has one.
+  repository's own `REVIEW.md` when its base branch has one; after a reopen,
+  it reviews the change since the ready verdict.
 
 ```
 issue ──▶ worktree ──▶ clarify (lead ⇄ you) ──▶ implement (lead ⇄ sidekick)
@@ -145,7 +146,7 @@ off a terminal), where `/takeover` and `/cancel` replace the `:` commands.
 |---|---|
 | `:round 2`, `:turn 3`, `:brief 1` | Jump directly to a round, turn, or brief |
 | `:takeover` | Open the lead's live session in its own harness until you exit |
-| `:fix [ids\|severity\|none]` | After ready: reopen for findings that did not block (e.g. `:fix R2-F3`, `:fix low`, `:fix`, `:fix none`), an optional extra request, or a base-branch conflict; pushes and re-reviews (`esc` cancels) |
+| `:fix [ids\|severity\|none]` | After ready: reopen for findings that did not block (e.g. `:fix R2-F3`, `:fix low`, `:fix`, `:fix none`), an optional extra request, or a base-branch conflict; pushes and reviews the change since the ready verdict (`esc` cancels) |
 | `:merge` | After ready: confirm and merge using your GitHub default method, only while HEAD still matches the reviewed commit and has no conflicts. Never bypasses branch protection; deletes a `ship` branch (`watch` prints `gh pr merge` instead) |
 | `:resume [rounds]` | Continue a stopped run in place (`:resume 5` raises `--max-rounds`; at the round limit, bare `:resume` adds 1 round; a queued message goes to the lead's next turn) |
 | `:cancel` / `:q` | Abandon the run / detach and leave the run resumable |
@@ -168,6 +169,15 @@ kingpin resume --fix none --message "<what to do>"  # reopen with a custom task
 kingpin resume --fix none            # reopen just to merge a conflicted base branch
 kingpin cancel                       # abandon a run
 ```
+
+After a reopen, the review covers the change since the ready verdict — the
+branch's own commits since then and each base-branch merge's conflict resolution,
+named in the prompt with `git log --first-parent --no-merges -p` and
+`git show --remerge-diff` — and reads the rest of the PR only to judge it. A
+finding blocks when any line it names is on that change; one whose every line is
+older code does not block unless it ranks high or re-lists an earlier finding,
+and a fix's Paths pass covers the change too. A person who wants the whole PR
+reviewed again runs `kingpin review <pr>`.
 
 - **Detach vs. cancel:** Detaching (second `Ctrl-C`, `:q`, or closing the
   terminal) keeps the worktree and branch for `kingpin resume`. `kingpin cancel`
@@ -264,7 +274,7 @@ used.
 |---|---|---|
 | `max_rounds` | `3` | Stop after this many reviews without a ready verdict. |
 | `block_on` | `med` | Lowest finding severity that blocks a ready verdict: `high`, `med`, or `low`. |
-| `full_reviews` | `2` | Reviews in which every finding at or above `block_on` blocks. In a later round, a new finding that is only a missing test, on code the previous round's review read, does not block; it is reported as a finding below the gate is. A value at or above `max_rounds` makes every review a full one. |
+| `full_reviews` | `2` | Reviews in which every finding at or above `block_on` blocks. After a reopen, a review follows the reopen rule too (see [the review after a reopen](#managing-runs-from-another-terminal)): a finding on older code does not block unless it ranks high or re-lists an earlier finding. In a later round, a new finding that is only a missing test, on code the previous round's review read, does not block; it is reported as a finding below the gate is. A value at or above `max_rounds` makes every review a full one. |
 | `max_check_fixes` | `2` | Stop if checks still fail, or the PR still conflicts with its base branch, after this many consecutive fixes. |
 | `max_tasks` | `20` | Stop after this many delegations to the sidekick. |
 | `checks_settle` | `60s` | After a push, how long to wait for the first check and GitHub's conflict status. If none appear, counts as no checks / merging cleanly. |

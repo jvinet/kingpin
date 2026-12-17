@@ -470,15 +470,19 @@ func TestFullReviewsAtOrAboveMaxRoundsHoldsAfterAReopen(t *testing.T) {
 			t.Fatal(err)
 		}
 		st = mustLoop(t, w, d)
-		if st.Status != run.Stopped || !strings.HasPrefix(st.Reason, "round 3 is needs-work") {
-			t.Fatalf("status %s: %q, want stopped at round 3 is needs-work", st.Status, st.Reason)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("status %s ready %v round %d: %q, want ready in round 3", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		if got := verdictText(t, d, "round 3:"); !strings.Contains(got, "1 not blocking after the reopen") {
+			t.Errorf("round 3's verdict = %q, want the reopen count", got)
 		}
 		rev := roundFindings(t, d, 3)
-		if len(rev.Findings) != 1 || rev.Findings[0].ID != "R3-F1" || rev.Findings[0].Exempt {
-			t.Errorf("round 3 findings = %+v, want R3-F1 blocking", rev.Findings)
+		if len(rev.Findings) != 1 || rev.Findings[0].ID != "R3-F1" ||
+			!rev.Findings[0].ExemptReopen || rev.Findings[0].Exempt || rev.Findings[0].Older != review.OlderReviewed {
+			t.Errorf("round 3 findings = %+v, want R3-F1 exempt by the reopen rule, not full_reviews", rev.Findings)
 		}
-		if len(w.repo.blames) != 0 {
-			t.Errorf("blames = %v, want none in a full round", w.repo.blames)
+		if !slices.ContainsFunc(w.repo.blames, func(b string) bool { return strings.HasSuffix(b, " a.go:7") }) {
+			t.Errorf("blames = %v, want a blame of a.go:7 by the reopen rule", w.repo.blames)
 		}
 	})
 }
@@ -759,7 +763,7 @@ func TestAnExemptFindingIsBelowTheGateInTheFix(t *testing.T) {
 			"\nThese findings rank below the gate, or do not block:\n\n- R2-F2 [med] `a.go:7`: " + c.What +
 				" Trigger: " + c.Trigger + " Consequence: " + c.Consequence +
 				" It does not block: it is only a missing test, on code that round 1's review read, and round 2 is past --full-reviews 1.\n",
-			review.FixRules("origin/main", "med"),
+			review.FixRules("origin/main", nil, "med"),
 		} {
 			if !strings.Contains(fix, want) {
 				t.Errorf("round 2's fix prompt lacks %q:\n%s", want, fix)
@@ -813,6 +817,7 @@ func TestAPersonCanPickAnExemptFinding(t *testing.T) {
 		if len(rev.Findings) != 1 || rev.Findings[0].ID != "R2-F1" || !rev.Findings[0].Exempt {
 			t.Fatalf("round 2 findings = %+v, want R2-F1 exempt", rev.Findings)
 		}
+		readyCommit := st.Reviewed
 		picked, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("R2-F1"), "")
 		if err != nil {
 			t.Fatal(err)
@@ -831,7 +836,7 @@ func TestAPersonCanPickAnExemptFinding(t *testing.T) {
 		fix := leadPrompt(t, w, "findings for you to fix")
 		for _, want := range []string{
 			"picked these\nfindings for you to fix, though they do not block (--block-on med):\n\n- R2-F1 [med] `a.go:7`",
-			review.PickedFixRules("origin/main"),
+			review.PickedFixRules("origin/main", &review.Ready{Round: 2, Commit: readyCommit}),
 		} {
 			if !strings.Contains(fix, want) {
 				t.Errorf("the fix prompt lacks %q:\n%s", want, fix)

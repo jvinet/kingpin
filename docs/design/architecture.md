@@ -263,7 +263,7 @@ flowchart LR
     lead -->|status and its text| kp
     kp -->|brief| side
     side -->|report| kp
-    kp -->|whole PR| rev
+    kp -->|whole PR, or the change since a ready verdict| rev
     rev -->|findings| kp
     kp -->|push, PR, round comments| gh
     gh -->|check results| kp
@@ -402,12 +402,12 @@ default `~/.local/state/kingpin/runs/<run-id>/`. There is no daemon, so any `kin
 process can pick a run up from its directory:
 
 ```
-run.json        issue number (none for a local issue), repo, worktree, branch, PR, role bindings, prompt set, harness versions; the loop's step and round, and the turn in flight (role, PID, start time)
+run.json        issue number (none for a local issue), repo, worktree, branch, PR, role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), and the ready review a person last reopened the run after (reopened)
 issue.md        the issue's title and body: fetched from GitHub, or as a person wrote it
 sessions.json   role → harness session ID, and what the session had cost when its last turn finished
 events.jsonl    every normalized event, and every decision kingpin makes
 turns/<n>/      one turn: its role, prompt.md, reply.md, and the harness's stream as it came
-rounds/<n>/     the checks and any check fixes, findings.json (the commit the review read and the findings the full_reviews rule exempts), the review comment, the fix comment
+rounds/<n>/     the checks and any check fixes, findings.json (the commit the review read, the findings the full_reviews rule exempts, and, after a reopen, what the review covered and which findings are on older code), the review comment, the fix comment
 questions/<n>/  the lead's questions (questions.json), the answers kingpin took itself in an unattended run (auto.json), and a person's answers (answers.json)
 inbox/          messages, answers and a cancel request from other kingpin processes
 loop.lock       held by the process running the loop, for as long as it runs; holds its PID
@@ -831,9 +831,11 @@ branch in (see the next section), until a person merges its PR (see
 
 A ready verdict ends the run, and the PR waits for a person, who may want more
 before the merge. A ready verdict leaves every finding below `--block-on` open,
-and the exempt missing tests too: at the default gate, the lows and the nits,
-plus any finding the full_reviews rule exempts, which is a finding below the gate
-in every place that tells the two apart. The person may want some of them fixed.
+the exempt missing tests, and the findings the reopen rule keeps from blocking:
+at the default gate, the lows and the nits, any finding the full_reviews rule
+exempts (which is a finding below the gate in every place that tells the two
+apart), and a finding on older code that does not rank high and re-lists no
+earlier finding. The person may want some of them fixed.
 They may want something the issue did not ask for. And the base branch
 moves on: once another PR merges into it, this one can conflict with it, and
 GitHub cannot merge it until the base branch is merged in. Before this, a person
@@ -901,22 +903,27 @@ after a needs-work verdict in four ways:
   them.
 - The fix comment's title says that a person picked the findings or asked for the
   fix, or that the fix is a merge of the base branch.
-- The next review's ledger holds the picked findings, beside any blocking ones. So
+- Every review after the reopen is told the findings the person picked and the
+  request they made, and covers the change since the ready review's commit. The
+  next review's ledger holds the picked findings, beside any blocking ones. So
   that review says whether each one was fixed, and lists one that is still open
-  again, at its severity. A picked finding still open is below the gate, so it does
-  not block, unless the full_reviews rule had exempted it: it is listed again with
-  its `previous` set, so the rule does not exempt it, and it blocks. The next
-  review's prompt quotes the request, and tells the reviewer
-  that a change it asks for is part of the PR now, though the issue does not ask
-  for it, and to review it as the rest.
+  again, at its severity. A picked finding still open is below the gate, so it
+  does not block, unless a rule had exempted it: it is listed again with its
+  `previous` set, which neither the full_reviews rule nor the reopen rule
+  exempts, so it blocks. The prompt tells the reviewer that a change the request
+  asks for is part of the PR now, though the issue does not ask for it, and to
+  review it as the rest.
 
 After the fix, the loop goes on as it does after any fix: checks, then a review at
-the run's `--block-on`. Picking findings does not make later rounds stricter,
-except for a picked exempt finding that is still open: it is listed again with its
-`previous` set and blocks. `--block-on low` on the same `resume` does make rounds
-stricter, as it does on any resume. The review
-runs even when the round is at `--max-rounds`, because a fix a person asked for is
-still reviewed. If that review is needs-work, the run stops there, and
+the run's `--block-on`. That review covers the change since the ready verdict,
+and its findings block by the reopen rule (see
+[the review contract](#the-review-contract)). Picking findings does not make
+later rounds stricter, except for a picked finding that a rule had exempted and
+is still open: it is listed again with its `previous` set, which neither rule
+exempts, so it blocks. `--block-on low` on the same `resume` does make rounds
+stricter, as it does on any resume. The review runs even when the round is at
+`--max-rounds`, because a fix a person asked for is still reviewed. If that
+review is needs-work, the run stops there, and
 `kingpin resume --max-rounds <n>` goes on.
 
 A reopened fix that pushes nothing, because the lead rejected every finding and
@@ -929,14 +936,17 @@ kingpin records the reopen as an event, `REOPEN` in the console, with the findin
 and who picked them, what the person asked, and the conflict, so it shows in the
 console, in `kingpin watch` and in the view's timeline. Reopening writes `run.json`
 once, after its checks, with the request beside the round it follows (`request` in
-`run.json`). As it reopens with a request, kingpin also records the request among
-the run's decisions, as a person's decision, in the words "After round N's review
-found the pull request ready, a person asked for this: `<request>`". The fix's
-push writes it into the PR's `## Decisions`, in a ship run and in a review run. It
-stays there for the rest of the run, through later rounds and later reopens. So a
-review after the one that quotes the request finds a change the request asks for
-stated in `decisions`. From then on, the run is a stopped run at step Fix, and a
-plain `kingpin resume` goes on with it if the loop dies.
+`run.json`) and the ready review it follows (`reopened`, its round and the commit
+it read; a later reopen replaces it). As it reopens with a request, kingpin also
+records the request among the run's decisions, as a person's decision, in the
+words "After round N's review found the pull request ready, a person asked for
+this: `<request>`". The fix's push writes it into the PR's `## Decisions`, in a
+ship run and in a review run. It stays there for the rest of the run, through
+later rounds and later reopens. So a review whose prompt does not quote the
+request, such as a review of the whole PR when kingpin cannot work out the change
+since the ready verdict, finds a change the request asks for stated in
+`decisions`. From then on, the run is a stopped run at step Fix, and a plain
+`kingpin resume` goes on with it if the loop dies.
 
 In the view, `:fix` checks the findings, then opens the input line. What is typed
 there is the request. Enter on an empty line reopens the run with the findings
@@ -1617,14 +1627,22 @@ no stream holds a compaction event.
    after the first `--full-reviews` rounds (default 2) when it is a new missing test
    on code the previous round's review read; see
    [the review contract](#the-review-contract).
+   After a reopen, the review covers the change since the ready review's commit; a
+   finding on a line of that change blocks, a finding only on older code does not
+   unless it ranks high or re-lists an earlier finding, and kingpin falls back to
+   the whole PR with a warning when it cannot work the change out
+   ([the review contract](#the-review-contract)).
    With no blocking finding but checks still pending, kingpin waits for them as in
    step 5 before it decides.
 7. **Fix.** If any finding blocks: lead turns with those findings, the ones below
-   the gate (including the exempt findings, each with its reason), and the untested
-   paths that the reviewer raised no finding on. The lead checks each finding
-   against the code, fixes it or delegates the fix, and ends with `fixed`. kingpin
-   pushes, and posts the map as the round's fix comment. A `fixed` status can also
-   correct the PR's description, which kingpin then writes again (see
+   the gate (including the exempt findings, each with its reason), the findings on
+   older code the reopen rule does not let block, and the untested paths that the
+   reviewer raised no finding on. After a reopen, the fix's Paths pass covers the
+   change since the ready verdict rather than the whole diff, unless the review
+   fell back to the whole PR. The lead checks each
+   finding against the code, fixes it or delegates the fix, and ends with `fixed`.
+   kingpin pushes, and posts the map as the round's fix comment. A `fixed` status
+   can also correct the PR's description, which kingpin then writes again (see
    [Correcting the description](#correcting-the-description)).
 8. Back to step 5.
 
@@ -1718,7 +1736,9 @@ returned must-fix counts of 2, 1 and 1, with 9 distinct findings, 7 of them seen
 only one reviewer: an open-ended review samples the diff. So a round is bounded and
 checked:
 
-- each round reviews the whole PR, never only the commits since the last round;
+- until a person reopens the run after a ready verdict, each round reviews the
+  whole PR, never only the commits since the last round; from then on, each
+  review covers the change since that verdict, all of it;
 - each round's reviewer is a fresh session, bound to a profile, never the lead's
   own session;
 - a review carries a coverage table that names every changed file, plus
@@ -1746,16 +1766,16 @@ checked:
   entry per behavior, with `path`, `line` and `what` (the input, and what it now
   gets). Each entry gives either `stated`, one of `issue`, `description`,
   `decisions` or `comments`, or `finding`, the number of its finding counting
-  from 1; in the review of a fix for a person's request after a ready verdict,
-  whose prompt quotes the request, `stated` may also be `request`, for a change
-  the request asks for, and a later review finds such a change in `decisions`,
-  where kingpin records the request; it is `[]` when the change alters no
-  behavior. kingpin
-  sends a review back once, as it does for `untested_paths`, when the list is
-  missing; an entry has no path or no `what`; an entry has neither field, or
-  both; `finding` is out of range; or `stated` is not one of the places that
-  review takes. kingpin keeps each entry on its
-  finding when it sorts the findings by severity. A finding that an entry names
+  from 1; in a review whose prompt quotes a person's request after a ready
+  verdict, as each review of the change since the reopen does, `stated` may
+  also be `request`, for a change the request asks for, and a review that does
+  not quote it finds such a change in `decisions`, where kingpin records the
+  request; it is `[]` when the change alters no behavior. kingpin sends a
+  review back once, as it does for `untested_paths`, when the list is missing;
+  an entry has no path or no `what`; an entry has neither field, or both;
+  `finding` is out of range; or `stated` is not one of the places that review
+  takes. kingpin keeps each entry on its finding when it sorts the findings by
+  severity. A finding that an entry names
   may not carry `missing_test`: kingpin sends such a review back. So the
   `full_reviews` rule never exempts a change in behavior that the PR does not
   state;
@@ -1774,10 +1794,11 @@ checked:
   `--block-on`, defaults to `med`;
 - a fix makes the narrowest change and touches nothing else, except for a missing
   test. A lead that accepts a finding that a code path has no test does the Paths
-  pass again over the whole diff, and tests every path that has none, not only the
-  paths the finding names: a test for a path the PR adds or changes never widens a
-  fix. A test is also a fix that a finding below the gate can have, as a text-only
-  edit is.
+  pass again over the whole diff, or over the change since the ready review in
+  the fix a reopen starts and in a fix after a review of that change, and tests
+  every path that has none, not only the paths the finding names: a test for a
+  path the PR adds or changes never widens a fix. A test is also a fix that a
+  finding below the gate can have, as a text-only edit is.
 
 The list of untested paths took the place of a count on 2026-12-10. Nothing tied
 the count to the findings. Of 19 reviews across 12 runs on 2026-12-09 and
@@ -1841,8 +1862,12 @@ finding from a bug. That is why the reviewer marks `missing_test`.
 
 The `full_reviews` limit (default 2) bounds how many rounds are full rounds. In
 rounds 1 to `full_reviews`, every finding at or above `--block-on` blocks, as
-before. A value at or above `--max-rounds` makes every round a full round; round
-numbers are the run's own, and a round after a reopen counts like any other. In a
+before, except where the reopen rule applies: after a reopen, a finding on older
+code does not block unless it ranks high or re-lists an earlier finding (see
+[Reviewing the change since a ready verdict](#reviewing-the-change-since-a-ready-verdict)).
+A value at or above `--max-rounds` makes every round a full round; round numbers
+are the run's own, and a round after a reopen counts like any other, with the
+reopen rule applied in it as in any review after a reopen. In a
 later round, a finding is exempt and does not block when the reviewer marked it
 `missing_test`, its `previous` is empty, and every line it names was last changed
 in a commit the previous round's review read. The lines are its own `path:line`
@@ -2015,6 +2040,146 @@ file, so a reviewer read it only if it came across it.
 - a config key for the guide's path;
 - a `changed_behaviors` report in the lead's `done`;
 - a separate session or model for the pass.
+
+#### Reviewing the change since a ready verdict
+
+When a person reopens a run that ended ready, kingpin records the ready review's
+round and the commit it read in `run.json` as `reopened`, for example
+`"reopened": {"round": 2, "commit": "<sha>"}`. A later reopen replaces it, and a
+resumed loop reads it back. Every review after the reopen covers the change since
+that commit, all of it, until the next reopen moves the start. A review before
+the first reopen covers the whole PR, as before.
+
+The reviewer's prompt says what the change is: the branch's own commits since the
+ready commit, with `git log --first-parent --no-merges -p <ready>..HEAD`, and for
+each merge of the base branch since then `git show --remerge-diff <merge>`, which
+is the merge's conflict resolution only; kingpin lists the merges. Fixes of
+failing checks and of the findings of any review since are part of the change
+too. The rest of the PR had a review that found it ready, and the reviewer reads
+it only to judge the change: what the change calls, what calls it, and what it
+makes untrue. The prompt gives the files the change touches, with counts, in
+place of the PR's files, and the review's coverage table names those files;
+coverage of a path the change does not touch draws a warning. The passes change
+as follows:
+
+- **Intent** reads the issue, the PR description, the findings the person
+  picked, and what they asked; every review since the reopen is told the picked
+  findings and the request, not only the first.
+- **Hunks** reads the change.
+- **Claims** checks the prose the change adds or changes, including the PR
+  description where a fix since then changed it.
+- **Paths** lists every code path the change adds or changes.
+- **Behavior** lists each way the change makes the program behave differently
+  from the commit the ready review read, not from the base branch, and replays
+  real input through that commit's code and the change's.
+- **Ledger** follows as before, as pass 6.
+
+A finding goes at the line of the change that causes it, with a line elsewhere
+that it makes wrong named in `what`. When deleted lines cause it, the finding
+gives the file and no line, and names the deleted lines in `what`.
+
+When kingpin cannot work the change out, the review covers the whole PR, and
+kingpin logs the warning `review round N covers the whole pull request, not only the change since round M's review found it ready: <reason>`. The reasons are: the
+commit is not recorded; the ready commit is not in the history of the commit
+under review, for example after a rebase; git cannot list the change; a merge
+since then brought in a commit that is not on the base branch (`origin/<base>`),
+because a review must read such code and only the base branch's own code is left
+out; or the ready review's `findings.json` cannot be read. A run reopened by a
+kingpin from before this change has no record: its reviews cover the whole PR,
+as before, with no warning.
+
+In a review of the change, kingpin runs `git blame` at the reviewed commit on
+each line a finding names: its own `path:line`, and that of each
+`untested_paths` entry it is the finding of. It blocks when at least one line
+blames to a commit of the change, a commit of
+`git rev-list --first-parent <ready>..<reviewed>` or a merge's conflict
+resolution. When every line is older, kingpin records where it came from: a line
+in the ready commit's history is `"older": "reviewed"`, and a line that a merge
+of the base branch brought in is `"older": "base"`. The finding does not block
+(`"exempt_reopen": true`), unless it ranks `high` or re-lists an earlier finding
+(`previous` is set): then it blocks. When kingpin cannot tell, which covers a
+finding with no line (deleted lines), a line git does not know, and any git
+error, the rule does not exempt the finding, so it blocks when it ranks at or
+above `--block-on`. kingpin warns when it ranks at or above `--block-on` and has
+no `previous`, a `high` finding included:
+`review round N: the reopen does not keep R<N>-F1 from blocking: kingpin cannot tell whether it is on code that round M's review found ready (<reason>)`. Checks and
+conflicts block as before.
+
+kingpin decides once, as it records the review. `findings.json` keeps `change`
+(the ready round and commit, the number of commits, the merges, and the line
+counts), `older`, and `exempt_reopen`; a resumed loop reads them back and
+reaches the same verdict. `TestKillAtEveryPointAfterAReopen` kills the loop at
+each of its 30 points after a reopen, and checks this.
+
+The reopen rule decides first, and then the `full_reviews` rule, unchanged. A
+finding both rules keep from blocking counts under `full_reviews`, with that
+rule's reason. A finding the reopen rule could not place is left alone by
+`full_reviews`, so it blocks; when `full_reviews` cannot tell, it logs `review round N: the full_reviews rule does not apply to R<N>-F1: kingpin cannot tell whether it is on code that round M's review read (<reason>)`. When the previous round's review covered only a change, it did not read older
+code, so `full_reviews` leaves a finding on older code to the reopen rule. When
+this review covers the whole PR after a review that covered only a change,
+`full_reviews` cannot tell what was read, so each of its candidates blocks with
+the warning whose reason is `round N-1's review read only the change since round
+M's review`.
+
+The review comment says what the review covered, for example
+`This review covers the change since round N's review found the pull request ready, at <commit>: 2 commits, 6 changed lines (+4/-2).`
+kingpin prints the commit shortened to 10 characters. It notes on each finding on
+older code that the reopen rule did not leave to `full_reviews` that it is on
+code that round N's review found ready, or that round N's review found ready or
+a merge of the base branch brought in. A finding the reopen rule exempts at or
+above the gate is also marked `does not block`, with the reopen reason; a finding
+both rules keep from blocking is marked with the `full_reviews` reason instead.
+The verdict line counts the reopen rule's findings after any `--full-reviews`
+count, for example
+`round 3: ready-to-merge (0 findings blocking, 2 not blocking after the reopen; checks: 1 pass)`.
+The fix prompt lists them with the findings below the gate, under "These findings
+rank below the gate, or do not block:", each with its reason. The next ledger
+leaves them out unless a person picks them, and `:fix` and `--fix` can pick them
+after a ready verdict.
+
+The fix rules' Paths pass, for a fix that accepts a missing-test finding, covers
+the change since the ready commit, not the whole diff, in two cases: the
+reopen's own fix, and a fix after a review of the change (`FixRules`). The
+reopen's own fix gets `PickedFixRules` when the person picked findings that do
+not block, and otherwise `FixRules`, when a gate the resume set makes a finding
+of the ready review block. After a whole-PR fallback review, it covers the whole
+diff as before.
+
+The review after a reopen does not read the rest of the PR again. In the
+evidence below, those reviews raised 8 med findings on such lines. A person who
+wants a fresh whole review runs `kingpin review <pr>`. A finding on older code
+that does not rank high does not block, whatever its kind, unless it re-lists an
+earlier finding. Lines that a clean merge of the base branch brings in are not
+reviewed: they are the base branch's code, and the checks run on the merged
+result.
+
+Measured over 41 runs of one private repository, created 2026-12-09 to 12-16,
+which a person reopened 25 times:
+
+- Each of the 25 reopens picked findings that did not block. 3 also merged the
+  base branch in, and 1 of those also carried a request.
+- The reopen's own change was small: a median of 45 changed lines, against 1,424
+  in the whole PR; 2,286 lines in all 25, against 50,154.
+- The 25 reviews after a reopen cost $269 and 8.3 hours. The 25 fixes cost $52
+  and 2.9 hours.
+- 20 of the 25 reviews raised no blocking finding. The other 5 raised 8, all med,
+  all on lines the ready review had read: 6 missing tests, a test that passes
+  only on its first run in a process, and a stale README paragraph. None was on
+  the reopen's change.
+- Of all 63 findings of the 25 reviews, 43 were on lines the ready review had
+  read, 12 on the reopen's change, 1 on a line from the base branch, and 7 named
+  no line `git blame` could place.
+- 7 of the 25 reopens came after a ready verdict that was itself the review of a
+  reopen.
+- 13 of the 25 reviews were in round 2, which `full_reviews` (default 2) keeps a
+  full round. Of the 8 blocking findings, that rule would exempt the 4 in rounds
+  3 and later, all missing tests. It changes nothing about what the 25 reviews
+  cost.
+
+The rule exists because the review after a reopen read the whole PR, a median of
+32 times the lines of the change it followed (22 times over all 25), cost 5 times
+what the fix did, and found nothing on the change that blocked. The code is in `internal/flow/afterreopen.go` and
+`internal/review`.
 
 ### Correcting the description
 

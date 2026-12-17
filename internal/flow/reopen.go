@@ -257,6 +257,7 @@ func (l *Loop) reopen(ctx context.Context, r *Reopened) error {
 	st.Status, st.Ended, st.Ready = run.Stopped, time.Time{}, false
 	st.Reason = "reopened by a person: the lead " + r.String()
 	st.Picked, st.Request, st.Conflict = ids, nil, r.Conflict
+	st.Reopened = &review.Ready{Round: st.Round, Commit: st.Reviewed}
 	if r.Request != "" {
 		st.Request = &run.Request{Round: st.Round, Text: r.Request}
 		st.Decisions = append(st.Decisions, run.Decision{
