@@ -1152,8 +1152,9 @@ what stands has changed between reads.
 
 The text comes from outside and no control character may reach a terminal, so
 `Read` cleans it as it makes the record. A comment's text has `\r\n` turned into
-`\n` first, since comment bodies often have CRLF line ends, then control
-characters shown as their pictures with tabs kept, then is trimmed at both ends.
+`\n` first, since comment bodies often have CRLF line ends, then each C0 control
+shown as its picture (ESC is U+241B), DEL as U+2421, and each C1 control as
+U+FFFD, with tabs kept; then it is trimmed at both ends.
 A login, a path and a URL are made one line: a tab is a space and a newline is
 its picture, `U+240A`.
 

@@ -1,6 +1,7 @@
-// Package printable makes text from outside safe to draw: a control
-// character that could move the cursor or restyle the screen shows as its
-// Unicode picture.
+// Package printable makes text from outside safe to draw. Each C0 control,
+// U+0000 to U+001F, shows as its Unicode picture, U+2400 to U+241F (ESC is
+// U+241B); DEL shows as U+2421; a C1 control, U+0080 to U+009F, has no
+// picture and shows as U+FFFD.
 package printable
 
 import (
@@ -8,8 +9,10 @@ import (
 	"unicode"
 )
 
-// Text is s with each control character but a newline shown as its Unicode
-// picture, and each tab as tab.
+// Text is s with each C0 control shown as its Unicode picture, U+2400 to
+// U+241F (ESC is U+241B), except a newline, which is kept, and a tab, which
+// becomes tab; DEL shows as U+2421, and each C1 control, U+0080 to U+009F,
+// shows as U+FFFD.
 func Text(s string, tab rune) string {
 	if !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != tab }) {
 		return s
