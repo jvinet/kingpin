@@ -2,6 +2,7 @@ package colleagues
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"reflect"
 	"slices"
@@ -841,12 +842,16 @@ func TestFileAndSame(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := dir.WriteFile("colleagues.json", []byte("not json")); err != nil {
+		if err := dir.WriteFile("colleagues.json", []byte("{")); err != nil {
 			t.Fatal(err)
 		}
 		_, err = Load(dir)
-		if err == nil || !strings.Contains(err.Error(), dir.File("colleagues.json")) {
-			t.Errorf("error = %v, want the file path %s", err, dir.File("colleagues.json"))
+		if want := dir.File("colleagues.json") + ": "; err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("error = %v, want it to start with %q", err, want)
+		}
+		var se *json.SyntaxError
+		if !errors.As(err, &se) {
+			t.Errorf("error %v is %T, want a *json.SyntaxError", err, err)
 		}
 	})
 
@@ -1109,4 +1114,161 @@ func itemIDs(items []Item) []string {
 		out[i] = it.ID
 	}
 	return out
+}
+
+// A named bot counts as a colleague in every list, and counts nowhere when not named.
+func TestANamedBotCountsInEveryList(t *testing.T) {
+	bot := func(id, body string) github.Remark {
+		r := remark(id, "review-bot[bot]", at(1))
+		r.Author = botAuthor("review-bot[bot]")
+		r.Association = "NONE"
+		r.Body = body
+		return r
+	}
+	thread := bot("T1", "thread from bot")
+	threadComments := github.Thread{ID: "T1", Comments: []github.Remark{thread}}
+	review := bot("R1", "please fix")
+	opinion := withState(bot("O1", "opinion"), "CHANGES_REQUESTED")
+	for _, c := range []struct {
+		name  string
+		disc  github.Discussion
+		check func(t *testing.T, rec Record)
+	}{
+		{
+			name: "thread",
+			disc: github.Discussion{Threads: []github.Thread{threadComments}},
+			check: func(t *testing.T, rec Record) {
+				if len(rec.Items) != 1 || rec.Items[0].Kind != KindThread || rec.Items[0].Author != "review-bot[bot]" {
+					t.Errorf("items = %+v, want one thread by review-bot[bot]", rec.Items)
+				}
+			},
+		},
+		{
+			name: "review",
+			disc: github.Discussion{Reviews: []github.Remark{review}},
+			check: func(t *testing.T, rec Record) {
+				if len(rec.Items) != 1 || rec.Items[0].Kind != KindReview || rec.Items[0].Author != "review-bot[bot]" {
+					t.Errorf("items = %+v, want one review by review-bot[bot]", rec.Items)
+				}
+			},
+		},
+		{
+			name: "opinion",
+			disc: github.Discussion{Opinions: []github.Remark{opinion}},
+			check: func(t *testing.T, rec Record) {
+				if len(rec.Requests) != 1 || rec.Requests[0].Author != "review-bot[bot]" {
+					t.Errorf("requests = %+v, want one by review-bot[bot]", rec.Requests)
+				}
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Run("named", func(t *testing.T) {
+				rec := Read(c.disc, []string{"review-bot"}, Record{}, baseTime)
+				c.check(t, rec)
+			})
+			t.Run("unnamed", func(t *testing.T) {
+				rec := Read(c.disc, nil, Record{}, baseTime)
+				if len(rec.Items) != 0 || len(rec.Requests) != 0 {
+					t.Errorf("record = %+v, want no items or requests", rec)
+				}
+			})
+		})
+	}
+}
+
+// A single unanswered comment has singular words in Short and Sentence.
+func TestOneUnansweredComment(t *testing.T) {
+	rec := Record{Items: []Item{{ID: "C1", Kind: KindComment, Author: "ann", Unanswered: true}}}
+	if got := rec.Sentence(0); got != "1 comment from a colleague is unanswered" {
+		t.Errorf("Sentence(0) = %q", got)
+	}
+	if got := rec.Sentence(1); got != "1 comment from a colleague is unanswered (C1 ann's comment)" {
+		t.Errorf("Sentence(1) = %q", got)
+	}
+	if got := rec.Short(); got != "1 unanswered" {
+		t.Errorf("Short() = %q", got)
+	}
+}
+
+// A comment's item carries its URL.
+func TestCommentURL(t *testing.T) {
+	rec := Read(github.Discussion{Comments: []github.Remark{remark("C1", "ann", at(1))}}, nil, Record{}, baseTime)
+	if len(rec.Items) != 1 || rec.Items[0].URL != "https://github.com/o/r/C1" {
+		t.Errorf("items = %+v, want C1 with its URL", rec.Items)
+	}
+}
+
+// The on-disk record shows the kinds as thread, comment and review.
+func TestTheRecordFileFormat(t *testing.T) {
+	dir, err := run.Create(t.TempDir(), "r-format")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := Record{
+		At: baseTime,
+		Items: []Item{
+			{ID: "C1", Key: "T1", Kind: KindThread, Author: "bob", URL: "https://example/thread", Place: "a.go:1", Outdated: true, Text: "fix this", Unanswered: true},
+			{ID: "C2", Key: "M1", Kind: KindComment, Author: "ann", URL: "https://example/comment", Text: "look", Unanswered: false},
+			{ID: "C3", Key: "R1", Kind: KindReview, Author: "carol", URL: "https://example/review", Text: "please fix", Unanswered: true},
+		},
+		Requests: []Request{{Author: "carol", URL: "https://example/request"}},
+		IDs:      map[string]int{"T1": 1, "M1": 2, "R1": 3},
+	}
+	if err := rec.Save(dir); err != nil {
+		t.Fatal(err)
+	}
+	b, err := dir.ReadFile("colleagues.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{
+  "at": "2026-12-16T12:00:00Z",
+  "items": [
+    {
+      "id": "C1",
+      "key": "T1",
+      "kind": "thread",
+      "author": "bob",
+      "url": "https://example/thread",
+      "place": "a.go:1",
+      "outdated": true,
+      "text": "fix this",
+      "unanswered": true
+    },
+    {
+      "id": "C2",
+      "key": "M1",
+      "kind": "comment",
+      "author": "ann",
+      "url": "https://example/comment",
+      "text": "look",
+      "unanswered": false
+    },
+    {
+      "id": "C3",
+      "key": "R1",
+      "kind": "review",
+      "author": "carol",
+      "url": "https://example/review",
+      "text": "please fix",
+      "unanswered": true
+    }
+  ],
+  "requests": [
+    {
+      "author": "carol",
+      "url": "https://example/request"
+    }
+  ],
+  "ids": {
+    "M1": 2,
+    "R1": 3,
+    "T1": 1
+  }
+}
+`
+	if string(b) != want {
+		t.Errorf("colleagues.json:\n got %q\nwant %q", string(b), want)
+	}
 }
