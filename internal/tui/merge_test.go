@@ -847,6 +847,9 @@ func TestMergeFromTheInputLine(t *testing.T) {
 			if cmd == nil {
 				t.Fatal(":merge returned no read command")
 			}
+			if a.input.in.Focused() {
+				t.Error("the input line kept the keys after :merge")
+			}
 			update(a, cmd())
 			if !a.modal.Active() {
 				t.Fatal("no dialog")
