@@ -1884,8 +1884,9 @@ rest: `git show origin/<base>:REVIEW.md`. The prompt says what the guide is: the
 repository's own list of what its reviews check. The reviewer applies its checks
 with the passes. kingpin's severity rules, its gate and the status block still
 decide: where the guide ranks findings its own way, or says what to post and
-when, kingpin's rules apply. A blank file, or a `REVIEW.md` that is a directory
-or a submodule, is no guide; with no guide the prompt is as before. A git error
+when, kingpin's rules apply. A blank file, or a `REVIEW.md` that is a directory,
+a submodule or a symlink, is no guide: a symlink's blob is the path it points
+to, not that file's text; with no guide the prompt is as before. A git error
 reading it is a warning, and the review goes on without the guide: the guide
 helps a review, and a run does not stop for it. A loop stopped while it reads
 the guide stops, as at any other point, and reads the guide again when it

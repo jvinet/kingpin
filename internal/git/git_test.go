@@ -359,6 +359,35 @@ func TestFileAt(t *testing.T) {
 	if got, err := r.FileAt(ctx, "no-such-ref", "REVIEW.md"); err == nil {
 		t.Errorf("FileAt(no-such-ref, REVIEW.md) = %q, nil; want an error", got)
 	}
+
+	if err := os.MkdirAll(filepath.Join(dir, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join("docs", "review-guide.md"), "linked guide\n")
+	if err := os.Symlink("docs/review-guide.md", filepath.Join(dir, "LINK.md")); err != nil {
+		t.Fatal(err)
+	}
+	write("EXEC.md", "exec guide\n")
+	run(t, dir, "add", "docs/review-guide.md", "LINK.md")
+	run(t, dir, "add", "--chmod=+x", "EXEC.md")
+	run(t, dir, "commit", "--quiet", "-m", "c3")
+	c3 := run(t, dir, "rev-parse", "HEAD")
+	ls := run(t, dir, "ls-tree", c3, "--", "LINK.md", "EXEC.md")
+	if !strings.Contains(ls, "120000 blob") || !strings.Contains(ls, "100755 blob") {
+		t.Fatalf("ls-tree of c3 lacks 120000 for LINK.md or 100755 for EXEC.md:\n%s", ls)
+	}
+	for _, c := range []struct {
+		ref, path, want string
+	}{
+		{c3, "LINK.md", ""},
+		{c3, "EXEC.md", "exec guide"},
+		{c3, "docs/review-guide.md", "linked guide"},
+	} {
+		got, err := r.FileAt(ctx, c.ref, c.path)
+		if err != nil || got != c.want {
+			t.Errorf("FileAt(%s, %s) = %q, %v; want %q", c.ref, c.path, got, err, c.want)
+		}
+	}
 }
 
 func TestBlameRefusesOutputThatIsNotAnObjectID(t *testing.T) {
