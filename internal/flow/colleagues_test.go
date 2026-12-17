@@ -120,6 +120,13 @@ func TestColleaguesEventWithEachVerdict(t *testing.T) {
 		}
 	}, func(t *testing.T, w *world, d *run.Dir, st *run.State) {
 		with = snapshotReady(t, w, d, st)
+		b, err := d.ReadFile("events.jsonl")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), `"kind":"colleagues"`) {
+			t.Errorf("events.jsonl lacks the raw colleagues kind:\n%s", b)
+		}
 	})
 
 	if base.Status != with.Status || base.Ready != with.Ready || base.Round != with.Round ||
