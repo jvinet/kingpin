@@ -4,6 +4,7 @@ import (
 	"image/color"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -219,5 +220,34 @@ func TestSearchingColoredCode(t *testing.T) {
 	press(a, "enter")
 	if got := ansi.Strip(a.detailTitle()); !strings.HasSuffix(got, "</echo> 1/2") {
 		t.Errorf("title %q", got)
+	}
+}
+
+// unstraddled pads before a wide character that would straddle a fixed
+// multiple of the width, leaving every other line, including styled ones,
+// as it is.
+func TestUnstraddled(t *testing.T) {
+	long := strings.Repeat("a", 20)
+	cases := []struct {
+		name string
+		in   []string
+		w    int
+		want []string
+	}{
+		{name: "wide straddles", in: []string{"abc山d"}, w: 4, want: []string{"abc 山d"}},
+		{name: "wide ends at edge", in: []string{"ab山x"}, w: 4, want: []string{"ab山x"}},
+		{name: "line fits", in: []string{"abc"}, w: 4, want: []string{"abc"}},
+		{name: "long ascii", in: []string{long}, w: 4, want: []string{long}},
+		{name: "styled", in: []string{"\x1b[31mabc山d\x1b[0m"}, w: 4, want: []string{"\x1b[31mabc 山d\x1b[0m"}},
+		{name: "emoji cluster", in: []string{"a👩‍💻b"}, w: 2, want: []string{"a 👩‍💻b"}},
+		{name: "width one", in: []string{"abc山d"}, w: 1, want: []string{"abc山d"}},
+		{name: "width zero", in: []string{"abc山d"}, w: 0, want: []string{"abc山d"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := unstraddled(c.in, c.w); !reflect.DeepEqual(got, c.want) {
+				t.Errorf("unstraddled(%q, %d) = %q, want %q", c.in, c.w, got, c.want)
+			}
+		})
 	}
 }

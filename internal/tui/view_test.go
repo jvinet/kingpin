@@ -38,10 +38,10 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 	rec := colleagues.Record{At: t0}
 	for i := 0; i < 123; i++ {
 		author, place := "bob", "a.go:1"
-		if i%17 == 0 {
+		if i%3 == 0 {
 			author = "山田"
 		}
-		if i%19 == 0 {
+		if i%2 == 0 {
 			place = strings.Repeat("internal/some/long/path/", 3) + fmt.Sprintf("file%d.go:%d", i, i+1)
 		}
 		kind := colleagues.KindComment
@@ -64,10 +64,13 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 	}
 	saveColleagues(t, colleaguesFx, rec)
 	colleaguesFx.log(harness.Event{Kind: flow.KindColleagues, Text: rec.Text()})
+	wideFx := newFixture(t).shipRun()
+	wideFx.log(harness.Event{Kind: flow.KindWarning, Text: strings.Repeat("ok ✅ 山田 ", 100)})
 	states := map[string]func(a *App){
 		"panes":           func(*App) {},
 		"colleagues":      func(*App) {},
 		"colleagues/text": func(a *App) { press(a, "tab", "enter") },
+		"wide/text":       func(a *App) { press(a, "tab", "enter") },
 		"nousage":         func(a *App) { press(a, "u") },
 		"notimeline":      func(a *App) { press(a, "z") },
 		"notl/end":        func(a *App) { press(a, "z", "$") },
@@ -100,7 +103,7 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 	// page one that waits on the answers.
 	reply := strings.Repeat("a long reply, ", 60)
 	answered := newFixture(t).askingAfter(reply).answered(run.Answer{Answer: "b"}, run.Answer{Answer: strings.Repeat("in my own words, ", 30)})
-	on := map[string]*fixture{"questions": answered, "answers": answered, "colleagues": colleaguesFx, "colleagues/text": colleaguesFx}
+	on := map[string]*fixture{"questions": answered, "answers": answered, "colleagues": colleaguesFx, "colleagues/text": colleaguesFx, "wide/text": wideFx}
 	asking := newFixture(t).askingAfter(reply)
 	for name := range states {
 		if strings.HasPrefix(name, "page") {

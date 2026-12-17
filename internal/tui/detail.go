@@ -78,7 +78,7 @@ func (d *detail) resize(w, h int) {
 	first := !d.view.Ready()
 	if w != d.width {
 		d.width = w
-		d.view.ReplaceLines(d.lines(w))
+		d.view.ReplaceLines(unstraddled(d.lines(w), w))
 	}
 	d.view.Resize(w, h)
 	d.rows = h
@@ -89,6 +89,40 @@ func (d *detail) resize(w, h int) {
 		}
 		d.scrollTo(top)
 	}
+}
+
+// unstraddled pads a line with spaces before a wide character that would
+// straddle a fixed multiple of w. bubbles' viewport soft wrap cuts lines at
+// those multiples without moving a wide character to the next row, which
+// makes the row one cell too wide; the frame then wraps it and the header
+// scrolls off.
+func unstraddled(lines []string, w int) []string {
+	if w < 2 {
+		return lines
+	}
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = l
+		if ansi.StringWidth(l) <= w {
+			continue
+		}
+		var b strings.Builder
+		var state byte
+		at := 0
+		for rest := l; rest != ""; {
+			seq, cells, n, next := ansi.DecodeSequence(rest, state, nil)
+			if cells > 1 && at%w+cells > w {
+				pad := w - at%w
+				b.WriteString(strings.Repeat(" ", pad))
+				at += pad
+			}
+			b.WriteString(seq)
+			at += cells
+			rest, state = rest[n:], next
+		}
+		out[i] = b.String()
+	}
+	return out
 }
 
 // scrollTo shows line at the top of the frame, or as near it as the end of
