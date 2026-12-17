@@ -159,7 +159,7 @@ type Merge struct {
 // its difference from the merge git would have made by itself. A renamed file
 // is listed under its new name. The counts are summed over the commits, so a
 // line added by one commit and removed by a later one counts twice. It needs
-// git 2.35 or later for --diff-merges=remerge; an older git returns an error.
+// git 2.36 or later for --diff-merges=remerge; an older git returns an error.
 func (r Repo) Change(ctx context.Context, from, to string) (Change, error) {
 	out, err := r.Run(ctx, "rev-list", "--first-parent", "--reverse", "--parents", from+".."+to)
 	if err != nil {
