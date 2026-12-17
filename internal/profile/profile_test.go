@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,8 @@ limits:
   block_on: low
   checks_settle: 45s
 notify: ["/opt/pigeon/bin/pigeon", "hook", "kingpin"]
+colleagues:
+  bots: [review-bot, "dependabot[bot]"]
 `
 
 func writeConfig(t *testing.T, body string) string {
@@ -67,22 +70,32 @@ func TestLoadAndBind(t *testing.T) {
 	if got := strings.Join(c.Notify, " "); got != "/opt/pigeon/bin/pigeon hook kingpin" {
 		t.Fatalf("notify %q", got)
 	}
+	if got := c.Colleagues.Bots; !slices.Equal(got, []string{"review-bot", "dependabot[bot]"}) {
+		t.Fatalf("colleagues.bots %q", got)
+	}
 }
 
 func TestLoadRejects(t *testing.T) {
 	for name, body := range map[string]string{
-		"unknown key":           "rolez:\n  lead: x\n",
-		"unknown harness":       "profiles:\n  x: {harness: opencode, model: m}\n",
-		"bad effort":            "profiles:\n  x: {harness: claude, effort: extreme}\n",
-		"bad block_on":          "limits:\n  block_on: nit\n",
-		"negative full_reviews": "limits:\n  full_reviews: -1\n",
-		"bad duration":          "limits:\n  checks_wait: soon\n",
-		"notify string":         "notify: pigeon hook kingpin\n",
-		"notify no prog":        "notify: [\"\", hook, kingpin]\n",
+		"unknown key":               "rolez:\n  lead: x\n",
+		"unknown harness":           "profiles:\n  x: {harness: opencode, model: m}\n",
+		"bad effort":                "profiles:\n  x: {harness: claude, effort: extreme}\n",
+		"bad block_on":              "limits:\n  block_on: nit\n",
+		"negative full_reviews":     "limits:\n  full_reviews: -1\n",
+		"bad duration":              "limits:\n  checks_wait: soon\n",
+		"notify string":             "notify: pigeon hook kingpin\n",
+		"notify no prog":            "notify: [\"\", hook, kingpin]\n",
+		"unknown colleagues key":    "colleagues:\n  botz: [x]\n",
+		"blank colleagues bot":      "colleagues:\n  bots: [review-bot, \"\"]\n",
+		"colleagues bots is string": "colleagues:\n  bots: review-bot\n",
 	} {
 		if _, err := Load(writeConfig(t, body)); err == nil {
 			t.Errorf("%s: Load accepted %q", name, body)
 		}
+	}
+	path := writeConfig(t, "colleagues:\n  bots: [\"\"]\n")
+	if _, err := Load(path); err == nil || !strings.HasSuffix(err.Error(), ": colleagues.bots: a login in the list is empty") {
+		t.Errorf("blank login: error %v, want the exact colleagues.bots message", err)
 	}
 }
 

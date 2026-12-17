@@ -12,9 +12,10 @@
 //	inbox/          messages, answers and a cancel request from other kingpin processes
 //	loop.lock       held by the process running the loop, for as long as it runs
 //
-// Only the loop writes run.json, sessions.json, events.jsonl and colleagues.json. Every other
-// kingpin process reads them, and writes only to inbox/, by renaming a
-// finished file into place, so the loop never reads half a message.
+// Only the loop writes run.json, sessions.json, events.jsonl and
+// colleagues.json. Every other kingpin process reads them, and writes only to
+// inbox/, by renaming a finished file into place, so the loop never reads half
+// a message.
 //
 // Beside the run directories, retired-codes lists the codes of the runs that
 // kingpin prune deleted, which NewCode never draws again.

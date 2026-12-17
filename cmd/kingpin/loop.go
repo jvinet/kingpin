@@ -113,7 +113,7 @@ func cmdShip(ctx context.Context, args []string) int {
 	if err != nil {
 		return errf("ship", "%v", err)
 	}
-	return drive(dir, lock, gh, *plain, cfg.Notify)
+	return drive(dir, lock, gh, *plain, cfg)
 }
 
 func cmdReview(ctx context.Context, args []string) int {
@@ -174,7 +174,7 @@ func cmdReview(ctx context.Context, args []string) int {
 	if err != nil {
 		return errf("review", "%v", err)
 	}
-	return drive(dir, lock, gh, *plain, cfg.Notify)
+	return drive(dir, lock, gh, *plain, cfg)
 }
 
 func cmdResume(ctx context.Context, args []string) int {
@@ -263,16 +263,16 @@ func cmdResume(ctx context.Context, args []string) int {
 			return errf("resume", "%v", err)
 		}
 	}
-	// The run keeps what it started with, so only the notify command, which
-	// is not part of it, comes from the config. A config that does not load
-	// costs only that.
-	var notifyArgv []string
-	if cfg, err := profile.Load(profile.ConfigPath()); err != nil {
-		fmt.Fprintf(os.Stderr, "kingpin: warning: %v; this loop runs without a notify command\n", err)
+	// The run keeps what it started with, so only the notify command and the
+	// bots that count as colleagues, neither of which is part of it, come
+	// from the config. A config that does not load costs both.
+	cfg := &profile.Config{}
+	if loaded, err := profile.Load(profile.ConfigPath()); err != nil {
+		fmt.Fprintf(os.Stderr, "kingpin: warning: %v; this loop runs without a notify command, and counts no bot's comments\n", err)
 	} else {
-		notifyArgv = cfg.Notify
+		cfg = loaded
 	}
-	return drive(dir, lock, gh, *plain, notifyArgv)
+	return drive(dir, lock, gh, *plain, cfg)
 }
 
 // runLimits applies the flags to the configured limits.
@@ -331,18 +331,21 @@ const plainUsage = "Print lines at a prompt, not the full-screen view"
 // drive runs the run's loop in the foreground, and reports how the run came
 // out. On a terminal it runs under the full-screen view, unless plain; off a
 // terminal, on a dumb one, or plain, under the line console. It releases the
-// lock. notifyArgv, the config's notify command, is told of each change in
-// what the run asks of a person, and that this process exits.
-func drive(dir *run.Dir, lock *run.Lock, gh flow.GitHub, plain bool, notifyArgv []string) int {
+// lock. The config's notify command is told of each change in what the run
+// asks of a person, and that this process exits; its colleagues bots are
+// the ones whose comments count as a colleague's.
+func drive(dir *run.Dir, lock *run.Lock, gh flow.GitHub, plain bool, cfg *profile.Config) int {
 	code := ""
 	if st, err := dir.Load(); err == nil {
 		code = st.Code
 	}
-	n := notify.New(notifyArgv, dir.ID, code)
+	n := notify.New(cfg.Notify, dir.ID, code)
+	deps := loopDeps(gh, n)
+	deps.Bots = cfg.Colleagues.Bots
 	if !plain && canView(isTerminal(os.Stdin), isTerminal(os.Stdout), os.Getenv) {
-		return driveView(dir, lock, gh, n)
+		return driveView(dir, lock, deps, n)
 	}
-	return driveConsole(dir, lock, gh, n)
+	return driveConsole(dir, lock, deps, n)
 }
 
 // loopDeps is what a foreground loop runs against.
@@ -363,14 +366,13 @@ func notifyExit(n *notify.Command) {
 }
 
 // driveConsole runs the run's loop in the foreground with the line console.
-func driveConsole(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) int {
+func driveConsole(dir *run.Dir, lock *run.Lock, deps flow.Deps, n *notify.Command) int {
 	defer lock.Release()
 	loopCtx, stopLoop := context.WithCancel(context.Background())
 	defer stopLoop()
 	c := console.New(dir, stopLoop, styled(isTerminal(os.Stdout), os.Getenv))
 	defer c.Close()
 
-	deps := loopDeps(gh, n)
 	deps.Sink = c.Sink
 	deps.Wake = c.Wake()
 	if c.Raw() {
@@ -422,7 +424,7 @@ func driveConsole(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Comman
 // After a ready verdict, :fix in the view reopens the run and runs a new loop
 // on it, and :merge merges its PR; after a stop, :resume runs a new loop on
 // the run. Each runs in this process, which holds the run's lock throughout.
-func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) int {
+func driveView(dir *run.Dir, lock *run.Lock, deps flow.Deps, n *notify.Command) int {
 	defer lock.Release()
 	loopCtx, stopLoop := context.WithCancel(context.Background())
 	defer stopLoop()
@@ -443,7 +445,6 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) 
 		Resume: fg.resume,
 		Merge:  fg.merge,
 	})
-	deps := loopDeps(gh, n)
 	deps.Sink = ui.Sink
 	deps.Wake = ui.Wake()
 	deps.Takeover = ui.Takeover

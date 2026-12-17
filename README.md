@@ -187,9 +187,9 @@ set), or the path in `$KINGPIN_CONFIG`. The file is optional: without it, pass
 fast.
 
 Runs snapshot their profiles, prompt set, and limits at startup, so editing
-`config.yaml` does not alter an in-progress run. `notify` is not part of the
-run snapshot: `resume` re-reads it (and warns and continues without it if the
-file fails to load).
+`config.yaml` does not alter an in-progress run. `notify` and `colleagues` are not
+part of the run snapshot: each process reads them as it starts, so `resume`
+re-reads them (and warns and continues without them if the file fails to load).
 
 ### Profiles
 
@@ -272,6 +272,25 @@ Omitted or `0` values use the default. Durations use Go syntax (`90s`, `5m`,
 `1h30m`). Every limit has a matching CLI flag (`--max-rounds`, etc.) that
 overrides the file for one run or on `kingpin resume` (e.g.
 `kingpin resume --max-rounds 5`).
+
+### Colleagues
+
+kingpin tells you which comments from colleagues on the pull request you have not
+answered. It changes no verdict, and kingpin answers none of them.
+
+A colleague is anyone but you whom GitHub marks as an owner, member or
+collaborator on the comment itself. A bot counts only when `colleagues.bots`
+names its login, in any letter case, with or without `[bot]`. The default is no
+bot:
+
+```yaml
+colleagues:
+  bots: [some-review-bot]
+```
+
+You are the account that `gh` is signed in as. A thread is answered when you have
+the last word in it, or it is resolved. A comment in the conversation and a
+review's summary are answered by any later comment of yours in the conversation.
 
 ### Notify
 

@@ -432,9 +432,9 @@ among the runs under one state directory, so it never goes in the PR. A run made
 before codes has none, and kingpin names it by its ID.
 
 Only the loop writes `run.json`, `sessions.json`, `events.jsonl` and
-`colleagues.json`, so they need no lock of their own. Every other kingpin process reads them, and writes only to
-`inbox/`, by renaming a finished file into place, so the loop never reads half a
-message.
+`colleagues.json`, so they need no lock of their own. Every other kingpin
+process reads them, and writes only to `inbox/`, by renaming a finished file
+into place, so the loop never reads half a message.
 
 kingpin fixes a session's ID before its first turn where the harness allows it
 (claude's and pi's `--session-id`), so resuming them never depends on parsing the
@@ -1075,8 +1075,10 @@ association, and otherwise is nobody; names match in any letter case, with or
 without a `[bot]` suffix on either side. A name in `bots` never matches a `User`,
 because anyone could register an ordinary account with an app's login. A bot's
 association does not tell a colleague's bot from a stranger's, so the bots list
-names the ones whose comments count. Among people, `OWNER`, `MEMBER` and
-`COLLABORATOR` are colleagues, and anyone else is nobody.
+names the ones whose comments count. The list is `colleagues.bots` in the config;
+each process reads it as it starts and it is not in the run's snapshot, so a
+person can name a bot while a run is under way. Among people, `OWNER`, `MEMBER`
+and `COLLABORATOR` are colleagues, and anyone else is nobody.
 
 **What is skipped.** A remark that is minimized, or whose state is `PENDING` or
 `DISMISSED`, counts neither as a question nor as an answer. So does one of the
@@ -1136,12 +1138,13 @@ with each round's verdict, after the verdict is logged and before the loop acts
 on it; a resumed loop that computes a verdict again reads again. The verdict
 does not depend on the read. A read takes at most a minute, so a `gh` that hangs
 cannot hold the run. A read that fails is a warning, and the last record stays,
-with its time: without the last record, numbers would start again. The record is
-saved before the event is logged, so an ID a person has seen is always on disk,
-and a loop killed between the two gives the item the same ID. The event is
-logged with every verdict while something is outstanding, and otherwise only when
-a read differs from the last record. No worker is given a colleague's text. The
-event is `PEERS` in the console, its line names each unanswered item and who
+with its time: without the last record, numbers would start again. A config that
+does not load costs a resumed loop the bots as well as the notify command. The
+record is saved before the event is logged, so an ID a person has seen is always
+on disk, and a loop killed between the two gives the item the same ID. The event
+is logged with every verdict while something is outstanding, and otherwise only
+when a read differs from the last record. No worker is given a colleague's text.
+The event is `PEERS` in the console, its line names each unanswered item and who
 requests changes, and the view shows the comments' text on `enter`.
 
 **The words.** The package words the record: `Open` returns the unanswered
@@ -2295,6 +2298,8 @@ limits:
   checks_settle: 60s
   checks_wait: 30m
 notify: ["/home/you/.tmux/plugins/pigeon/bin/pigeon", "hook", "kingpin"]  # optional
+colleagues:
+  bots: [some-review-bot]  # optional: the bots whose comments count
 ```
 
 ```sh
