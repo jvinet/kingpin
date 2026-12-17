@@ -303,6 +303,8 @@ colleagues:
 You are the account that `gh` is signed in as. A thread is answered when you have
 the last word in it, or it is resolved. A comment in the conversation and a
 review's summary are answered by any later comment of yours in the conversation.
+A comment kingpin posts, such as a round's review or its verdict, answers nothing:
+it carries kingpin's marker, even though it is posted from your account.
 
 You see it as a `PEERS` line with each verdict, the view's header on the PR row,
 the `:merge` dialog, a `colleagues` row in `kingpin status --run <code>`, and a
