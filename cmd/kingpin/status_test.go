@@ -526,3 +526,26 @@ func TestStatusListsTheNewestRunFirst(t *testing.T) {
 		t.Errorf("the list:\n%s\nwant (code, run):\n%s", out.String(), strings.Join(want, "\n"))
 	}
 }
+
+// A last line that parses as JSON but has no event kind is skipped, and the
+// event before it is returned.
+func TestLastEventSkipsAnEventWithNoKind(t *testing.T) {
+	d, err := run.Create(t.TempDir(), "r-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Event(harness.Event{Time: time.Now(), Kind: harness.KindText, Text: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := d.ReadFile("events.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteFile("events.jsonl", append(b, []byte("{}\n")...)); err != nil {
+		t.Fatal(err)
+	}
+	e, ok := lastEvent(d)
+	if !ok || e.Kind != harness.KindText || e.Text != "ok" {
+		t.Errorf("lastEvent = %+v, %v, want the earlier text event", e, ok)
+	}
+}

@@ -338,3 +338,20 @@ func waitForFile(t *testing.T, path string) {
 		}
 	}
 }
+
+// The view's cancel asks the loop to cancel the run, and says so.
+func TestViewOptionsCancelPostsTheRequest(t *testing.T) {
+	dir, err := run.Create(t.TempDir(), "r-cancel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fg := &foreground{ctx: t.Context(), dir: dir}
+	said, err := fg.viewOptions(nil).Cancel()
+	if want := "Ending the run: the loop stops the running turn first."; err != nil || said != want {
+		t.Fatalf("cancel: %q, %v; want %q", said, err, want)
+	}
+	msgs, err := dir.Inbox()
+	if err != nil || len(msgs) != 1 || msgs[0].Kind != run.MsgCancel {
+		t.Errorf("inbox = %+v, %v; want one cancel", msgs, err)
+	}
+}
