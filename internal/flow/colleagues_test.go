@@ -173,6 +173,59 @@ func TestColleaguesEventWithEachVerdict(t *testing.T) {
 	}
 }
 
+// The record is dated when the read began, not when it finished: a comment
+// written during a slow read is then never older than the record without
+// being in it.
+func TestColleaguesReadAtIsWhenReadBegan(t *testing.T) {
+	withReadyRun(t, func(t *testing.T, w *world, d *run.Dir) {
+		now := time.Now()
+		bob := discussionRemark("bob", "bob", now.Add(-2*time.Hour))
+		bob.Body = "please answer"
+		w.gh.discussion.Comments = []github.Remark{bob}
+		w.gh.onDiscuss = func(context.Context) error {
+			time.Sleep(5 * time.Second)
+			return nil
+		}
+	}, func(t *testing.T, w *world, d *run.Dir, st *run.State) {
+		s := snapshotReady(t, w, d, st)
+		if len(s.Colleagues) == 0 {
+			t.Fatal("no colleagues event")
+		}
+		last := s.Colleagues[len(s.Colleagues)-1]
+		if s.Record.At.IsZero() || last.Time.Sub(s.Record.At) != 5*time.Second {
+			t.Errorf("record At %v, event %v: want 5s between the start of the read and its event", s.Record.At, last.Time)
+		}
+	})
+}
+
+// A canceled read is not reported as the one-minute timeout: only the inner
+// deadline is the timeout's own error.
+func TestReadColleaguesCanceledContextError(t *testing.T) {
+	withReadyRun(t, nil, func(t *testing.T, w *world, d *run.Dir, st *run.State) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		started := make(chan struct{})
+		w.gh.mu.Lock()
+		w.gh.onDiscuss = func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			return errors.New("signal: killed")
+		}
+		w.gh.mu.Unlock()
+		done := make(chan error, 1)
+		go func() {
+			_, err := ReadColleagues(ctx, d, st, w.deps())
+			done <- err
+		}()
+		<-started
+		cancel()
+		err := <-done
+		if err == nil || !strings.Contains(err.Error(), "signal: killed") || strings.Contains(err.Error(), "no answer within") {
+			t.Errorf("error = %v, want signal: killed and not a timeout", err)
+		}
+	})
+}
+
 func TestColleaguesTextGoesNowhere(t *testing.T) {
 	const bobWords, carolWords = "SECRET-BOB-WORDS", "SECRET-CAROL-WORDS"
 	withReadyRun(t, func(t *testing.T, w *world, d *run.Dir) {
