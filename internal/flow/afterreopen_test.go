@@ -132,6 +132,39 @@ func TestTheReviewAfterAReopenCoversTheChangeSince(t *testing.T) {
 	})
 }
 
+func TestAReopenSumsTheChangesLineCounts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		readyCommit := st.Reviewed
+		w.repo.mu.Lock()
+		w.repo.touched = map[string][]review.File{
+			sha("fix: round 2"): {
+				{Path: "c.go", Additions: 4, Deletions: 2},
+				{Path: "d.go", Additions: 3, Deletions: 5},
+			},
+		}
+		w.repo.mu.Unlock()
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), ""); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 3 {
+			t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		rev := roundFindings(t, d, 3)
+		want := &review.Change{
+			Ready:     review.Ready{Round: 2, Commit: readyCommit},
+			Commits:   1,
+			Additions: 7,
+			Deletions: 7,
+		}
+		if !reflect.DeepEqual(rev.Change, want) {
+			t.Errorf("round 3's change = %+v, want %+v", rev.Change, want)
+		}
+	})
+}
+
 func TestTheReviewAfterAReopenMustCoverTheChangesFiles(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
@@ -223,6 +256,44 @@ func TestTheReviewAfterAReopenListsEachMerge(t *testing.T) {
 		rev := roundFindings(t, d, 3)
 		if rev.Change == nil || !slices.Equal(rev.Change.Merges, []string{mergeSHA}) {
 			t.Errorf("round 3's change merges = %+v, want [%s]", rev.Change, mergeSHA)
+		}
+	})
+}
+
+func TestAReopenChecksAndRecordsEveryMerge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		w.agent.findings = map[int][]review.Finding{
+			2: belowTheGate[2],
+			3: {{Severity: "med", Path: "a.go", Line: 3, What: "merge bug",
+				Trigger: "an empty input", Consequence: "it panics"}},
+		}
+		w.agent.untested = map[int][]review.Untested{}
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "Say so in the help."); err != nil {
+			t.Fatal(err)
+		}
+		merge1 := w.repo.commit("merge one")
+		merge2 := w.repo.commit("merge two")
+		w.repo.mu.Lock()
+		if w.repo.merges == nil {
+			w.repo.merges = map[string]string{}
+		}
+		w.repo.merges[merge1] = mainMoved
+		w.repo.merges[merge2] = mainMoved
+		w.repo.baseHistory = append(w.repo.baseHistory, mainMoved)
+		w.repo.blame = map[string]string{"a.go:3": merge2}
+		w.repo.mu.Unlock()
+		st = mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "round 3 is needs-work, and --max-rounds is 2") {
+			t.Fatalf("status %s: %q, want round 3 needs-work", st.Status, st.Reason)
+		}
+		rev := roundFindings(t, d, 3)
+		if rev.Change == nil || !slices.Equal(rev.Change.Merges, []string{merge1, merge2}) {
+			t.Errorf("round 3's change merges = %+v, want [%s %s]", rev.Change, merge1, merge2)
+		}
+		if len(rev.Findings) != 1 || rev.Findings[0].Older != "" || rev.Findings[0].ExemptReopen {
+			t.Errorf("round 3 findings = %+v, want Older empty and ExemptReopen false", rev.Findings)
 		}
 	})
 }
