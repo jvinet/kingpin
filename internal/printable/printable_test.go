@@ -16,6 +16,7 @@ func TestText(t *testing.T) {
 		{name: "tab as space", in: "a\tb", tab: ' ', want: "a b"},
 		{name: "tab kept", in: "a\tb", tab: '\t', want: "a\tb"},
 		{name: "newline kept", in: "a\nb", tab: ' ', want: "a\nb"},
+		{name: "newline kept beside a control", in: "a\x1b\nb", tab: ' ', want: "a\u241b\nb"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := Text(c.in, c.tab); got != c.want {
