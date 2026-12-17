@@ -235,6 +235,7 @@ func TestUnstraddled(t *testing.T) {
 		want []string
 	}{
 		{name: "wide straddles", in: []string{"abc山d"}, w: 4, want: []string{"abc 山d"}},
+		{name: "second wide after a pad", in: []string{"abc山de山"}, w: 4, want: []string{"abc 山de山"}},
 		{name: "wide ends at edge", in: []string{"ab山x"}, w: 4, want: []string{"ab山x"}},
 		{name: "line fits", in: []string{"abc"}, w: 4, want: []string{"abc"}},
 		{name: "long ascii", in: []string{long}, w: 4, want: []string{long}},
