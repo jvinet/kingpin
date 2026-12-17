@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -467,8 +468,6 @@ func TestReviewRefusalHidesOriginCredentials(t *testing.T) {
 	}
 }
 
-// A review needs gh's answer about origin's host, and says how to get it
-// without the --publish flag that only ship has.
 // The editor's template matches how the run publishes.
 func TestIssueTemplateMatchesThePublishWay(t *testing.T) {
 	for _, c := range []struct {
@@ -486,6 +485,8 @@ func TestIssueTemplateMatchesThePublishWay(t *testing.T) {
 	}
 }
 
+// A review needs gh's answer about origin's host, and says how to get it
+// without the --publish flag that only ship has.
 func TestReviewNeedsGHsAnswerForAHost(t *testing.T) {
 	e := newEnv(t)
 	sh(t, e.primary, "git", "config", "remote.origin.url", "ssh://git@example.org/r.git")
@@ -523,6 +524,21 @@ func TestReviewNamesTheHostGHWasAskedAbout(t *testing.T) {
 	}
 	if !strings.Contains(out, "gh auth status --hostname ghe.example shows it") || strings.Contains(out, "--hostname https://") {
 		t.Errorf("review output =\n%s\nwant it naming gh auth status --hostname ghe.example and no --hostname https://", out)
+	}
+}
+
+func TestGHHostErrUnwraps(t *testing.T) {
+	inner := errors.New("gh failed")
+	err := fmt.Errorf("wrapped: %w", ghHostErr{host: "ghe.example", err: inner})
+	if !errors.Is(err, inner) {
+		t.Error("errors.Is(err, inner) = false, want true")
+	}
+	var h ghHostErr
+	if !errors.As(err, &h) {
+		t.Fatal("errors.As(err, &h) = false, want a ghHostErr")
+	}
+	if h.host != "ghe.example" {
+		t.Errorf("ghHostErr.host = %q, want %q", h.host, "ghe.example")
 	}
 }
 
