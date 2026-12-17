@@ -404,6 +404,56 @@ func TestViewOptionsCancelPostsTheRequest(t *testing.T) {
 	}
 }
 
+// viewOptions wires every view hook to the foreground loop, and leaves Leave
+// to the caller.
+func TestViewOptionsAreWired(t *testing.T) {
+	dir, err := run.Create(t.TempDir(), "r-opts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := 0
+	fg := &foreground{ctx: t.Context(), dir: dir, running: true}
+	opts := fg.viewOptions(func() { left++ })
+	if opts.Dir != dir {
+		t.Errorf("Dir = %v, want %v", opts.Dir, dir)
+	}
+	if !opts.Foreground {
+		t.Error("Foreground = false, want true")
+	}
+	if opts.Leave == nil {
+		t.Fatal("Leave is nil")
+	}
+	opts.Leave()
+	if left != 1 {
+		t.Errorf("Leave called %d times, want 1", left)
+	}
+	if opts.Fix == nil {
+		t.Fatal("Fix is nil")
+	}
+	if opts.Resume == nil {
+		t.Fatal("Resume is nil")
+	}
+	if opts.Merge == nil {
+		t.Fatal("Merge is nil")
+	}
+	if opts.Colleagues == nil {
+		t.Fatal("Colleagues is nil")
+	}
+	const want = "the run's loop has not returned yet"
+	if _, err := opts.Fix(nil, ""); err == nil || err.Error() != want {
+		t.Errorf("Fix: %v, want %q", err, want)
+	}
+	if _, err := opts.Resume(0); err == nil || err.Error() != want {
+		t.Errorf("Resume: %v, want %q", err, want)
+	}
+	if _, err := opts.Merge(); err == nil || err.Error() != want {
+		t.Errorf("Merge: %v, want %q", err, want)
+	}
+	if _, err := opts.Colleagues(); err == nil || err.Error() != want {
+		t.Errorf("Colleagues: %v, want %q", err, want)
+	}
+}
+
 // The view's colleagues read needs the run's run.json; a broken one is an error
 // before any read, with an empty record.
 func TestTheViewsColleaguesReadNeedsTheRun(t *testing.T) {
