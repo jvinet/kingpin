@@ -215,38 +215,32 @@ func (c *Client) Discussion(ctx context.Context, n int) (Discussion, error) {
 		}
 		pr := data.Data.Repository.PullRequest
 
-		if reviews.active {
-			d.Reviews = append(d.Reviews, pr.Reviews.Nodes...)
-			reviews.update(pr.Reviews.PageInfo)
-		}
-		if threads.active {
-			for _, wt := range pr.ReviewThreads.Nodes {
-				d.Threads = append(d.Threads, Thread{
-					ID:       wt.ID,
-					Resolved: wt.Resolved,
-					Outdated: wt.Outdated,
-					Path:     wt.Path,
-					Line:     wt.Line,
-					Comments: wt.Comments.Nodes,
+		// A list that has ended is not asked for, so it is missing from the
+		// answer, adds nothing and stays ended.
+		d.Reviews = append(d.Reviews, pr.Reviews.Nodes...)
+		reviews.update(pr.Reviews.PageInfo)
+		for _, wt := range pr.ReviewThreads.Nodes {
+			d.Threads = append(d.Threads, Thread{
+				ID:       wt.ID,
+				Resolved: wt.Resolved,
+				Outdated: wt.Outdated,
+				Path:     wt.Path,
+				Line:     wt.Line,
+				Comments: wt.Comments.Nodes,
+			})
+			if wt.Comments.PageInfo.HasNextPage {
+				pending = append(pending, pendingThread{
+					index:  len(d.Threads) - 1,
+					id:     wt.ID,
+					cursor: wt.Comments.PageInfo.EndCursor,
 				})
-				if wt.Comments.PageInfo.HasNextPage {
-					pending = append(pending, pendingThread{
-						index:  len(d.Threads) - 1,
-						id:     wt.ID,
-						cursor: wt.Comments.PageInfo.EndCursor,
-					})
-				}
 			}
-			threads.update(pr.ReviewThreads.PageInfo)
 		}
-		if comments.active {
-			d.Comments = append(d.Comments, pr.Comments.Nodes...)
-			comments.update(pr.Comments.PageInfo)
-		}
-		if opinions.active {
-			d.Opinions = append(d.Opinions, pr.LatestOpinionatedReviews.Nodes...)
-			opinions.update(pr.LatestOpinionatedReviews.PageInfo)
-		}
+		threads.update(pr.ReviewThreads.PageInfo)
+		d.Comments = append(d.Comments, pr.Comments.Nodes...)
+		comments.update(pr.Comments.PageInfo)
+		d.Opinions = append(d.Opinions, pr.LatestOpinionatedReviews.Nodes...)
+		opinions.update(pr.LatestOpinionatedReviews.PageInfo)
 
 		if !reviews.active && !threads.active && !comments.active && !opinions.active {
 			break
