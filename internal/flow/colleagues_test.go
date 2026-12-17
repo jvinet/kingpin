@@ -637,6 +637,26 @@ func TestReadColleagues(t *testing.T) {
 		if eventCount() != eventsBefore || warningsCount() != warningsBefore {
 			t.Error("a refused read logged an event")
 		}
+
+		// A run whose prompt set does not exist cannot build its loop: no
+		// GitHub call and no event.
+		bad := *st
+		bad.Prompts = "no-such-prompt-set"
+		discussionsBefore = w.gh.discussions
+		eventsBefore = eventCount()
+		rec, err = ReadColleagues(t.Context(), d, &bad, w.deps())
+		if err == nil {
+			t.Fatal("ReadColleagues with a missing prompt set succeeded")
+		}
+		if len(rec.Items) != 0 || len(rec.Requests) != 0 || !rec.At.IsZero() || len(rec.IDs) != 0 {
+			t.Errorf("record = %+v, want empty", rec)
+		}
+		if w.gh.discussions != discussionsBefore {
+			t.Errorf("GitHub asked %d times, want %d", w.gh.discussions, discussionsBefore)
+		}
+		if eventCount() != eventsBefore {
+			t.Errorf("events = %d, want %d", eventCount(), eventsBefore)
+		}
 	})
 }
 
