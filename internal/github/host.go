@@ -1,0 +1,67 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strings"
+)
+
+// HostOf returns the host of a git remote URL, in lower case: that of
+// https://host/…, http://, git://, ssh://[user@]host[:port]/…, and the
+// scp-like [user@]host:path, which git reads when a colon comes before any
+// slash. It returns "" for a local path and for a file:// URL.
+func HostOf(remote string) string {
+	if strings.Contains(remote, "://") {
+		u, err := url.Parse(remote)
+		if err != nil {
+			return ""
+		}
+		if u.Scheme == "file" {
+			return ""
+		}
+		return strings.ToLower(u.Hostname())
+	}
+	colon := strings.IndexByte(remote, ':')
+	if colon <= 0 {
+		return ""
+	}
+	if slash := strings.IndexByte(remote, '/'); slash >= 0 && slash < colon {
+		return ""
+	}
+	host := remote[:colon]
+	if i := strings.LastIndexByte(host, '@'); i >= 0 {
+		host = host[i+1:]
+	}
+	return strings.ToLower(host)
+}
+
+// HasAccount reports whether gh has an account for host: whether
+// `gh auth status --hostname <host> --json hosts` lists host under "hosts",
+// whatever the account's state. Only the JSON decides. Measured with gh
+// 2.107.0 on 2026-12-17, the command without --json exits 1 both for a host
+// gh has no account for and for a GitHub host that did not answer just then,
+// and with --json it exits 0 both times, printing {"hosts":{}} for the first.
+// An answer with no "hosts" object is an error that carries gh's own.
+func HasAccount(ctx context.Context, host string) (bool, error) {
+	out, err := gh(ctx, "", "auth", "status", "--hostname", host, "--json", "hosts")
+	var top map[string]json.RawMessage
+	if jerr := json.Unmarshal(out, &top); jerr == nil {
+		if raw, ok := top["hosts"]; ok {
+			var hosts map[string]json.RawMessage
+			if json.Unmarshal(raw, &hosts) == nil && hosts != nil {
+				for h := range hosts {
+					if strings.EqualFold(h, host) {
+						return true, nil
+					}
+				}
+				return false, nil
+			}
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	return false, fmt.Errorf("gh auth status printed no hosts: %q", out)
+}
