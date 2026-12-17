@@ -23,6 +23,7 @@ import (
 	"github.com/blairham/tuikit/chrome"
 	"github.com/blairham/tuikit/theme"
 	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
@@ -1415,11 +1416,13 @@ func (a *App) refused(cmd string, err error) {
 }
 
 // wrapAtSpaces lays text out at width cells, breaking each line only at
-// spaces; a word longer than width stays whole for the viewport to wrap.
+// spaces, never at a hyphen as ansi.Wordwrap does, so a git command's
+// arguments stay whole; a word longer than width stays whole for the viewport
+// to wrap.
 func wrapAtSpaces(text string, width int) []string {
 	var out []string
 	for _, line := range strings.Split(text, "\n") {
-		if width <= 0 || len(line) <= width {
+		if ansi.StringWidth(line) <= width {
 			out = append(out, line)
 			continue
 		}
@@ -1428,7 +1431,7 @@ func wrapAtSpaces(text string, width int) []string {
 			switch {
 			case cur == "":
 				cur = word
-			case len(cur)+1+len(word) <= width:
+			case ansi.StringWidth(cur)+1+ansi.StringWidth(word) <= width:
 				cur += " " + word
 			default:
 				out = append(out, cur)

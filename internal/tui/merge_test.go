@@ -250,6 +250,29 @@ func TestMergeABranchRunAsksThenMerges(t *testing.T) {
 	}
 }
 
+// wrapAtSpaces measures cells, not bytes, breaks only at spaces (never at a
+// hyphen), keeps a word longer than the width whole, and keeps each line of
+// the text apart.
+func TestWrapAtSpaces(t *testing.T) {
+	for _, c := range []struct {
+		name, text string
+		width      int
+		want       []string
+	}{
+		{"cells, not bytes", "é é", 3, []string{"é é"}},
+		{"breaks at a space", "aa bb cc", 5, []string{"aa bb", "cc"}},
+		{"not at a hyphen", "x --force-with-lease=a-b", 10, []string{"x", "--force-with-lease=a-b"}},
+		{"a long word stays whole", "a bbbbbb c", 3, []string{"a", "bbbbbb", "c"}},
+		{"lines stay apart", "a\nb", 10, []string{"a", "b"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := wrapAtSpaces(c.text, c.width); !slices.Equal(got, c.want) {
+				t.Errorf("wrapAtSpaces(%q, %d) = %q, want %q", c.text, c.width, got, c.want)
+			}
+		})
+	}
+}
+
 // A refused branch :merge opens the whole refusal, including the git command
 // that puts origin's branch back, in a detail as well as the one-row flash.
 func TestMergeRefusalOfABranchRunShowsWhole(t *testing.T) {
