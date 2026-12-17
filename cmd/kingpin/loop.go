@@ -708,11 +708,9 @@ func colleaguesLine(dir *run.Dir, st *run.State) string {
 	if st.PR == nil {
 		return ""
 	}
-	rec, err := colleagues.Load(dir)
-	if err != nil {
-		// Each verdict's read has already warned, and kingpin status says it.
-		return ""
-	}
+	// A record that does not load is empty, so nothing is printed; each
+	// verdict's read has already warned, and kingpin status says it.
+	rec, _ := colleagues.Load(dir)
 	if !rec.Outstanding() {
 		return ""
 	}
