@@ -512,7 +512,7 @@ func TestThePromptTakesARequestAsStated(t *testing.T) {
 	if !strings.Contains(p, want) {
 		t.Errorf("the prompt with a request lacks %q", want)
 	}
-	if ordinary := Prompt(PromptInput{Round: 1, BlockOn: "med"}); strings.Contains(ordinary, `give "stated": "request"`) {
+	if ordinary := flat(Prompt(PromptInput{Round: 1, BlockOn: "med"})); strings.Contains(ordinary, want) || strings.Contains(ordinary, `"stated": "request"`) {
 		t.Errorf("the prompt without a request offers request as a place:\n%s", ordinary)
 	}
 }
