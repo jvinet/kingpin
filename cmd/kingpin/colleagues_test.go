@@ -270,6 +270,100 @@ func TestColleaguesNoControlCharacterInOutput(t *testing.T) {
 	}
 }
 
+func TestColleaguesLine(t *testing.T) {
+	when := time.Now().Add(-5 * time.Minute)
+	outstanding := colleagues.Record{
+		At: when,
+		Items: []colleagues.Item{
+			{ID: "C1", Kind: colleagues.KindThread, Author: "bob", Place: "a.go:1", Unanswered: true},
+			{ID: "C3", Kind: colleagues.KindReview, Author: "bob", Unanswered: true},
+		},
+		Requests: []colleagues.Request{{Author: "carol", URL: "u"}},
+	}
+	one := colleagues.Record{
+		At: when,
+		Items: []colleagues.Item{
+			{ID: "C1", Kind: colleagues.KindComment, Author: "bob", Unanswered: true},
+		},
+	}
+	save := func(t *testing.T, d *run.Dir, rec colleagues.Record) {
+		t.Helper()
+		if err := rec.Save(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T, d *run.Dir, st *run.State)
+		want  string
+	}{
+		{
+			name: "no PR",
+			setup: func(t *testing.T, d *run.Dir, st *run.State) {
+				save(t, d, outstanding)
+				st.PR = nil
+			},
+			want: "",
+		},
+		{
+			name: "a PR and no record",
+			want: "",
+		},
+		{
+			name: "a record with only answered items",
+			setup: func(t *testing.T, d *run.Dir, _ *run.State) {
+				save(t, d, colleagues.Record{At: when, Items: []colleagues.Item{
+					{ID: "C1", Kind: colleagues.KindComment, Author: "bob", Unanswered: false},
+				}})
+			},
+			want: "",
+		},
+		{
+			name: "a record that is not JSON",
+			setup: func(t *testing.T, d *run.Dir, _ *run.State) {
+				if err := d.WriteFile("colleagues.json", []byte("not json")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "",
+		},
+		{
+			name: "a record that stops parsing at ids",
+			setup: func(t *testing.T, d *run.Dir, _ *run.State) {
+				raw := []byte(`{"at":"2026-12-16T12:00:00Z","items":[{"id":"C1","kind":"comment","unanswered":true}],"ids":"wrong"}`)
+				if err := d.WriteFile("colleagues.json", raw); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "",
+		},
+		{
+			name: "outstanding items and requests",
+			setup: func(t *testing.T, d *run.Dir, _ *run.State) {
+				save(t, d, outstanding)
+			},
+			want: "2 comments from colleagues are unanswered, and carol's review requests changes (read 5m ago): https://github.com/o/r/pull/7",
+		},
+		{
+			name: "one unanswered item",
+			setup: func(t *testing.T, d *run.Dir, _ *run.State) {
+				save(t, d, one)
+			},
+			want: "1 comment from a colleague is unanswered (read 5m ago): https://github.com/o/r/pull/7",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, st := statusRun(t)
+			if c.setup != nil {
+				c.setup(t, d, st)
+			}
+			if got := colleaguesLine(d, st); got != c.want {
+				t.Errorf("colleaguesLine = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestColleaguesFailedReadAtExit(t *testing.T) {
 	e := newEnv(t)
 	if err := os.WriteFile(filepath.Join(e.fakes, "discussion.err"), []byte("gh: Something went wrong"), 0o600); err != nil {
@@ -298,6 +392,9 @@ func TestColleaguesFailedReadAtExit(t *testing.T) {
 	}
 	if strings.Contains(out, "comments from colleagues are unanswered") {
 		t.Errorf("a failed read printed a report line:\n%s", out)
+	}
+	if regexp.MustCompile(`(?m)^kingpin:\s*$`).FindStringIndex(out) != nil {
+		t.Errorf("a failed read printed an empty kingpin line:\n%s", out)
 	}
 	code, statusOut := kingpin(t, "status", "--run", st.Code)
 	if code != 0 || strings.Contains(statusOut, "colleagues") {

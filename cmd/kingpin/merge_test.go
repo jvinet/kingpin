@@ -355,3 +355,65 @@ func TestViewOptionsCancelPostsTheRequest(t *testing.T) {
 		t.Errorf("inbox = %+v, %v; want one cancel", msgs, err)
 	}
 }
+
+// The view's colleagues read needs the run's run.json; a broken one is an error
+// before any read, with an empty record.
+func TestTheViewsColleaguesReadNeedsTheRun(t *testing.T) {
+	dir, err := run.Create(t.TempDir(), "r-bad")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.WriteFile("run.json", []byte("not json")); err != nil {
+		t.Fatal(err)
+	}
+	fg := &foreground{ctx: t.Context(), dir: dir}
+	rec, err := fg.colleagues()
+	if err == nil {
+		t.Fatal("colleagues succeeded on a broken run.json")
+	}
+	if len(rec.Items) != 0 || len(rec.Requests) != 0 || !rec.At.IsZero() || len(rec.IDs) != 0 {
+		t.Errorf("record = %+v, want empty", rec)
+	}
+}
+
+// The view's cancel says why it could not post the request, and says nothing
+// else.
+func TestViewOptionsCancelSaysWhyItFailed(t *testing.T) {
+	dir, err := run.Create(t.TempDir(), "r-cancel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(dir.File("inbox")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir.File("inbox"), []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fg := &foreground{ctx: t.Context(), dir: dir}
+	said, err := fg.viewOptions(nil).Cancel()
+	if err == nil {
+		t.Fatal("cancel succeeded with a file where inbox should be")
+	}
+	if said != "" {
+		t.Errorf("cancel said %q, want empty", said)
+	}
+}
+
+// A view whose context is already canceled refuses the colleagues read before
+// loading the run.
+func TestTheViewsColleaguesReadRefusesACanceledView(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	dir, err := run.Create(t.TempDir(), "r-canceled")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fg := &foreground{ctx: ctx, dir: dir}
+	rec, err := fg.colleagues()
+	if err == nil || err.Error() != "the view is closing" {
+		t.Errorf("colleagues: %v, want the view is closing", err)
+	}
+	if len(rec.Items) != 0 || len(rec.Requests) != 0 || !rec.At.IsZero() || len(rec.IDs) != 0 {
+		t.Errorf("record = %+v, want empty", rec)
+	}
+}

@@ -435,66 +435,6 @@ func TestStatusColleaguesRow(t *testing.T) {
 	}
 }
 
-func TestColleaguesLine(t *testing.T) {
-	when := time.Now().Add(-5 * time.Minute)
-	outstanding := colleagues.Record{
-		At: when,
-		Items: []colleagues.Item{
-			{ID: "C1", Kind: colleagues.KindThread, Author: "bob", Place: "a.go:1", Unanswered: true},
-			{ID: "C3", Kind: colleagues.KindReview, Author: "bob", Unanswered: true},
-		},
-		Requests: []colleagues.Request{{Author: "carol", URL: "u"}},
-	}
-	t.Run("outstanding", func(t *testing.T) {
-		d, st := statusRun(t)
-		if err := outstanding.Save(d); err != nil {
-			t.Fatal(err)
-		}
-		want := "2 comments from colleagues are unanswered, and carol's review requests changes (read 5m ago): " + st.PR.URL
-		if got := colleaguesLine(d, st); got != want {
-			t.Errorf("colleaguesLine = %q, want %q", got, want)
-		}
-	})
-	t.Run("nothing outstanding", func(t *testing.T) {
-		d, st := statusRun(t)
-		rec := colleagues.Record{At: when}
-		if err := rec.Save(d); err != nil {
-			t.Fatal(err)
-		}
-		if got := colleaguesLine(d, st); got != "" {
-			t.Errorf("colleaguesLine = %q, want empty", got)
-		}
-	})
-	t.Run("never read", func(t *testing.T) {
-		d, st := statusRun(t)
-		if got := colleaguesLine(d, st); got != "" {
-			t.Errorf("colleaguesLine = %q, want empty", got)
-		}
-	})
-	t.Run("does not parse", func(t *testing.T) {
-		d, st := statusRun(t)
-		// Decodes At and Items, then fails on ids: the error must still make
-		// colleaguesLine silent.
-		raw := []byte(`{"at":"2026-12-16T12:00:00Z","items":[{"id":"C1","kind":"comment","unanswered":true}],"ids":"wrong"}`)
-		if err := d.WriteFile("colleagues.json", raw); err != nil {
-			t.Fatal(err)
-		}
-		if got := colleaguesLine(d, st); got != "" {
-			t.Errorf("colleaguesLine = %q, want empty", got)
-		}
-	})
-	t.Run("run with no PR", func(t *testing.T) {
-		d, st := statusRun(t)
-		st.PR = nil
-		if err := outstanding.Save(d); err != nil {
-			t.Fatal(err)
-		}
-		if got := colleaguesLine(d, st); got != "" {
-			t.Errorf("colleaguesLine = %q, want empty", got)
-		}
-	})
-}
-
 // The list puts the newest run first, by when each run was created and not
 // by its ID, and gives each one's code: "-" for a run made before codes.
 func TestStatusListsTheNewestRunFirst(t *testing.T) {
