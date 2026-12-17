@@ -498,7 +498,7 @@ lead's hand-off to the sidekick looks like this:
 | lead | `done` | a PR title, a summary, the requirement map, its decisions, and what its Paths pass found: the number of code paths, and each untested one with the lead's reason | shows what the Paths pass found, and publishes ([What done means](#what-done-means)) |
 | lead | `fixed` | a map from each failing check or finding, and from a person's request or a conflict with the base branch, to the commit that fixes it, to the PR's description when its fix is there, or to the reason for rejecting it; and when the description changes, its corrected summary and requirement map | pushes, corrects the description, and posts the map ([Correcting the description](#correcting-the-description)) |
 | sidekick | `done`, `blocked` or `failed` | its commits, what it verified and how, its question when blocked | gives the reply to the lead as the report |
-| reviewer | `reviewed` | the findings with their severities, the coverage table, the `claims checked` and `code paths` counts, and every untested path, as a finding or with the reason it is not one | validates them, posts the review, computes the verdict |
+| reviewer | `reviewed` | the findings with their severities, the coverage table, the `claims checked` and `code paths` counts, and every untested path, as a finding or with the reason it is not one, and every change in behavior the change makes, with where a text states it or as a finding | validates them, posts the review, computes the verdict |
 
 The step decides which statuses a lead's turn may end with: `ready` in Clarify,
 `done` in Implement, `fixed` in a fix, and `questions` or `delegate` in any of them.
@@ -1724,6 +1724,35 @@ checked:
   neither is sent back like one with no list. The review comment shows the list,
   and the lead that fixes the round gets all of it, so that one fix can close
   every gap the review saw;
+- a fifth pass, Behavior, after Paths: it lists each way the change makes the
+  program behave differently from the base branch, and checks each one against
+  the issue, the PR's description, its Decisions and the code's own comments. A
+  difference that none of them states, or that one of them denies, is a finding.
+  It looks at six things: the inputs that now get a different result; callers
+  and twins (another implementation of the same rule) of what the change alters;
+  what else stops when a new call fails; a read that stops part way and starts
+  again; real input replayed through the base branch's code and the change's,
+  when the repository keeps recorded input or says how to replay it; and, when a
+  doc and the code disagree, deciding which is wrong before filing it. With a
+  ledger, the Ledger is pass 6;
+- a review lists every change in behavior it finds in `changed_behaviors`, one
+  entry per behavior, with `path`, `line` and `what` (the input, and what it now
+  gets). Each entry gives either `stated`, one of `issue`, `description`,
+  `decisions` or `comments`, or `finding`, the number of its finding counting
+  from 1; it is `[]` when the change alters no behavior. kingpin sends a review
+  back once, as it does for `untested_paths`, when the list is missing; an entry
+  has no path or no `what`; an entry has neither field, or both; `finding` is out
+  of range; or `stated` is not one of the four. kingpin keeps each entry on its
+  finding when it sorts the findings by severity. A finding that an entry names
+  may not carry `missing_test`: kingpin sends such a review back. So the
+  `full_reviews` rule never exempts a change in behavior that the PR does not
+  state;
+- a finding is about what the change does: it sits at the line of the change
+  that causes it, and names in `what` each line outside the diff that the change
+  makes wrong, such as a caller, a twin or a doc. This replaced
+  "Do not propose changes to code the diff does not touch." It means the
+  `full_reviews` rule's `git blame` reads the line of the change, which a later
+  fix can alter, not the line of a caller that no fix touches;
 - a ledger: each round re-checks the previous round's blocking findings against the
   current code, not the lead's fix comment, and lists any still open again at the
   same severity;
@@ -1838,6 +1867,30 @@ it. A review recorded before this change has no `commit`, so the round after it
 cannot tell, and its findings block. The limit is recorded in `run.json`'s limits
 and shown in `kingpin status`'s limits row.
 
+The review comment's Passes line gains the counts, for example
+`behaviors changed 4 (not stated 1)`. "Not stated" counts the entries that name
+a finding. `findings.json` records `changed_behaviors`. A review recorded before
+2026-12-16 has no list, still reads, and shows `behaviors changed ?`, as an
+untested count shows `?` for a review recorded before 2026-12-10. The comment
+lists no behaviors, only the counts: the unstated ones are among the findings.
+
+When the base branch has a `REVIEW.md` at the repository's root, the reviewer's
+prompt quotes it under a heading of its own, just before the passes. kingpin
+reads it from the base branch as the worktree has it, `origin/<base>`, with
+`git ls-tree` and `git cat-file` (`FileAt` in `internal/git`). It never reads the
+PR's copy, so a pull request cannot change the guide its own review reads. Text
+past 20,000 characters is cut, with a line that says so and how to read the
+rest: `git show origin/<base>:REVIEW.md`. The prompt says what the guide is: the
+repository's own list of what its reviews check. The reviewer applies its checks
+with the passes. kingpin's severity rules, its gate and the status block still
+decide: where the guide ranks findings its own way, or says what to post and
+when, kingpin's rules apply. A blank file, or a `REVIEW.md` that is a directory
+or a submodule, is no guide; with no guide the prompt is as before. A git error
+reading it is a warning, and the review goes on without the guide: the guide
+helps a review, and a run does not stop for it. `ls-tree --format` needs git 2.36
+or later; on an older git, each read is that warning. kingpin reads no other path
+or name, and no config key changes it.
+
 An exempt finding is a finding below the gate, in every place that tells the two
 apart. It is not among the verdict's blocking findings, so a round whose only
 findings at or above the gate are exempt can be ready. The review comment lists
@@ -1881,6 +1934,72 @@ does.
 
 Every line of the PR gets at least one review in which a missing test on it
 blocks, and the lines round 1 read get `full_reviews` of them.
+
+The Behavior pass and the review guide date from 2026-12-16.
+
+**Why.** The passes read what a change says, not what it does: Hunks walks the
+diff, Claims checks the prose against the code, and Paths names the test for each
+path. None asked which inputs now get a different result, what happens to code
+that uses the changed code, or what else stops when a new call fails.
+
+**The measurement.** It covered 41 runs of one private repository, created from
+2026-12-09 to 12-16, and the 35 of their PRs that merged. 13 of the 35 had a
+teammate's review before the merge. In 5 of the 13, the teammate found a problem
+in behavior that no kingpin review of that PR had reported, and each was
+reproduced or confirmed in the code.
+
+**The five problems.**
+
+- a new fallback lookup, by an id the source had re-keyed, could bind an item to
+  another item between the same two participants (reproduced);
+- one of four implementations of one name rule disagreed with the other three on
+  a class of names;
+- a new read of one source sat in the same `try` block as the work for a second
+  source, so a failed read also dropped the second source's alerts (reproduced
+  with a probe);
+- a read that stopped part way and started again could skip a row;
+- a change decided which side an outcome belonged to from free text, though a
+  structured field gave it, and a one-off repair script could delete real
+  records.
+
+**The PR no teammate reviewed.** It added 7,885 lines and was ready in round 3.
+17 minutes after it merged, a teammate who read the code filed a bug in it: an
+item whose participant was not bound could link to the other participant's item.
+
+**Twice, a review had the problem in hand and filed it as wording.** A round-1
+review found that a doc named a helper the code did not call, and ranked it low,
+as a wrong doc. The fix changed the doc. Both teammates who reviewed the PR asked
+for the code to call the helper. A review ranked a docstring's false reasoning
+low. A teammate found the path to data loss behind it. Hence the Doc-or-code
+part: when the text says what the change was meant to do, the code is the
+finding.
+
+**The round-4 review.** This section already describes it, in "The cost is a
+review that did not run". This pass is the answer to that cost: with
+`full_reviews` at 2, behavior problems must be found in fewer reviews.
+
+**The repository's `REVIEW.md`.** Its list of what to always check names the kind
+of 3 of the 5 problems: a new fallback lookup, two implementations of one rule
+that must agree, and the reach of a bulk delete. The prompt had not mentioned the
+file, so a reviewer read it only if it came across it.
+
+**Accepted limits.**
+
+- each review does more work, so it takes longer and costs more. In those runs a
+  review cost about $10 and took about 18 minutes;
+- the pass samples, as the others do: a review lists the changes it finds, not
+  every one;
+- kingpin does not know where a repository keeps recorded input. The reviewer
+  finds it from the repository's docs, or says it found none;
+- a `REVIEW.md` written for another tool can ask for what kingpin's rules do not
+  allow, such as posting only some findings. kingpin's rules apply, and the
+  prompt says so.
+
+**Out of scope.**
+
+- a config key for the guide's path;
+- a `changed_behaviors` report in the lead's `done`;
+- a separate session or model for the pass.
 
 ### Correcting the description
 
@@ -1947,9 +2066,11 @@ criteria, so the lead, the sidekick and the reviewer work to one definition:
    PR body, where the reviewer's intent and claims passes check it against the issue
    and the code.
 3. **The work clears the reviewer's bar.** The review contract's passes check every
-   claim the change makes in prose, and name, for every new or changed code path,
-   the test that fails when the path is broken; its severity rules rank an untested
-   one `med`, which blocks at the default `--block-on`. The passes and the rules
+   claim the change makes in prose, name, for every new or changed code path, the
+   test that fails when the path is broken, and list every change in behavior the
+   change makes, each checked against the issue, the PR's description, its
+   Decisions and the code's comments; its severity rules rank an untested one
+   `med`, which blocks at the default `--block-on`. The passes and the rules
    live in `internal/review`, not in a prompt set, so every pairing is held to the
    same bar and evaluations compare like with like. kingpin gives them, with the
    run's `--block-on`, to the lead as well as to the reviewer. Before it ends its
@@ -1964,6 +2085,16 @@ criteria, so the lead, the sidekick and the reviewer work to one definition:
    shows the person running the run what the pass found. A path left untested is a
    warning, with the lead's reason, and the warning says when a review would block
    on it at the run's `--block-on`.
+
+The bar also tells the lead to state each change in behavior it means to make in
+its summary or its decisions. kingpin puts those in the PR's description, so the
+reviewer finds the change stated, and an unstated one is a finding; the lead
+cannot edit the description itself. When the base branch has a `REVIEW.md`, the
+bar names it and tells the lead to read it as the reviewer gets it, with
+`git show origin/<base>:REVIEW.md`, and to apply its checks before `done`. The
+bar does not quote it: the lead works in the repository. kingpin learns whether
+the guide exists as Clarify ends, when it builds the Implement prompt. `done`
+carries no report of the Behavior pass, only of the Paths pass.
 
 The briefs carry the bar to the sidekick. Even a goal-level brief says what the work
 must meet, such as which behavior needs a test and which command shows it passing;
