@@ -644,3 +644,20 @@ func TestMergeLeavesOutAnErrorWhenNoCutFits(t *testing.T) {
 		t.Errorf("prompt:\n got %q\nwant %q", got, want)
 	}
 }
+
+// A long failed-read error that fits the dialog is shown whole, not cut.
+func TestMergeShowsALongErrorWholeWhenItFits(t *testing.T) {
+	m := mergeApp(t, nil)
+	m.readErr = errors.New(strings.Repeat("x", 600))
+	a := m.app
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 60})
+	a.Update(loopDoneMsg{})
+	mergeColonAndRead(t, a)
+	p := a.modal.Prompt()
+	if strings.Contains(p, "…") {
+		t.Errorf("a fitting error was cut: %q", p)
+	}
+	if !strings.Contains(p, strings.Repeat("x", 600)) {
+		t.Errorf("prompt does not hold all 600 x: %q", p)
+	}
+}

@@ -737,13 +737,19 @@ func TestTheHeaderShowsALocalIssue(t *testing.T) {
 	}
 }
 
-// A run with neither an issue nor a PR draws an empty issue row.
+// A run with neither an issue nor a PR draws the verdict with no separator
+// before it.
 func TestTheHeaderWithoutAnIssueOrPR(t *testing.T) {
 	f := newFixture(t)
 	f.st.Issue, f.st.PR = nil, nil
+	f.log(harness.Event{Kind: flow.KindVerdict, Text: "round 1: ready-to-merge (0 findings blocking; checks: 3 pass)"})
 	f.save()
 	a := f.app(true, 160, 40)
-	if got := ansi.Strip(a.sizeHeader()[1]); !strings.HasPrefix(got, "Issue:") {
+	got := ansi.Strip(a.sizeHeader()[1])
+	if !strings.HasPrefix(got, "Issue:") {
 		t.Errorf("row = %q", got)
+	}
+	if want := "Issue:    round 1: ready-to-merge, 0 blocking"; got != want {
+		t.Errorf("row = %q, want %q", got, want)
 	}
 }
