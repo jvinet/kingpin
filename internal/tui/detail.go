@@ -100,13 +100,18 @@ func (d *detail) resize(w, h int) {
 //
 // An ASCII character followed by U+FE0F counts as one cell to
 // ansi.DecodeSequence and to ansi.Cut, but as two to ansi.StringWidth, which
-// the frame measures with; the keycap is "1", U+FE0F, U+20E3. Checking every
-// character from U+0020 to U+1FFFF, alone and followed by U+FE0F, U+FE0E,
-// U+0301, U+20E3 or a ZWJ sequence, showed only the 95 printable ASCII
-// characters followed by U+FE0F, with or without U+20E3, disagree; without
-// U+FE0F both measures agree. Each line first drops every U+FE0F that follows
-// an ASCII character, then pads with spaces before a wide character that
-// would straddle a fixed multiple of w.
+// the frame measures with; the keycap is "1", U+FE0F, U+20E3. On 2026-12-17,
+// a sweep of every code point from U+0080 to U+10FFFF after "a" (also after
+// "1" and "#") found 524 where they disagree: U+FE0F and 523 others,
+// including 436 spacing combining marks, U+0E33, U+0EB3, U+FF9E, U+FF9F, and
+// the skin-tone modifiers U+1F3FB to U+1F3FF. Each in a line of "a", the
+// character and "b" six times then "END", with prefix "", "x", "xy" or "山",
+// soft-wrapped at every width 2 to 13, gave 48 of 25,152 screens a row too
+// wide without unstraddled (all with U+FE0F), and none with it, losing only
+// the U+FE0F it drops. So only U+FE0F needs dropping, and unstraddled drops
+// only U+FE0F. Each line first drops every U+FE0F that follows an ASCII
+// character, then pads with spaces before a wide character that would
+// straddle a fixed multiple of w.
 var asciiFE0F = regexp.MustCompile("([\x00-\x7f])\ufe0f+")
 
 func unstraddled(lines []string, w int) []string {
