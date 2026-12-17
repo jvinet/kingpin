@@ -172,6 +172,9 @@ func TestFixThatFailsSaysWhy(t *testing.T) {
 	if len(*calls) != 1 || !a.loopDone || !strings.Contains(a.flash, "fix: https://github.com/o/r/pull/9 is merged") {
 		t.Errorf("calls %v, loop done %v, flash %q", *calls, a.loopDone, a.flash)
 	}
+	if a.detail == nil || a.detail.title != "fix refused" || a.detail.crumb != "fix" {
+		t.Errorf("detail = %+v; want title fix refused, crumb fix", a.detail)
+	}
 }
 
 // :fix reopens only a run that ended ready, and a view that runs no loop

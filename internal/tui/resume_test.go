@@ -189,6 +189,13 @@ func TestAResumeThatFailsSaysWhy(t *testing.T) {
 	if len(*calls) != 1 || !a.loopDone || a.flash != "resume: the view is closing" {
 		t.Errorf("calls %v, loop done %v, flash %q", *calls, a.loopDone, a.flash)
 	}
+	if a.detail != nil {
+		t.Errorf("a refused resume opened a detail: %+v", a.detail)
+	}
+	a.Update(loopStartedMsg{cmd: "resume", err: errors.New("x")})
+	if a.detail != nil || a.flash != "resume: x" {
+		t.Errorf("a refused resume: detail %+v, flash %q; want no detail and resume: x", a.detail, a.flash)
+	}
 	cmd := resume(a, "")
 	colon(a, "q")
 	if !a.leaving {

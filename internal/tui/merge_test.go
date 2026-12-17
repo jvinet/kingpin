@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -126,6 +127,9 @@ func TestMergeThatFailsSaysWhy(t *testing.T) {
 		a.flash != "merge: merging https://github.com/o/r/pull/9: the base branch policy prohibits the merge" {
 		t.Errorf("%d merges, merging %v, flash %q", *calls, a.merging, a.flash)
 	}
+	if a.detail == nil || a.detail.title != "merge refused" || a.detail.crumb != "merge" {
+		t.Errorf("detail = %+v; want title merge refused, crumb merge", a.detail)
+	}
 	if msg, _ := mergeColon(a, ""); msg != "" || !a.modal.Active() {
 		t.Errorf("a second :merge: %q, asks %v", msg, a.modal.Active())
 	}
@@ -243,6 +247,43 @@ func TestMergeABranchRunAsksThenMerges(t *testing.T) {
 	if calls != 1 || a.merging || a.flashLvl != chrome.LevelInfo ||
 		a.flash != "Merged kingpin/123-fix-login into main by merge, as 1a2b3c4d5e. :q quits." {
 		t.Errorf("after the merge: %d merges, merging %v, flash %q", calls, a.merging, a.flash)
+	}
+}
+
+// A refused branch :merge opens the whole refusal, including the git command
+// that puts origin's branch back, in a detail as well as the one-row flash.
+func TestMergeRefusalOfABranchRunShowsWhole(t *testing.T) {
+	f := branchMergeFixture(t)
+	a := New(Options{Dir: f.dir, Foreground: true})
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	const branch = "kingpin/123-fix-login-redirect-loop"
+	const at = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const reviewed = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	s := fmt.Sprintf("origin's %s is at %s, and round %d's review read %s: kingpin merges only the code a review found ready. git push --force-with-lease=refs/heads/%s:%s origin %s:refs/heads/%s puts it back",
+		branch, at[:10], 2, reviewed[:10], branch, at, reviewed, branch)
+	a.Update(mergedMsg{err: errors.New(s)})
+	if a.detail == nil || a.detail.title != "merge refused" || a.detail.crumb != "merge" {
+		t.Fatalf("detail = %+v; want title merge refused, crumb merge", a.detail)
+	}
+	if a.flash != "merge: "+s {
+		t.Errorf("flash = %q, want %q", a.flash, "merge: "+s)
+	}
+	_, cmd, ok := strings.Cut(s, "ready. ")
+	if !ok {
+		t.Fatalf("test refusal lacks the command: %q", s)
+	}
+	cmd, _, ok = strings.Cut(cmd, " puts it back")
+	if !ok {
+		t.Fatalf("test refusal lacks the command's end: %q", s)
+	}
+	rendered := strings.Join(screen(a), "\n")
+	for _, tok := range strings.Fields(cmd) {
+		if len(tok) >= 120 {
+			t.Fatalf("command token %q is not shorter than 120 columns", tok)
+		}
+		if !strings.Contains(rendered, tok) {
+			t.Errorf("screen does not show command token %q:\n%s", tok, rendered)
+		}
 	}
 }
 

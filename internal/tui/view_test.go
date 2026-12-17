@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -61,13 +62,17 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 		"page/typed":  func(a *App) { press(a, "i"); typeIn(a, strings.Repeat("y", 300)) },
 		"page/read":   func(a *App) { press(a, "i", "esc") },
 		"page/review": func(a *App) { press(a, "i", "enter", "enter") },
+		"merge/refused": func(a *App) {
+			s := "origin's kingpin/123-fix-login-redirect-loop is at aaaaaaaaaa, and round 2's review read bbbbbbbbbb: kingpin merges only the code a review found ready. git push --force-with-lease=refs/heads/kingpin/123-fix-login-redirect-loop:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa origin bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:refs/heads/kingpin/123-fix-login-redirect-loop puts it back"
+			a.Update(mergedMsg{err: errors.New(s + "\n" + strings.Repeat("second line of the refusal ", 8))})
+		},
 	}
 	// The states that open on another run than f's: a question set's text
 	// needs a run whose lead asked, after a long reply, and the question
 	// page one that waits on the answers.
 	reply := strings.Repeat("a long reply, ", 60)
 	answered := newFixture(t).askingAfter(reply).answered(run.Answer{Answer: "b"}, run.Answer{Answer: strings.Repeat("in my own words, ", 30)})
-	on := map[string]*fixture{"questions": answered, "answers": answered}
+	on := map[string]*fixture{"questions": answered, "answers": answered, "merge/refused": branchMergeFixture(t)}
 	asking := newFixture(t).askingAfter(reply)
 	for name := range states {
 		if strings.HasPrefix(name, "page") {

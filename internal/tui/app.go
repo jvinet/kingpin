@@ -362,7 +362,11 @@ func (a *App) update(msg tea.Msg) tea.Cmd {
 		if msg.err != nil {
 			// No loop started: the run is as the last loop left it.
 			a.loopDone = true
-			a.say(chrome.LevelError, false, "%s: %v", msg.cmd, msg.err)
+			if msg.cmd == "fix" {
+				a.refused("fix", msg.err)
+			} else {
+				a.say(chrome.LevelError, false, "%s: %v", msg.cmd, msg.err)
+			}
 			if a.leaving {
 				return tea.Quit
 			}
@@ -383,7 +387,7 @@ func (a *App) update(msg tea.Msg) tea.Cmd {
 		a.pull()
 		a.loadState()
 		if msg.err != nil {
-			a.say(chrome.LevelError, false, "merge: %v", msg.err)
+			a.refused("merge", msg.err)
 			return nil
 		}
 		a.say(chrome.LevelInfo, false, "%s :q quits.", oneLine(msg.said))
@@ -1398,6 +1402,42 @@ func (a *App) mergeCommand(words []string) (string, tea.Cmd) {
 	a.ask(fmt.Sprintf("Merge PR #%d into %s? GitHub merges it only at %s, the commit round %d's review read.",
 		st.PR.Number, st.Base, shortSHA(st.Reviewed), st.Round), "Merge", a.startMerge)
 	return "", nil
+}
+
+// refused shows a refusal of :merge or :fix whole in a detail, as well as in
+// the flash, which is one row cut to the terminal's width: a refusal can end
+// with the git command that puts origin's branch back.
+func (a *App) refused(cmd string, err error) {
+	a.say(chrome.LevelError, false, "%s: %v", cmd, err)
+	a.detail = newDetail(&a.st, cmd+" refused", cmd, func(width int) []string {
+		return wrapAtSpaces(safeTabs(err.Error()), width)
+	})
+}
+
+// wrapAtSpaces lays text out at width cells, breaking each line only at
+// spaces; a word longer than width stays whole for the viewport to wrap.
+func wrapAtSpaces(text string, width int) []string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		if width <= 0 || len(line) <= width {
+			out = append(out, line)
+			continue
+		}
+		cur := ""
+		for _, word := range strings.Fields(line) {
+			switch {
+			case cur == "":
+				cur = word
+			case len(cur)+1+len(word) <= width:
+				cur += " " + word
+			default:
+				out = append(out, cur)
+				cur = word
+			}
+		}
+		out = append(out, cur)
+	}
+	return out
 }
 
 // startMerge merges off the event loop: it asks GitHub for a PR, or makes
