@@ -455,9 +455,10 @@ func fitWidth(s string, w int) string {
 	return s + strings.Repeat(" ", w-ansi.StringWidth(s))
 }
 
-// clean is e with what a worker wrote made safe to draw: a control
-// character, which could move the cursor or restyle the screen, is shown as
-// its Unicode picture, and a tab as a space.
+// clean is e with what a worker wrote made safe to draw, since a control
+// character could move the cursor or restyle the screen: a C0 control or DEL
+// is shown as its Unicode picture, a C1 control, which has none, as U+FFFD,
+// and a tab as a space.
 func clean(e harness.Event) harness.Event {
 	e.Text, e.Tool, e.Input = safe(e.Text), safe(e.Tool), safe(e.Input)
 	return e
