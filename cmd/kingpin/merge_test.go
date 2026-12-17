@@ -227,6 +227,49 @@ func (p *viewPump) typeKeys(app *tui.App, keys string) {
 	}
 }
 
+// dialogText returns the text inside the confirm dialog on screen, or "" when
+// there is no dialog.
+func dialogText(screen string) string {
+	rows := strings.Split(ansi.Strip(screen), "\n")
+	top := -1
+	for i, row := range rows {
+		if strings.Contains(row, "<Confirm>") {
+			top = i
+			break
+		}
+	}
+	if top < 0 {
+		return ""
+	}
+	row := rows[top]
+	titleAt := strings.Index(row, "<Confirm>")
+	titleEnd := titleAt + len("<Confirm>")
+	l := strings.LastIndex(row[:titleAt], "╭")
+	r := strings.Index(row[titleEnd:], "╮")
+	if l < 0 || r < 0 {
+		return ""
+	}
+	r += titleEnd
+	lCol := ansi.StringWidth(row[:l])
+	rCol := ansi.StringWidth(row[:r])
+	var pieces []string
+	foundBottom := false
+	for _, row := range rows[top+1:] {
+		if ansi.Cut(row, lCol, lCol+1) == "╰" {
+			foundBottom = true
+			break
+		}
+		if strings.Contains(row, "Merge") && strings.Contains(row, "Cancel") {
+			continue
+		}
+		pieces = append(pieces, ansi.Cut(row, lCol+1, rCol))
+	}
+	if !foundBottom {
+		return ""
+	}
+	return strings.Join(strings.Fields(strings.Join(pieces, "\n")), " ")
+}
+
 // The view reads colleagues' comments again before :merge asks, so a comment
 // written since the run's last read is named in the dialog, and the read
 // comes before the merge on gh.log.
@@ -256,9 +299,14 @@ func TestTheViewReadsColleaguesBeforeItMerges(t *testing.T) {
 	})
 	p.typeKeys(app, ":merge")
 	p.update(app, tea.KeyPressMsg{Code: tea.KeyEnter})
-	p.wait(t, app, "the merge dialog names dave's comment", func() bool {
-		return strings.Contains(ansi.Strip(app.View().Content), "dave's comment")
+	p.wait(t, app, "the merge dialog opens", func() bool {
+		return dialogText(app.View().Content) != ""
 	})
+	wantDialog := "1 comment from a colleague is unanswered (C1 dave's comment). Merge PR #1 into main anyway? GitHub merges it only at " +
+		st.Reviewed[:10] + ", the commit round 1's review read."
+	if got := dialogText(app.View().Content); got != wantDialog {
+		t.Errorf("dialog text:\n got %q\nwant %q", got, wantDialog)
+	}
 	p.typeKeys(app, "y")
 	p.wait(t, app, "the merge succeeded", func() bool {
 		return strings.Contains(ansi.Strip(app.View().Content), "Merged https://github.com/o/r/pull/1")
