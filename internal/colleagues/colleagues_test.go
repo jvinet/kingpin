@@ -110,6 +110,22 @@ func TestThreadUnanswered(t *testing.T) {
 			wantUnanswered: true,
 		},
 		{
+			name: "last person comment decides",
+			thread: github.Thread{ID: "T", Comments: []github.Remark{
+				colleague(1), person(2), remark("C2", "bob", at(3)), person(4),
+			}},
+			wantItems:      1,
+			wantUnanswered: false,
+		},
+		{
+			name: "last colleague comment decides",
+			thread: github.Thread{ID: "T", Comments: []github.Remark{
+				colleague(1), person(2), remark("C2", "bob", at(3)),
+			}},
+			wantItems:      1,
+			wantUnanswered: true,
+		},
+		{
 			name: "outsider after person",
 			thread: github.Thread{ID: "T", Comments: []github.Remark{
 				colleague(1), person(2), outsider(remark("O", "ann", at(3))),
@@ -235,6 +251,18 @@ func TestCommentUnanswered(t *testing.T) {
 			comments:       []github.Remark{colleague(1), person(1)},
 			wantItems:      1,
 			wantUnanswered: true,
+		},
+		{
+			name:           "last person comment in order answers",
+			comments:       []github.Remark{person(0), colleague(1), person(2)},
+			wantItems:      1,
+			wantUnanswered: false,
+		},
+		{
+			name:           "last person comment by time answers out of order",
+			comments:       []github.Remark{person(2), colleague(1), person(0)},
+			wantItems:      1,
+			wantUnanswered: false,
 		},
 		{
 			name: "later person with a marker does not answer",
@@ -529,6 +557,54 @@ func TestIDs(t *testing.T) {
 			t.Errorf("order = %v", got)
 		}
 		if got := ids(rec.Items); !reflect.DeepEqual(got, []string{"C1", "C2", "C3"}) {
+			t.Errorf("ids = %v", got)
+		}
+	})
+
+	t.Run("thread number follows first colleague comment, not last", func(t *testing.T) {
+		d := github.Discussion{
+			Threads: []github.Thread{{ID: "T", Comments: []github.Remark{
+				remark("tc1", "bob", at(1)), remark("tc2", "bob", at(5)),
+			}}},
+			Comments: []github.Remark{remark("M", "ann", at(3))},
+		}
+		rec := Read(d, nil, Record{}, baseTime)
+		if got := keys(rec.Items); !reflect.DeepEqual(got, []string{"T", "M"}) {
+			t.Errorf("order = %v", got)
+		}
+		if got := ids(rec.Items); !reflect.DeepEqual(got, []string{"C1", "C2"}) {
+			t.Errorf("ids = %v", got)
+		}
+	})
+
+	t.Run("thread number uses first colleague comment when listed out of order", func(t *testing.T) {
+		d := github.Discussion{
+			Threads: []github.Thread{{ID: "T", Comments: []github.Remark{
+				remark("tc2", "bob", at(5)), remark("tc1", "bob", at(1)),
+			}}},
+			Comments: []github.Remark{remark("M", "ann", at(3))},
+		}
+		rec := Read(d, nil, Record{}, baseTime)
+		if got := keys(rec.Items); !reflect.DeepEqual(got, []string{"T", "M"}) {
+			t.Errorf("order = %v", got)
+		}
+		if got := ids(rec.Items); !reflect.DeepEqual(got, []string{"C1", "C2"}) {
+			t.Errorf("ids = %v", got)
+		}
+	})
+
+	t.Run("thread number ignores the thread's first comment by the person", func(t *testing.T) {
+		d := github.Discussion{
+			Threads: []github.Thread{{ID: "T", Comments: []github.Remark{
+				personRemark("p", at(0)), remark("tc", "bob", at(4)),
+			}}},
+			Comments: []github.Remark{remark("M", "ann", at(2))},
+		}
+		rec := Read(d, nil, Record{}, baseTime)
+		if got := keys(rec.Items); !reflect.DeepEqual(got, []string{"M", "T"}) {
+			t.Errorf("order = %v", got)
+		}
+		if got := ids(rec.Items); !reflect.DeepEqual(got, []string{"C1", "C2"}) {
 			t.Errorf("ids = %v", got)
 		}
 	})
