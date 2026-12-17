@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,8 +16,10 @@ import (
 	"time"
 	"unsafe"
 
+	"charm.land/bubbles/v2/spinner"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/run"
 )
 
@@ -106,12 +109,21 @@ func onTerminal(t *testing.T, args ...string) *terminal {
 		}
 	}()
 	t.Cleanup(func() {
-		if k.cmd.Process != nil {
-			_ = syscall.Kill(-k.cmd.Process.Pid, syscall.SIGKILL)
-			_ = k.cmd.Process.Kill()
+		if k.cmd.ProcessState == nil {
+			_ = k.cmd.Process.Signal(syscall.SIGTERM)
+			done := make(chan struct{})
+			go func() {
+				_ = k.cmd.Wait()
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(30 * time.Second):
+				_ = syscall.Kill(-k.cmd.Process.Pid, syscall.SIGKILL)
+				<-done
+			}
 		}
 		_ = master.Close()
-		_ = k.cmd.Wait()
 	})
 	return k
 }
@@ -137,18 +149,24 @@ func waitFor(t *testing.T, k *terminal, what string, cond func() bool) {
 	}
 }
 
-// leave types ":q\r", waits for everything printed, waits for the process, and
-// returns its exit code and what it printed after the last alternate screen
-// leave, where the report follows.
+// leave types ":q\r" and returns the exit code and report from exited.
 func (k *terminal) leave(t *testing.T) (int, string) {
 	t.Helper()
 	if _, err := k.master.Write([]byte(":q\r")); err != nil {
 		t.Fatalf("write :q: %v", err)
 	}
+	return k.exited(t)
+}
+
+// exited waits for everything kingpin printed and for its process, and returns
+// the exit code and what it printed after the last alternate screen leave,
+// where the report follows.
+func (k *terminal) exited(t *testing.T) (int, string) {
+	t.Helper()
 	select {
 	case <-k.read:
 	case <-time.After(60 * time.Second):
-		t.Fatalf("kingpin did not exit after :q: printed:\n%s", k.printed())
+		t.Fatalf("kingpin did not exit: printed:\n%s", k.printed())
 	}
 	err := k.cmd.Wait()
 	code := 0
@@ -167,8 +185,9 @@ func (k *terminal) leave(t *testing.T) (int, string) {
 	return code, out
 }
 
-// The view runs on a real pseudo-terminal: ship leaves a slow clarify turn on
-// :q, and resume ends ready and reports the colleagues line.
+// The view runs on a real pseudo-terminal: ship's slow clarify turn is stopped
+// by Ctrl-C, and a second Ctrl-C leaves the run; resume ends ready and reports
+// the colleagues line.
 func TestTheViewOnATerminal(t *testing.T) {
 	e := newEnv(t)
 	writeConfig(t, fmt.Sprintf("notify: [%q, hook, kingpin]\ncolleagues:\n  bots: [review-bot]\n", filepath.Join(e.bin, "notify")))
@@ -184,11 +203,33 @@ func TestTheViewOnATerminal(t *testing.T) {
 		b, err := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
 		return err == nil && strings.Contains(string(b), "lead") && strings.Contains(k.printed(), "\x1b[?1049h")
 	})
-	code, shipOut := k.leave(t)
+	dir, st := onlyRun(t)
+	waitFor(t, k, "the view shows the lead's turn running", func() bool {
+		return strings.ContainsAny(k.printed(), strings.Join(spinner.MiniDot.Frames, ""))
+	})
+	if _, err := k.master.Write([]byte("\x03")); err != nil {
+		t.Fatalf("write Ctrl-C: %v", err)
+	}
+	waitFor(t, k, "Ctrl-C pauses the lead's turn", func() bool {
+		b, err := os.ReadFile(dir.File("events.jsonl"))
+		if err != nil {
+			return false
+		}
+		for _, line := range strings.Split(string(b), "\n") {
+			var ev harness.Event
+			if json.Unmarshal([]byte(line), &ev) == nil && ev.Kind == "paused" {
+				return true
+			}
+		}
+		return false
+	})
+	if _, err := k.master.Write([]byte("\x03")); err != nil {
+		t.Fatalf("write second Ctrl-C: %v", err)
+	}
+	code, shipOut := k.exited(t)
 	if code != 1 {
 		t.Fatalf("ship exit = %d, want 1:\n%s", code, shipOut)
 	}
-	dir, st := onlyRun(t)
 	if !strings.Contains(shipOut, "kingpin: the run stopped: ") || !strings.Contains(shipOut, "--run "+st.Code) {
 		t.Errorf("ship report:\n%s", shipOut)
 	}
