@@ -639,3 +639,14 @@ func TestReadColleagues(t *testing.T) {
 		}
 	})
 }
+
+// A run passes the crash points around reading colleagues' comments.
+func TestColleaguesCrashPoints(t *testing.T) {
+	withReadyRun(t, nil, func(t *testing.T, w *world, d *run.Dir, st *run.State) {
+		for _, want := range []string{"colleagues:read", "colleagues:saved"} {
+			if !slices.Contains(w.points, want) {
+				t.Errorf("crash points %v lack %q", w.points, want)
+			}
+		}
+	})
+}
