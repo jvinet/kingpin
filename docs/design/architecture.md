@@ -999,11 +999,12 @@ same question:
 
 The dialog still offers Merge, with focus on Cancel. It names as many comments as
 fit, and when not even the short count fits it uses `Short()` in place of the
-list. A failed read is said in one safe line, cut with an ellipsis when it does
-not fit, and the dialog still asks. tuikit draws the text as one paragraph and
-wraps it twice, once for the text and again for the box, so the view measures
-through both styles and cuts the error text ten cells at a time, from at most
-400, until the dialog fits. The dialog does not open over something the person
+list. A failed read is said in one safe line, and the dialog still asks. When it does
+not fit, the error text is cut ten cells at a time, from 400 cells, until it
+does; when not even ten cells of it fit, the dialog leaves the error out and
+says only that kingpin could not read the PR's reviews. tuikit draws the text as
+one paragraph and wraps it twice, once for the text and again for the box, so
+the view measures through both styles. The dialog does not open over something the person
 is typing, a command or a filter: `y` answers yes from anywhere in the dialog, so
 one that opened while the person types could merge; the flash says `:merge asks
 again` instead. `kingpin watch` runs no loop, so its `:merge` text shows the last

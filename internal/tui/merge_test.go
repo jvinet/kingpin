@@ -405,6 +405,28 @@ func TestMergeFallsBackToShort(t *testing.T) {
 	}
 }
 
+// When not even ten cells of a failed read's error fit, the dialog leaves the
+// error out and says only that kingpin could not read the PR's reviews.
+func TestMergeLeavesOutAnErrorThatDoesNotFit(t *testing.T) {
+	m := mergeApp(t, nil)
+	m.f.st.Base = strings.Repeat("b", 80)
+	m.f.save()
+	m.app.Update(tickMsg{})
+	m.readErr = errors.New("gh api graphql: exit status 1: " + strings.Repeat("word ", 100))
+	a := m.app
+	a.Update(tea.WindowSizeMsg{Width: 64, Height: 20})
+	a.Update(loopDoneMsg{})
+	mergeColonAndRead(t, a)
+	want := "kingpin could not read the PR's reviews. Merge PR #9 into " + strings.Repeat("b", 80) +
+		" anyway? GitHub merges it only at def4567890, the commit round 2's review read."
+	if got := a.modal.Prompt(); got != want {
+		t.Errorf("prompt:\n got %q\nwant %q", got, want)
+	}
+	if !a.modal.Active() {
+		t.Error("the dialog is not open")
+	}
+}
+
 // The dialog refits on resize, keeps the OK focus, and closes for good.
 func TestMergeDialogResizes(t *testing.T) {
 	m := mergeApp(t, nil)

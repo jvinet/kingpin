@@ -1465,12 +1465,12 @@ func (a *App) mergePrompt(rec colleagues.Record, err error) string {
 		if p := with(line); a.dialogFits(p) {
 			return p
 		}
-		for limit := 400; limit >= 0; limit -= 10 {
+		for limit := 400; limit > 0; limit -= 10 {
 			if p := with(ansi.Truncate(line, limit, "…")); a.dialogFits(p) {
 				return p
 			}
 		}
-		return with(ansi.Truncate(line, 0, "…"))
+		return "kingpin could not read the PR's reviews. " + warning
 	}
 	if !rec.Outstanding() {
 		return a.mergeQuestion(false)
