@@ -194,7 +194,11 @@ func cmdReview(ctx context.Context, args []string) int {
 	}
 	on, err := onGitHub(ctx, configured, effective)
 	if err != nil {
-		return errf("review", "%v", err)
+		host := github.HostOf(effective)
+		if host == "" {
+			host = configured
+		}
+		return errf("review", "%v; kingpin review takes a pull request on GitHub, so it needs gh's answer: gh auth status --hostname %s shows it", err, host)
 	}
 	if !on {
 		return errf("review", "kingpin review takes a pull request, and origin (%s) is not on GitHub, so there is none to review; a review of a branch with no pull request is not built yet", configured)

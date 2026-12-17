@@ -23,7 +23,7 @@ type usageErr struct{ msg string }
 
 func (e usageErr) Error() string { return e.msg }
 
-// errNoOrigin's text is exactly:
+// errNoOrigin refuses a repository with no origin.
 var errNoOrigin = errors.New("this repository has no origin: kingpin pushes the run's branch to origin, and runs without a remote are not built yet")
 
 // readOrigin returns origin's URL as configured and as git uses it, or
@@ -60,7 +60,7 @@ func onGitHub(ctx context.Context, configured, effective string) (bool, error) {
 	for _, host := range hosts {
 		ok, err := github.HasAccount(ctx, host)
 		if err != nil {
-			return false, fmt.Errorf("asking gh whether it has an account for %s, origin's host: %v; --publish pr or --publish branch chooses how the run publishes instead", host, err)
+			return false, fmt.Errorf("asking gh whether it has an account for %s, origin's host: %v", host, err)
 		}
 		if ok {
 			return true, nil
@@ -87,7 +87,7 @@ func shipWay(ctx context.Context, primary, flag string) (way, error) {
 	}
 	on, err := onGitHub(ctx, configured, effective)
 	if err != nil {
-		return way{}, err
+		return way{}, fmt.Errorf("%w; --publish pr or --publish branch chooses how the run publishes instead", err)
 	}
 	if flag == "pr" && !on {
 		return way{}, usageErr{msg: fmt.Sprintf("--publish pr opens a pull request on GitHub, and origin (%s) is not on GitHub", configured)}

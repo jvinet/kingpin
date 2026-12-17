@@ -284,6 +284,26 @@ func TestReviewIsRefusedWithoutGitHub(t *testing.T) {
 	}
 }
 
+// A review needs gh's answer about origin's host, and says how to get it
+// without the --publish flag that only ship has.
+func TestReviewNeedsGHsAnswerForAHost(t *testing.T) {
+	e := newEnv(t)
+	sh(t, e.primary, "git", "config", "remote.origin.url", "ssh://git@example.org/r.git")
+	if err := os.WriteFile(filepath.Join(e.fakes, "gh-auth.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.fakes, "gh-auth.exit"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "review", "1", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 1 {
+		t.Fatalf("review: exit %d:\n%s; want exit 1", code, out)
+	}
+	if !strings.Contains(out, "gh auth status --hostname example.org") || strings.Contains(out, "--publish") {
+		t.Errorf("review output =\n%s\nwant it naming gh auth status --hostname example.org and no --publish", out)
+	}
+}
+
 func TestResumeKeepsTheRecordedWay(t *testing.T) {
 	t.Run("branch", func(t *testing.T) {
 		e := newEnv(t)
