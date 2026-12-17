@@ -116,7 +116,6 @@ func cleanLine(s string) string {
 type draft struct {
 	item Item
 	at   time.Time
-	rank int
 	num  int
 }
 
@@ -131,46 +130,43 @@ func Read(d github.Discussion, bots []string, last Record, now time.Time) Record
 	out := Record{At: now, IDs: ids}
 
 	// The person's last word in the conversation answers comments and reviews.
+	// personAt is zero when the person wrote nothing.
 	var personAt time.Time
-	personAnswered := false
 	for _, r := range d.Comments {
 		w := writerOf(r, bots)
 		if w != writerPerson || skipped(r, w) {
 			continue
 		}
-		if !personAnswered || r.At.After(personAt) {
+		if r.At.After(personAt) {
 			personAt = r.At
-			personAnswered = true
 		}
 	}
 
 	var drafts []draft
 	for _, th := range d.Threads {
 		var shown []github.Remark
-		var lastColleague, lastPerson github.Remark
-		var firstColleagueAt time.Time
-		hasColleague, hasPerson, hasFirst := false, false, false
+		var answeredAt, firstColleagueAt time.Time
+		var lastColleague github.Remark
+		hasColleague := false
 		for _, r := range th.Comments {
 			w := writerOf(r, bots)
 			if w == writerNobody || skipped(r, w) {
 				continue
 			}
 			shown = append(shown, r)
-			if w == writerColleague {
-				if !hasColleague || !r.At.Before(lastColleague.At) {
-					lastColleague = r
-					hasColleague = true
-				}
-				if !hasFirst || r.At.Before(firstColleagueAt) {
-					firstColleagueAt = r.At
-					hasFirst = true
+			if w == writerPerson {
+				if r.At.After(answeredAt) {
+					answeredAt = r.At
 				}
 				continue
 			}
-			if !hasPerson || !r.At.Before(lastPerson.At) {
-				lastPerson = r
-				hasPerson = true
+			if !hasColleague || r.At.Before(firstColleagueAt) {
+				firstColleagueAt = r.At
 			}
+			if !r.At.Before(lastColleague.At) {
+				lastColleague = r
+			}
+			hasColleague = true
 		}
 		if !hasColleague {
 			continue
@@ -184,7 +180,7 @@ func Read(d github.Discussion, bots []string, last Record, now time.Time) Record
 		if th.Line != 0 {
 			place = fmt.Sprintf("%s:%d", place, th.Line)
 		}
-		unanswered := !th.Resolved && (!hasPerson || !lastPerson.At.After(lastColleague.At))
+		unanswered := !th.Resolved && !answeredAt.After(lastColleague.At)
 		drafts = append(drafts, draft{
 			item: Item{
 				Key:        th.ID,
@@ -196,8 +192,7 @@ func Read(d github.Discussion, bots []string, last Record, now time.Time) Record
 				Text:       strings.Join(parts, "\n\n"),
 				Unanswered: unanswered,
 			},
-			at:   firstColleagueAt,
-			rank: 0,
+			at: firstColleagueAt,
 		})
 	}
 
@@ -213,10 +208,9 @@ func Read(d github.Discussion, bots []string, last Record, now time.Time) Record
 				Author:     cleanLine(r.Author.Login),
 				URL:        cleanLine(r.URL),
 				Text:       cleanText(r.Body),
-				Unanswered: !personAnswered || !personAt.After(r.At),
+				Unanswered: !personAt.After(r.At),
 			},
-			at:   r.At,
-			rank: 1,
+			at: r.At,
 		})
 	}
 
@@ -236,10 +230,9 @@ func Read(d github.Discussion, bots []string, last Record, now time.Time) Record
 				Author:     cleanLine(r.Author.Login),
 				URL:        cleanLine(r.URL),
 				Text:       text,
-				Unanswered: !personAnswered || !personAt.After(r.At),
+				Unanswered: !personAt.After(r.At),
 			},
-			at:   r.At,
-			rank: 2,
+			at: r.At,
 		})
 	}
 
@@ -270,13 +263,9 @@ func Read(d github.Discussion, bots []string, last Record, now time.Time) Record
 		}
 		fresh = append(fresh, &drafts[i])
 	}
-	sort.SliceStable(fresh, func(i, j int) bool {
-		a, b := fresh[i], fresh[j]
-		if !a.at.Equal(b.at) {
-			return a.at.Before(b.at)
-		}
-		return a.rank < b.rank
-	})
+	// A stable sort keeps the drafts' order on a tie; they were appended as
+	// threads, then comments, then reviews.
+	sort.SliceStable(fresh, func(i, j int) bool { return fresh[i].at.Before(fresh[j].at) })
 	for _, f := range fresh {
 		f.num = next
 		f.item.ID = "C" + strconv.Itoa(next)
@@ -423,9 +412,6 @@ func (r Record) Sentence(n int) string {
 func joinAnd(names []string) string {
 	if len(names) == 1 {
 		return names[0]
-	}
-	if len(names) == 2 {
-		return names[0] + " and " + names[1]
 	}
 	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
