@@ -546,3 +546,84 @@ func TestCancelAfterThePROpened(t *testing.T) {
 		t.Error("origin's branch is gone")
 	}
 }
+
+// A run with no pull request goes through the whole CLI to a ready verdict:
+// the branch is on origin, the description and the review comment are in the
+// run directory, no gh is called, and what ship, status and watch print names
+// the branch and no pull request.
+func TestShipABranchRunToReady(t *testing.T) {
+	e := newEnv(t)
+	branchOrigin(t, e)
+	issue := filepath.Join(t.TempDir(), "issue.md")
+	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 0 {
+		claudeLog, _ := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
+		t.Fatalf("ship: exit %d:\n%s\nclaude calls:\n%s", code, out, claudeLog)
+	}
+	dir, st := onlyRun(t)
+	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Errorf("a branch run called gh:\n%s", b)
+	}
+	if got := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "refs/heads/"+st.Branch); got != st.Reviewed {
+		t.Errorf("origin's branch is at %q, want the reviewed commit %q", got, st.Reviewed)
+	}
+	desc, err := os.ReadFile(dir.File(run.DescriptionFile))
+	if err != nil {
+		t.Fatalf("description.md: %v", err)
+	}
+	if !strings.Contains(string(desc), "Add the feature") {
+		t.Errorf("description.md lacks the issue title:\n%s", desc)
+	}
+	comments, err := filepath.Glob(dir.File("rounds", "1", "comments", "*.md"))
+	if err != nil || len(comments) == 0 {
+		t.Fatalf("no review comment file: %v, %v", comments, err)
+	}
+	comment, err := os.ReadFile(comments[0])
+	if err != nil || !review.HasMarker(string(comment), st.ID, 1, review.KindReview) {
+		t.Errorf("round 1's comment file = %v, %v; want the review's marker", comment, err)
+	}
+	banner := "  publishes the branch to origin, with no pull request: origin (" + e.origin + ") is not on GitHub\n"
+	if !strings.Contains(out, banner) {
+		t.Errorf("ship output lacks the banner %q:\n%s", banner, out)
+	}
+	if want := "ready to merge: " + st.Branch + " on origin, round 1"; !strings.Contains(out, want) {
+		t.Errorf("ship output lacks %q:\n%s", want, out)
+	}
+
+	statusCode, statusOut := kingpin(t, "status", "--run", st.Code)
+	if statusCode != 0 {
+		t.Fatalf("status: exit %d:\n%s", statusCode, statusOut)
+	}
+	if want := "none: the run publishes " + st.Branch + " to origin (" + e.origin + ")"; !strings.Contains(statusOut, want) {
+		t.Errorf("status lacks %q:\n%s", want, statusOut)
+	}
+	descPath := dir.File(run.DescriptionFile)
+	descRow := false
+	for _, line := range strings.Split(statusOut, "\n") {
+		if strings.HasPrefix(line, "description") && strings.Contains(line, descPath) {
+			descRow = true
+		}
+	}
+	if !descRow {
+		t.Errorf("status lacks a description row naming %s:\n%s", descPath, statusOut)
+	}
+
+	watchCode, watchOut := kingpin(t, "watch", "--run", st.Code, "--plain", "--no-follow")
+	if watchCode != 0 {
+		t.Fatalf("watch: exit %d:\n%s", watchCode, watchOut)
+	}
+	for name, text := range map[string]string{"ship": out, "status": statusOut, "watch": watchOut} {
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "gh ") {
+				t.Errorf("%s output names gh: %q", name, line)
+			}
+			if strings.Contains(line, "pull request") && !strings.Contains(line, "no pull request") {
+				t.Errorf("%s output names a pull request outside the banner: %q", name, line)
+			}
+		}
+	}
+}
