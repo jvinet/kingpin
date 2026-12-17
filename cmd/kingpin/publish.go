@@ -39,6 +39,19 @@ func readOrigin(ctx context.Context, primary string) (configured, effective stri
 	return configured, effective, nil
 }
 
+// ghHostErr is onGitHub's error when gh fails to answer about host; its
+// message names the host kingpin asked gh about.
+type ghHostErr struct {
+	host string
+	err  error
+}
+
+func (e ghHostErr) Error() string {
+	return fmt.Sprintf("asking gh whether it has an account for %s, origin's host: %v", e.host, e.err)
+}
+
+func (e ghHostErr) Unwrap() error { return e.err }
+
 // onGitHub reports whether origin is on GitHub: either form names
 // github.com, or a host that gh has an account for. kingpin asks gh about a
 // host only when gh is on PATH, and never about github.com.
@@ -60,7 +73,7 @@ func onGitHub(ctx context.Context, configured, effective string) (bool, error) {
 	for _, host := range hosts {
 		ok, err := github.HasAccount(ctx, host)
 		if err != nil {
-			return false, fmt.Errorf("asking gh whether it has an account for %s, origin's host: %v", host, err)
+			return false, ghHostErr{host: host, err: err}
 		}
 		if ok {
 			return true, nil

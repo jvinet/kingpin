@@ -391,6 +391,28 @@ func TestReviewNeedsGHsAnswerForAHost(t *testing.T) {
 	}
 }
 
+// The gh hint names the host kingpin asked gh about, even when insteadOf
+// turns origin's configured URL into a local path with no host.
+func TestReviewNamesTheHostGHWasAskedAbout(t *testing.T) {
+	e := newEnv(t)
+	sh(t, e.primary, "git", "config", "--unset", "url."+e.origin+".insteadOf")
+	sh(t, e.primary, "git", "config", "url."+e.origin+".insteadOf", "https://ghe.example/x.git")
+	sh(t, e.primary, "git", "config", "remote.origin.url", "https://ghe.example/x.git")
+	if err := os.WriteFile(filepath.Join(e.fakes, "gh-auth.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.fakes, "gh-auth.exit"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "review", "1", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 1 {
+		t.Fatalf("review: exit %d:\n%s; want exit 1", code, out)
+	}
+	if !strings.Contains(out, "gh auth status --hostname ghe.example shows it") || strings.Contains(out, "--hostname https://") {
+		t.Errorf("review output =\n%s\nwant it naming gh auth status --hostname ghe.example and no --hostname https://", out)
+	}
+}
+
 func TestResumeKeepsTheRecordedWay(t *testing.T) {
 	t.Run("branch", func(t *testing.T) {
 		e := newEnv(t)
