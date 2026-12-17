@@ -666,10 +666,12 @@ func flat(s string) string { return strings.Join(strings.Fields(s), " ") }
 // reviewer's prompt uses.
 func TestTheLeadsBarAndTheReviewShareTheUntestedRule(t *testing.T) {
 	const rule = "for example, breaking the path changes nothing a caller can observe, or no input reaches it. That its trigger is unlikely is not a reason."
-	bar := flat(LeadBar("origin/main", "med"))
-	if want := "report your Paths pass: the number of code paths, and each path you leave untested, with your reason. " +
-		"The reviewer ranks an untested path med unless there is a reason it is no finding: " + rule; !strings.HasSuffix(bar, want) {
-		t.Errorf("the lead's bar does not end with the rule:\n%s", bar)
+	for _, guide := range []bool{false, true} {
+		bar := flat(LeadBar("origin/main", "med", guide))
+		if want := "report your Paths pass: the number of code paths, and each path you leave untested, with your reason. " +
+			"The reviewer ranks an untested path med unless there is a reason it is no finding: " + rule; !strings.HasSuffix(bar, want) {
+			t.Errorf("the lead's bar (guide %v) does not end with the rule:\n%s", guide, bar)
+		}
 	}
 	if p := flat(Prompt(PromptInput{Round: 1, BlockOn: "med"})); !strings.Contains(p, "Or say in `why` why it is not a finding: "+rule) {
 		t.Errorf("the reviewer's prompt lacks the rule:\n%s", p)
@@ -679,7 +681,7 @@ func TestTheLeadsBarAndTheReviewShareTheUntestedRule(t *testing.T) {
 func TestThePassesEndWithBehavior(t *testing.T) {
 	for _, c := range []struct{ name, text string }{
 		{name: "reviewer prompt", text: Prompt(PromptInput{Round: 1, BlockOn: "med"})},
-		{name: "lead bar", text: LeadBar("origin/main", "med")},
+		{name: "lead bar", text: LeadBar("origin/main", "med", false)},
 	} {
 		text := flat(c.text)
 		paths := strings.Index(text, "4. **Paths.**")
@@ -727,7 +729,7 @@ func TestThePassesEndWithBehavior(t *testing.T) {
 
 func TestTheLeadsBarAsksForEachBehaviorStated(t *testing.T) {
 	want := "State each change in behavior you mean to make in your summary or your decisions, which kingpin puts in the pull request's description: the reviewer's Behavior pass makes a finding of each change that no text states."
-	if bar := flat(LeadBar("origin/main", "med")); !strings.Contains(bar, want) {
+	if bar := flat(LeadBar("origin/main", "med", false)); !strings.Contains(bar, want) {
 		t.Errorf("the lead's bar lacks %q:\n%s", want, bar)
 	}
 }
@@ -753,6 +755,90 @@ func TestTheExampleStatusIsAValidReview(t *testing.T) {
 	}
 	if len(rev.Behaviors) != 2 || len(rev.Unstated()) != 1 {
 		t.Errorf("the example status: %d behaviors, %d unstated; want 2 and 1", len(rev.Behaviors), len(rev.Unstated()))
+	}
+}
+
+func TestThePromptQuotesTheReviewGuide(t *testing.T) {
+	in := PromptInput{Round: 1, BlockOn: "med", BaseSHA: "origin/main", Guide: "  Always check X.\nAnd Y.\n"}
+	p := Prompt(in)
+	guide := strings.Index(p, "## The repository's review guide")
+	passes := strings.Index(p, "## Passes")
+	if guide < 0 || passes < 0 || guide >= passes {
+		t.Errorf("the review guide is at %d, ## Passes at %d", guide, passes)
+	}
+	if !strings.Contains(p, "> Always check X.\n> And Y.\n") {
+		t.Errorf("the prompt does not quote the guide:\n%s", p)
+	}
+	f := flat(p)
+	for _, want := range []string{
+		"kingpin quotes it as origin/main has it, so a change the pull request makes to it is not in this quote.",
+		"where the guide ranks findings its own way, or says what to post and when, follow kingpin's rules.",
+	} {
+		if !strings.Contains(f, want) {
+			t.Errorf("the prompt lacks %q", want)
+		}
+	}
+	if strings.Contains(p, "kingpin cut the guide") {
+		t.Errorf("a short guide was cut:\n%s", p)
+	}
+}
+
+func TestThePromptWithNoReviewGuideIsAsBefore(t *testing.T) {
+	for _, round := range []int{1, 2} {
+		in := PromptInput{Round: round, BlockOn: "med", BaseSHA: "origin/main"}
+		if round == 2 {
+			in.Previous = []Finding{{ID: "R1-F1", Severity: "med", Path: "a.go", What: "x"}}
+		}
+		none := Prompt(in)
+		for _, guide := range []string{"", " \n\t "} {
+			in.Guide = guide
+			if got := Prompt(in); got != none {
+				t.Errorf("round %d, guide %q: the prompt changed:\n%s", round, guide, got)
+			}
+		}
+		if strings.Contains(none, "REVIEW.md") || strings.Contains(none, "review guide") {
+			t.Errorf("round %d: the prompt with no guide names one:\n%s", round, none)
+		}
+	}
+}
+
+func TestALongReviewGuideIsCut(t *testing.T) {
+	exact := strings.Repeat("é", MaxGuide)
+	p := Prompt(PromptInput{Round: 1, BlockOn: "med", BaseSHA: "origin/main", Guide: exact})
+	if want := "> " + exact + "\n"; !strings.Contains(p, want) {
+		t.Errorf("a guide of exactly MaxGuide runes was not quoted whole")
+	}
+	if strings.Contains(p, "kingpin cut the guide") {
+		t.Errorf("a guide of exactly MaxGuide runes was cut")
+	}
+	long := exact + "TAIL"
+	p = Prompt(PromptInput{Round: 1, BlockOn: "med", BaseSHA: "origin/main", Guide: long})
+	if want := "> " + exact + "\n"; !strings.Contains(p, want) {
+		t.Errorf("the cut guide lacks the first MaxGuide runes")
+	}
+	if strings.Contains(p, "TAIL") {
+		t.Errorf("the cut guide kept TAIL")
+	}
+	want := "kingpin cut the guide here: it has 20004 characters, and this prompt quotes the first 20000. Read the rest with `git show origin/main:REVIEW.md`."
+	if !strings.Contains(flat(p), want) {
+		t.Errorf("the cut guide's note is missing %q", want)
+	}
+}
+
+func TestTheLeadsBarNamesTheReviewGuide(t *testing.T) {
+	with := flat(LeadBar("origin/main", "med", true))
+	para := "The base branch keeps a REVIEW.md: the repository's own list of what its reviews check, which the reviewer gets with the passes. Read it as the reviewer gets it, with `git show origin/main:REVIEW.md`, and apply its checks with the passes before you end with done. Where it ranks findings its own way, the severity rules below apply."
+	if !strings.Contains(with, para) {
+		t.Errorf("the lead's bar does not name the review guide:\n%s", with)
+	}
+	at := strings.Index(with, para)
+	behaviors := strings.Index(with, "Count the behaviors you list")
+	severity := strings.Index(with, "Severity follows the consequence")
+	if at < 0 || behaviors < 0 || severity < 0 || at < behaviors || at >= severity {
+		t.Errorf("the guide paragraph is at %d, Behavior count at %d, severity rules at %d", at, behaviors, severity)
+	}
+	if without := LeadBar("origin/main", "med", false); strings.Contains(without, "REVIEW.md") {
+		t.Errorf("the lead's bar names a review guide when there is none:\n%s", without)
 	}
 }
 

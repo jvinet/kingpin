@@ -30,6 +30,15 @@ const AngleBrackets = "In any Markdown you write, put anything in angle brackets
 	"placeholder (`<repo>`, `rounds_<a>_<b>`), a generic type (`List<String>`) or a\n" +
 	"tag. Markdown takes it for HTML, which GitHub hides."
 
+// GuideFile is the repository's own review guide, at its root: what its
+// reviews must always check. kingpin reads it from the base branch, never
+// from the pull request, so a pull request cannot change the guide its own
+// review reads.
+const GuideFile = "REVIEW.md"
+
+// MaxGuide is how many characters of the guide the reviewer's prompt quotes.
+const MaxGuide = 20000
+
 // Passes are the review's bounded passes, the same for the reviewer and for
 // the lead before it declares done. diffCmd is how to read the whole change.
 func Passes(diffCmd string) string {
@@ -79,7 +88,18 @@ func Passes(diffCmd string) string {
 
 // LeadBar is what the lead applies to its own work before it ends with done,
 // so the lead, the sidekick and the reviewer work to one definition of done.
-func LeadBar(base, blockOn string) string {
+// guide reports whether the base branch has a GuideFile.
+func LeadBar(base, blockOn string, guide bool) string {
+	guideNote := ""
+	if guide {
+		guideNote = fmt.Sprintf(`
+The base branch keeps a %s: the repository's own list of what its
+reviews check, which the reviewer gets with the passes. Read it as the
+reviewer gets it, with `+"`git show %s:%s`"+`, and apply its checks with
+the passes before you end with done. Where it ranks findings its own way, the
+severity rules below apply.
+`, GuideFile, base, GuideFile)
+	}
 	return fmt.Sprintf(`## What done means
 
 Passing tests are only the floor, and what a sidekick's report says it
@@ -87,7 +107,7 @@ verified is its own claim. Before you end with done, review the branch the way
 the reviewer will, from the code:
 
 %s
-
+%s
 %s
 
 Fix, or delegate the fix of, every problem you find that ranks %s: the
@@ -101,7 +121,7 @@ having no test, and report your Paths pass: the number of code paths, and each
 path you leave untested, with your reason. The reviewer ranks an untested path
 med unless there is a reason it is no finding: for example, breaking the path
 changes nothing a caller can observe, or no input reaches it. That its trigger
-is unlikely is not a reason.`, Passes("git diff "+base+"...HEAD"), SeverityRules, GateNames(blockOn))
+is unlikely is not a reason.`, Passes("git diff "+base+"...HEAD"), guideNote, SeverityRules, GateNames(blockOn))
 }
 
 // PromptInput is what the reviewer's prompt is built from.
@@ -120,6 +140,9 @@ type PromptInput struct {
 	// Request is what a person asked the lead to do after the previous
 	// round's ready verdict, or "": the previous round's fix did it.
 	Request string
+	// Guide is GuideFile as the base branch has it, or "" when the base
+	// branch has none.
+	Guide string
 }
 
 // File is one changed file.
@@ -173,6 +196,9 @@ The pull request changes these %d files:
 			"for this, and the fix since then is the author's answer:\n\n%s\n\n"+
 			"A change the request asks for is part of the pull request now, though the\n"+
 			"issue does not ask for it: review it as you review the rest.\n", in.Round-1, Quote(r))
+	}
+	if g := strings.TrimSpace(in.Guide); g != "" {
+		b.WriteString(guideSection(g, in.BaseSHA))
 	}
 	b.WriteString("\n## Passes\n\nDo these passes, in order, and report the counts and the lists they produce:\n\n")
 	b.WriteString(Passes("git diff " + in.BaseSHA + "...HEAD"))
@@ -265,6 +291,33 @@ Then end your reply with the status block, the last thing in the reply:
 `)
 	if len(in.Previous) > 0 {
 		b.WriteString("- previous: one entry for each finding the Ledger pass lists above.\n")
+	}
+	return b.String()
+}
+
+// guideSection quotes the repository's review guide, cut at MaxGuide
+// characters. base is the ref it was read from.
+func guideSection(guide, base string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, `
+## The repository's review guide
+
+The base branch keeps a %s: the repository's own list of what its reviews
+check. kingpin quotes it as %s has it, so a change the pull request makes to
+it is not in this quote. Apply its checks with the passes below. kingpin's
+severity rules, its gate and the status block still decide: where the guide
+ranks findings its own way, or says what to post and when, follow kingpin's
+rules.
+
+`, GuideFile, base)
+	r := []rune(guide)
+	cut := len(r) > MaxGuide
+	if cut {
+		guide = string(r[:MaxGuide])
+	}
+	b.WriteString(Quote(guide) + "\n")
+	if cut {
+		fmt.Fprintf(&b, "\nkingpin cut the guide here: it has %d characters, and this prompt quotes the\nfirst %d. Read the rest with `git show %s:%s`.\n", len(r), MaxGuide, base, GuideFile)
 	}
 	return b.String()
 }

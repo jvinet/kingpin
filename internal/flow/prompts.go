@@ -329,7 +329,7 @@ func (l *Loop) implementPrompt() string {
 			"command that shows it passing.")
 	}
 	b.WriteString(" Commit as you go.\n\n")
-	b.WriteString(review.LeadBar(l.baseRef(), l.st.Limits.BlockOn))
+	b.WriteString(review.LeadBar(l.baseRef(), l.st.Limits.BlockOn, false))
 	if n > 0 {
 		b.WriteString("\n\nWhen no piece of your plan waits on a brief, and the work meets the bar, end\nyour turn with `done`:\n\n")
 	} else {
