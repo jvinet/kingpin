@@ -25,6 +25,8 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeGH(os.Args[1:]))
 	case "notify":
 		os.Exit(fakeNotify(os.Args[1:]))
+	case "kingpin":
+		os.Exit(Main(os.Args[1:]))
 	}
 	// Every fake is this binary. Under -race, a process that exits with status
 	// 0 first sleeps 1s for the race detector (atexit_sleep_ms), and those
