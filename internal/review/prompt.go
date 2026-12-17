@@ -47,7 +47,34 @@ func Passes(diffCmd string) string {
 4. **Paths.** List every new or changed code path (function, branch, condition,
    error path) and name the test that fails when it is broken. A test that
    only runs the path does not count. A path with no such test is untested.
-   Count the paths, and list the untested ones.`, diffCmd)
+   Count the paths, and list the untested ones.
+5. **Behavior.** List each way the change makes the program behave differently
+   from the base branch, and check each one against the issue, the PR
+   description, its Decisions and the code's own comments. A difference that
+   none of them states, or that one of them denies, is a finding. Look at least
+   at these:
+   - **Inputs.** For each new or changed condition, branch, pattern, threshold,
+     default, query or ordering, name the inputs that now get a different
+     result, and what they get.
+   - **Callers and twins.** When the change alters what a function, method,
+     field or column means, returns or raises, read its callers, also those the
+     diff does not touch. When the repository has another implementation of
+     the same rule, in another module or language, check that the two still
+     agree.
+   - **Failure.** For each new call that can fail, such as a read, a request, a
+     parse or a write, name what else stops when it fails: the rest of its
+     block, loop, job or task.
+   - **Restart.** When the change reads a stream, a cursor, pages or a
+     checkpoint, follow a read that stops part way and starts again.
+   - **Real input.** When the change alters how input is matched, classified or
+     parsed, and the repository keeps recorded real input or says how to replay
+     it, run the base branch's code (for example from git archive, in a
+     temporary directory) and the change's over it, and explain each result
+     that differs.
+   - **Doc or code.** When a comment or a doc and the code disagree, decide
+     which one is wrong before you file it. When the text says what the change
+     was meant to do, the code is the finding.
+   Count the behaviors you list, and those that no text states.`, diffCmd)
 }
 
 // LeadBar is what the lead applies to its own work before it ends with done,
@@ -65,7 +92,10 @@ the reviewer will, from the code:
 
 Fix, or delegate the fix of, every problem you find that ranks %s: the
 reviewer checks the same things from a fresh session, and a finding at or above
-that gate costs a whole review round. Then map each requirement of the issue to
+that gate costs a whole review round. State each change in behavior you mean
+to make in your summary or your decisions, which kingpin puts in the pull
+request's description: the reviewer's Behavior pass makes a finding of each
+change that no text states. Then map each requirement of the issue to
 the commits that meet it and the test that shows it, or to your reason for
 having no test, and report your Paths pass: the number of code paths, and each
 path you leave untested, with your reason. The reviewer ranks an untested path
@@ -144,10 +174,10 @@ The pull request changes these %d files:
 			"A change the request asks for is part of the pull request now, though the\n"+
 			"issue does not ask for it: review it as you review the rest.\n", in.Round-1, Quote(r))
 	}
-	b.WriteString("\n## Passes\n\nDo these passes, in order, and report the counts and the list they produce:\n\n")
+	b.WriteString("\n## Passes\n\nDo these passes, in order, and report the counts and the lists they produce:\n\n")
 	b.WriteString(Passes("git diff " + in.BaseSHA + "...HEAD"))
 	if len(in.Previous) > 0 {
-		b.WriteString("\n5. **Ledger.** The previous round's fix was for the findings below. Check each one\n" +
+		b.WriteString("\n6. **Ledger.** The previous round's fix was for the findings below. Check each one\n" +
 			"   against the CURRENT code, not against the author's fix comment, and mark it\n" +
 			"   fixed or still_open. List a still-open finding again as a current finding,\n" +
 			"   at the same severity, with \"previous\" set to its ID.\n\n")
@@ -159,7 +189,10 @@ The pull request changes these %d files:
 Every finding must survive your own check against the real code: name the
 concrete input or state that triggers it and the consequence. Drop anything
 you cannot trigger. An empty list is a normal result: do not manufacture
-findings. Do not propose changes to code the diff does not touch.
+findings. A finding is about what the change does: put it at the line of the
+change that causes it, and name in "what" each line outside the diff that the
+change makes wrong, such as a caller, a twin or a doc. Do not propose other
+changes to code the diff does not touch.
 
 `)
 	b.WriteString(SeverityRules)
@@ -190,6 +223,10 @@ Then end your reply with the status block, the last thing in the reply:
   "untested_paths": [
     {"path": "dir/file.go", "line": 42, "what": "the branch for an empty list", "finding": 1},
     {"path": "dir/file.go", "line": 88, "what": "the guard against a nil map", "why": "why it is not a finding"}
+  ],
+  "changed_behaviors": [
+    {"path": "dir/file.go", "line": 42, "what": "an empty list now returns an error, where it returned nil", "finding": 1},
+    {"path": "dir/file.go", "line": 60, "what": "a name with a trailing dot now matches", "stated": "description"}
   ]%s
 }
 `+"```"+`
@@ -210,7 +247,15 @@ Then end your reply with the status block, the last thing in the reply:
 		map[bool]string{true: `,
   "previous": [{"id": "R1-F1", "state": "fixed"}, {"id": "R1-F2", "state": "still_open"}]`, false: ""}[len(in.Previous) > 0],
 		len(in.Files))
-	b.WriteString(`- missing_test: set "missing_test": true on a finding that is only a missing
+	b.WriteString(`- changed_behaviors: one entry for EVERY change in behavior the Behavior pass
+  lists; [] when the change alters no behavior. In "what", name the input and
+  what it now gets. When the issue, the description, its Decisions or the
+  code's comments state the change and none of them denies it, give in
+  "stated" where: "issue", "description", "decisions" or "comments".
+  Otherwise the change is a finding: give its number in findings, counting
+  from 1, in "finding". Give one of the two, never both. Such a finding is
+  never only a missing test: leave missing_test out of it.
+- missing_test: set "missing_test": true on a finding that is only a missing
   test: the code does what the issue, the pull request's description and the
   code's own comments say it does, and the finding is that no test fails when
   the path is broken. Leave it out when the finding also names wrong behavior,

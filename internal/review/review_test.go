@@ -659,11 +659,12 @@ func TestTheFixRulesTakeAMissingTestOverTheWholeDiff(t *testing.T) {
 	}
 }
 
+func flat(s string) string { return strings.Join(strings.Fields(s), " ") }
+
 // The lead and the reviewer work to one rule for a path with no test: the
 // lead's bar says what makes an untested path no finding in the words the
 // reviewer's prompt uses.
 func TestTheLeadsBarAndTheReviewShareTheUntestedRule(t *testing.T) {
-	flat := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	const rule = "for example, breaking the path changes nothing a caller can observe, or no input reaches it. That its trigger is unlikely is not a reason."
 	bar := flat(LeadBar("origin/main", "med"))
 	if want := "report your Paths pass: the number of code paths, and each path you leave untested, with your reason. " +
@@ -672,6 +673,110 @@ func TestTheLeadsBarAndTheReviewShareTheUntestedRule(t *testing.T) {
 	}
 	if p := flat(Prompt(PromptInput{Round: 1, BlockOn: "med"})); !strings.Contains(p, "Or say in `why` why it is not a finding: "+rule) {
 		t.Errorf("the reviewer's prompt lacks the rule:\n%s", p)
+	}
+}
+
+func TestThePassesEndWithBehavior(t *testing.T) {
+	for _, c := range []struct{ name, text string }{
+		{name: "reviewer prompt", text: Prompt(PromptInput{Round: 1, BlockOn: "med"})},
+		{name: "lead bar", text: LeadBar("origin/main", "med")},
+	} {
+		text := flat(c.text)
+		paths := strings.Index(text, "4. **Paths.**")
+		behavior := strings.Index(text, "5. **Behavior.**")
+		if paths < 0 || behavior < 0 || behavior < paths {
+			t.Errorf("%s: Paths at %d, Behavior at %d", c.name, paths, behavior)
+			continue
+		}
+		after := text[behavior:]
+		for _, want := range []string{
+			"**Inputs.**",
+			"name the inputs that now get a different result, and what they get",
+			"**Callers and twins.**",
+			"read its callers, also those the diff does not touch",
+			"check that the two still agree",
+			"**Failure.**",
+			"name what else stops when it fails",
+			"**Restart.**",
+			"follow a read that stops part way and starts again",
+			"**Real input.**",
+			"run the base branch's code",
+			"**Doc or code.**",
+			"decide which one is wrong before you file it. When the text says what the change was meant to do, the code is the finding.",
+			"A difference that none of them states, or that one of them denies, is a finding.",
+			"Count the behaviors you list, and those that no text states.",
+		} {
+			if !strings.Contains(after, want) {
+				t.Errorf("%s lacks %q after the Behavior pass", c.name, want)
+			}
+		}
+	}
+	withLedger := flat(Prompt(PromptInput{Round: 2, BlockOn: "med", Previous: []Finding{{ID: "R1-F1", Severity: "med", Path: "a.go", What: "x"}}}))
+	if !strings.Contains(withLedger, "6. **Ledger.**") {
+		t.Errorf("a review with a ledger lacks 6. **Ledger.**")
+	}
+	if strings.Contains(withLedger, "5. **Ledger.**") {
+		t.Errorf("a review with a ledger still numbers the Ledger 5")
+	}
+	ledger := strings.Index(withLedger, "6. **Ledger.**")
+	behavior := strings.Index(withLedger, "5. **Behavior.**")
+	if ledger < 0 || behavior < 0 || ledger < behavior {
+		t.Errorf("the Ledger is at %d, the Behavior pass at %d", ledger, behavior)
+	}
+}
+
+func TestTheLeadsBarAsksForEachBehaviorStated(t *testing.T) {
+	want := "State each change in behavior you mean to make in your summary or your decisions, which kingpin puts in the pull request's description: the reviewer's Behavior pass makes a finding of each change that no text states."
+	if bar := flat(LeadBar("origin/main", "med")); !strings.Contains(bar, want) {
+		t.Errorf("the lead's bar lacks %q:\n%s", want, bar)
+	}
+}
+
+// The status block the prompt shows is a review Check accepts, and its
+// changed_behaviors list has one entry that is a finding and one that is
+// stated.
+func TestTheExampleStatusIsAValidReview(t *testing.T) {
+	p := Prompt(PromptInput{Round: 1, BlockOn: "med"})
+	start := strings.Index(p, "```json\n")
+	if start < 0 {
+		t.Fatal("the prompt has no JSON status block")
+	}
+	start += len("```json\n")
+	end := strings.Index(p[start:], "```")
+	if end < 0 {
+		t.Fatal("the JSON status block is not closed")
+	}
+	js := p[start : start+end]
+	rev, problems, warnings := Check(reply(t, "", js), Context{Round: 1, Files: []string{"dir/file.go"}})
+	if len(problems) != 0 || len(warnings) != 0 {
+		t.Fatalf("the example status: problems %q, warnings %q", problems, warnings)
+	}
+	if len(rev.Behaviors) != 2 || len(rev.Unstated()) != 1 {
+		t.Errorf("the example status: %d behaviors, %d unstated; want 2 and 1", len(rev.Behaviors), len(rev.Unstated()))
+	}
+}
+
+func TestThePromptStatesTheChangedBehaviorsRule(t *testing.T) {
+	p := flat(Prompt(PromptInput{Round: 1, BlockOn: "med"}))
+	for _, want := range []string{
+		"- changed_behaviors: one entry for EVERY change in behavior the Behavior pass lists; [] when the change alters no behavior.",
+		"Give one of the two, never both. Such a finding is never only a missing test: leave missing_test out of it.",
+		"report the counts and the lists they produce",
+	} {
+		if !strings.Contains(p, want) {
+			t.Errorf("the reviewer's prompt lacks %q", want)
+		}
+	}
+}
+
+func TestAFindingIsAboutWhatTheChangeDoes(t *testing.T) {
+	p := flat(Prompt(PromptInput{Round: 1, BlockOn: "med"}))
+	want := `A finding is about what the change does: put it at the line of the change that causes it, and name in "what" each line outside the diff that the change makes wrong, such as a caller, a twin or a doc. Do not propose other changes to code the diff does not touch.`
+	if !strings.Contains(p, want) {
+		t.Errorf("the reviewer's prompt lacks %q", want)
+	}
+	if strings.Contains(p, "Do not propose changes to code the diff does not touch.") {
+		t.Errorf("the reviewer's prompt still has the old sentence:\n%s", p)
 	}
 }
 
