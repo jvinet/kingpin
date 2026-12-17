@@ -405,7 +405,7 @@ func (a *App) prRow(room int) string {
 	if ansi.StringWidth(base) <= left {
 		return base + tail
 	}
-	if verdict != "" && left >= ansi.StringWidth(short+" · ")+minVerdict {
+	if left >= ansi.StringWidth(short+" · ")+minVerdict {
 		return ansi.Truncate(base, left, "…") + tail
 	}
 	return val(short) + tail
