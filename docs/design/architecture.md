@@ -1832,7 +1832,7 @@ host that gh has an account for. It asks gh only when gh is on `PATH`, never
 about `github.com`, and decides by `auth status --hostname <host> --json hosts`
 alone, with the evidence in `HasAccount`'s comment. When gh is there but answers
 with no such JSON, the run is refused, naming `--publish`. Any other origin
-gives a branch run, and no origin is refused with `errNoOrigin`'s text.
+gives a branch run, and no origin is refused with "this repository has no origin: kingpin pushes the run's branch to origin, and runs without a remote are not built yet".
 
 `--publish pr|branch` on `ship` chooses instead. `--publish branch` calls gh for
 nothing; `--publish pr` with an origin not on GitHub is a usage error naming
