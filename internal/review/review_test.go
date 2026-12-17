@@ -239,6 +239,29 @@ func TestPromptStatesTheMissingTestContract(t *testing.T) {
 			}
 		}
 	}
+	for _, change := range []*Change{
+		{Ready: Ready{Round: 2, Commit: "abcdef1234567890"}, Commits: 1},
+		{Ready: Ready{Round: 2, Commit: "abcdef1234567890"}, Merges: []string{"1111111111111111111111111111111111111111"}},
+	} {
+		p := Prompt(PromptInput{
+			PR: 7, URL: "u", Round: 3, Branch: "br", BaseSHA: "base", HeadSHA: "head1234567890",
+			Issue: "issue", BlockOn: "med", Change: change,
+			Picked:   []Finding{{ID: "R2-F1", Severity: "low", Path: "a.go", What: "x"}},
+			Request:  "Keep the old flag as an alias.",
+			Previous: []Finding{{ID: "R2-F2", Severity: "low", Path: "b.go", What: "y"}},
+		})
+		if !strings.Contains(p, missingTestBullet) {
+			t.Errorf("change prompt lacks the missing_test bullet:\n%s", p)
+		}
+		if !strings.Contains(p, "only a finding ranked high or med\nblocks the merge.") {
+			t.Errorf("change prompt lacks the gate sentence:\n%s", p)
+		}
+		for _, forbidden := range []string{"full_reviews", "full-reviews", "full review", "does not block"} {
+			if strings.Contains(p, forbidden) {
+				t.Errorf("change prompt mentions %q", forbidden)
+			}
+		}
+	}
 }
 
 func TestFilePath(t *testing.T) {
@@ -508,6 +531,309 @@ func TestRenderAndMarker(t *testing.T) {
 	rev.Untested = nil
 	if body := RenderReview(Input{Run: "r1", Round: 1, Rev: rev, Verdict: v}); strings.Contains(body, "Untested paths") || !strings.Contains(body, "code paths 3 (untested ?).") {
 		t.Errorf("a review recorded with no list of untested paths:\n%s", body)
+	}
+}
+
+func promptSectionToCheckout(t *testing.T, p string) string {
+	t.Helper()
+	start := strings.Index(p, "## What you review")
+	if start < 0 {
+		t.Fatalf("prompt lacks What you review:\n%s", p)
+	}
+	end := strings.Index(p[start:], "The pull request is checked out")
+	if end < 0 {
+		t.Fatalf("prompt lacks the checkout paragraph:\n%s", p)
+	}
+	return p[start : start+end]
+}
+
+func TestPromptWithoutChangeCoversTheWholePullRequest(t *testing.T) {
+	files := []File{{Path: "a.go", Additions: 3, Deletions: 1}, {Path: "b.go", Additions: 0, Deletions: 2}}
+	for _, round := range []int{1, 2} {
+		in := PromptInput{
+			PR: 7, URL: "https://github.com/o/r/pull/7", Round: round, Branch: "br",
+			BaseSHA: "base", HeadSHA: "head1234567890",
+			Issue: "https://github.com/o/r/issues/1", Files: files, BlockOn: "med",
+			Picked: []Finding{{ID: "R1-F9", Severity: "low", Path: "picked.go", What: "picked finding"}},
+		}
+		if round == 2 {
+			in.Previous = []Finding{{ID: "R1-F1", Severity: "low", Path: "a.go", What: "x"}}
+			in.Request = "Keep the old flag as an alias."
+			in.Checks = []CheckRun{{Name: "ci", Bucket: BucketPass}}
+		}
+		p := Prompt(in)
+		for _, want := range []string{
+			"The ENTIRE pull request as it stands now, on every round",
+			"Read the change with `git diff base...HEAD` and the files as they",
+			"Walk the whole diff (git diff base...HEAD) file by file",
+			"The pull request changes these",
+			"Do not propose changes to code the diff does not touch.",
+		} {
+			if !strings.Contains(p, want) {
+				t.Errorf("round %d prompt lacks %q", round, want)
+			}
+		}
+		for _, not := range []string{
+			"--first-parent", "--remerge-diff", "reopened the run", "The change touches",
+			"R1-F9", "picked finding",
+		} {
+			if strings.Contains(p, not) {
+				t.Errorf("round %d prompt carries %q", round, not)
+			}
+		}
+	}
+}
+
+func TestPromptWithChangeSection(t *testing.T) {
+	in := PromptInput{
+		PR: 7, URL: "https://github.com/o/r/pull/7", Round: 4, Branch: "br",
+		BaseSHA: "base", HeadSHA: "head1234567890", Issue: "issue", BlockOn: "med",
+		Change: &Change{
+			Ready: Ready{Round: 2, Commit: "abcdef1234567890"}, Commits: 2,
+			Merges: []string{"1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"},
+		},
+		Picked:  []Finding{{ID: "R2-F1", Severity: "low", Path: "a.go", Line: 5, What: "the error names the wrong flag"}},
+		Request: "Keep the old flag as an alias.",
+	}
+	got := promptSectionToCheckout(t, Prompt(in))
+	want := "## What you review\n\n" +
+		"The change since round 2's review found this pull request ready to merge, and\n" +
+		"all of it. That review read commit abcdef1234. The change is:\n\n" +
+		"- the author's own commits on the branch since then:\n" +
+		"  `git log --first-parent --no-merges -p abcdef1234567890..HEAD`\n" +
+		"- the conflict resolution of each merge of the base branch since then. The rest\n" +
+		"  of what a merge brings in is the base branch's code, which is not part of the\n" +
+		"  pull request:\n" +
+		"  - `git show --remerge-diff 1111111111111111111111111111111111111111`\n" +
+		"  - `git show --remerge-diff 2222222222222222222222222222222222222222`\n\n" +
+		"Fixes of failing checks, and of the findings of any review since, are part of\n" +
+		"the change too.\n\n" +
+		"The rest of the pull request had a review that found it ready. Read it only to\n" +
+		"judge the change: what the change calls, what calls the change, and what the\n" +
+		"change makes untrue.\n\n" +
+		"A person reopened the run after that review. They picked these of its findings\n" +
+		"for the author to fix:\n\n" +
+		"- R2-F1 [low] `a.go:5`: the error names the wrong flag\n\n" +
+		"They asked the author for this:\n\n" +
+		"> Keep the old flag as an alias.\n\n" +
+		"A change the request asks for is part of the pull request now, though the issue\n" +
+		"does not ask for it: review it as you review the rest of the change.\n\n"
+	if got != want {
+		t.Errorf("What you review through before checkout =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestPromptWithChangePieces(t *testing.T) {
+	ready := Ready{Round: 2, Commit: "abcdef1234567890"}
+	m1 := strings.Repeat("1", 40)
+	m2 := strings.Repeat("2", 40)
+	base := PromptInput{
+		PR: 7, URL: "u", Round: 4, Branch: "br", BaseSHA: "base", HeadSHA: "head1234567890",
+		Issue: "issue", BlockOn: "med",
+	}
+	for _, tc := range []struct {
+		name    string
+		change  *Change
+		picked  []Finding
+		request string
+		want    []string
+		not     []string
+	}{
+		{
+			name:   "commits only",
+			change: &Change{Ready: ready, Commits: 2},
+			want: []string{
+				"the author's own commits on the branch since then:\n  `git log --first-parent --no-merges -p abcdef1234567890..HEAD`",
+				"A person reopened the run after that review, to have the base branch merged in.",
+			},
+			not: []string{"the conflict resolution of each merge", "No commit was made since"},
+		},
+		{
+			name:   "merges only",
+			change: &Change{Ready: ready, Merges: []string{m1, m2}},
+			want: []string{
+				"the conflict resolution of each merge of the base branch since then",
+				"  - `git show --remerge-diff " + m1 + "`\n  - `git show --remerge-diff " + m2 + "`",
+				"A person reopened the run after that review, to have the base branch merged in.",
+			},
+			not: []string{"the author's own commits", "No commit was made since"},
+		},
+		{
+			name:   "neither commits nor merges",
+			change: &Change{Ready: ready},
+			want: []string{
+				"all of it. That review read commit abcdef1234.\n\nNo commit was made since: a fix changed only the pull request's description.\n\nFixes of failing checks",
+				"A person reopened the run after that review, to have the base branch merged in.",
+			},
+			not: []string{"The change is:", "the author's own commits", "the conflict resolution of each merge"},
+		},
+		{
+			name:   "picked only",
+			change: &Change{Ready: ready, Commits: 1},
+			picked: []Finding{{ID: "R2-F1", Severity: "low", Path: "a.go", Line: 5, What: "the error names the wrong flag"}},
+			want: []string{
+				"A person reopened the run after that review. They picked these of its findings\nfor the author to fix:\n\n- R2-F1 [low] `a.go:5`: the error names the wrong flag",
+			},
+			not: []string{"They asked the author for this", "A change the request asks for", "to have the base branch merged in"},
+		},
+		{
+			name:    "request only",
+			change:  &Change{Ready: ready, Commits: 1},
+			request: "Keep the old flag as an alias.",
+			want: []string{
+				"A person reopened the run after that review. They asked the author for this:\n\n> Keep the old flag as an alias.\n\nA change the request asks for is part of the pull request now, though the issue\ndoes not ask for it: review it as you review the rest of the change.",
+			},
+			not: []string{"They picked these of its findings", "to have the base branch merged in"},
+		},
+		{
+			name:   "neither picked nor request",
+			change: &Change{Ready: ready, Commits: 1},
+			want:   []string{"A person reopened the run after that review, to have the base branch merged in."},
+			not:    []string{"They picked these of its findings", "They asked the author for this", "A change the request asks for"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := base
+			in.Change, in.Picked, in.Request = tc.change, tc.picked, tc.request
+			section := promptSectionToCheckout(t, Prompt(in))
+			for _, want := range tc.want {
+				if !strings.Contains(section, want) {
+					t.Errorf("section lacks %q:\n%s", want, section)
+				}
+			}
+			for _, not := range tc.not {
+				if strings.Contains(section, not) {
+					t.Errorf("section carries %q:\n%s", not, section)
+				}
+			}
+		})
+	}
+}
+
+func TestPromptWithChangeFiles(t *testing.T) {
+	in := PromptInput{
+		PR: 7, URL: "u", Round: 3, Branch: "br", BaseSHA: "base", HeadSHA: "head1234567890",
+		Issue: "issue", BlockOn: "med",
+		Change: &Change{Ready: Ready{Round: 2, Commit: "abcdef1234567890"}, Commits: 1},
+		Files:  []File{{Path: "a.go", Additions: 3, Deletions: 1}, {Path: "b.go", Additions: 0, Deletions: 2}},
+	}
+	p := Prompt(in)
+	want := "The change touches these 2 files:\n\n- a.go (+3/-1)\n- b.go (+0/-2)\n"
+	if !strings.Contains(p, want) {
+		t.Errorf("change prompt lacks file list %q:\n%s", want, p)
+	}
+	if strings.Contains(p, "The pull request changes these") {
+		t.Errorf("change prompt has the old file heading:\n%s", p)
+	}
+	in.Files = nil
+	p = Prompt(in)
+	if !strings.Contains(p, "The change touches these 0 files:\n\n- (none)\n") {
+		t.Errorf("change prompt lacks - (none):\n%s", p)
+	}
+	if strings.Contains(p, "- (no files reported)") {
+		t.Errorf("change prompt has the old empty file list:\n%s", p)
+	}
+}
+
+func TestPromptWithChangePasses(t *testing.T) {
+	in := PromptInput{
+		PR: 7, URL: "u", Round: 4, Branch: "br", BaseSHA: "base", HeadSHA: "head1234567890",
+		Issue: "issue", BlockOn: "med",
+		Change: &Change{Ready: Ready{Round: 2, Commit: "abcdef1234567890"}, Commits: 1},
+	}
+	p := Prompt(in)
+	want := `1. **Intent.** Read the issue, the PR description, and what the person reopened
+   the run for, above. Decisions under
+   "## Decisions" are choices a person made or accepted: work that follows one
+   is not a departure from the issue.
+2. **Hunks.** Walk the whole change, with the commands above, and read every
+   hunk before you judge anything.
+3. **Claims.** Enumerate every factual claim the change adds or changes in
+   prose: comments, docstrings, docs, log and error messages, the PR
+   description where a fix since then changed it (the fix's comment on the pull
+   request says when it did),
+   commit messages. Numbers, file and line citations, issue citations, names of
+   columns, keys, flags and functions, described behavior. Check each one
+   against the code and the repository. Count the claims you checked and the
+   wrong ones.
+4. **Paths.** List every code path the change adds or changes (function, branch,
+   condition, error path) and name the test that fails when it is broken. A test that
+   only runs the path does not count. A path with no such test is untested.
+   Count the paths, and list the untested ones.`
+	if !strings.Contains(p, want) {
+		t.Errorf("change prompt lacks the four passes:\n%s", p)
+	}
+	if strings.Contains(p, "git diff base...HEAD") {
+		t.Errorf("change prompt carries git diff base...HEAD:\n%s", p)
+	}
+}
+
+func TestPromptWithChangeLedger(t *testing.T) {
+	in := PromptInput{
+		PR: 7, URL: "u", Round: 4, Branch: "br", BaseSHA: "base", HeadSHA: "head1234567890",
+		Issue: "issue", BlockOn: "med",
+		Change:   &Change{Ready: Ready{Round: 2, Commit: "abcdef1234567890"}, Commits: 1},
+		Previous: []Finding{{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 5, What: "the nil map\nwrite"}},
+	}
+	p := Prompt(in)
+	want := "Count the paths, and list the untested ones.\n" +
+		"5. **Ledger.** The previous round's fix was for the findings below. Check each one\n" +
+		"   against the CURRENT code, not against the author's fix comment, and mark it\n" +
+		"   fixed or still_open. List a still-open finding again as a current finding,\n" +
+		"   at the same severity, with \"previous\" set to its ID.\n\n" +
+		"   - R1-F1 [med] `a.go:5`: the nil map write\n"
+	if !strings.Contains(p, want) {
+		t.Errorf("change prompt lacks the Ledger pass:\n%s", p)
+	}
+}
+
+func TestPromptWithChangeWhereAFindingGoes(t *testing.T) {
+	in := PromptInput{
+		PR: 7, URL: "u", Round: 4, Branch: "br", BaseSHA: "base", HeadSHA: "head1234567890",
+		Issue: "issue", BlockOn: "med",
+		Change: &Change{Ready: Ready{Round: 2, Commit: "abcdef1234567890"}, Commits: 1},
+	}
+	p := Prompt(in)
+	start := strings.Index(p, "Every finding must survive")
+	if start < 0 {
+		t.Fatalf("prompt lacks the findings paragraph:\n%s", p)
+	}
+	end := strings.Index(p[start:], "\n\nSeverity follows")
+	if end < 0 {
+		t.Fatalf("prompt lacks the severity rules:\n%s", p)
+	}
+	got := p[start : start+end]
+	want := "Every finding must survive your own check against the real code: name the\n" +
+		"concrete input or state that triggers it and the consequence. Drop anything\n" +
+		"you cannot trigger. An empty list is a normal result: do not manufacture\n" +
+		"findings. Put a finding at the line of the change that causes it. When the\n" +
+		"change makes a line elsewhere wrong, such as a caller, name that line in\n" +
+		"`what`. When deleted lines cause it, give the file, leave `line` out, and name\n" +
+		"the deleted lines in `what`. Do not propose changes to code the change does\n" +
+		"not touch."
+	if got != want {
+		t.Errorf("findings paragraph =\n%s\nwant\n%s", got, want)
+	}
+	if strings.Contains(p, "Do not propose changes to code the diff does not touch.") {
+		t.Errorf("change prompt has the old sentence on the diff:\n%s", p)
+	}
+}
+
+func TestPromptWithChangeOmitsTodaysRequestParagraph(t *testing.T) {
+	in := PromptInput{
+		PR: 7, URL: "u", Round: 4, Branch: "br", BaseSHA: "base", HeadSHA: "head1234567890",
+		Issue: "issue", BlockOn: "med",
+		Change:  &Change{Ready: Ready{Round: 2, Commit: "abcdef1234567890"}, Commits: 1},
+		Request: "Keep the old flag as an alias.",
+	}
+	p := Prompt(in)
+	for _, old := range []string{
+		"a person asked its author",
+		"the fix since then is the author's answer",
+	} {
+		if strings.Contains(p, old) {
+			t.Errorf("change prompt has today's request paragraph (%q):\n%s", old, p)
+		}
 	}
 }
 
