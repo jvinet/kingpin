@@ -373,6 +373,23 @@ func TestReviewIsRefusedWithoutGitHub(t *testing.T) {
 
 // A review needs gh's answer about origin's host, and says how to get it
 // without the --publish flag that only ship has.
+// The editor's template matches how the run publishes.
+func TestIssueTemplateMatchesThePublishWay(t *testing.T) {
+	for _, c := range []struct {
+		name, publish, want string
+	}{
+		{"branch", run.PublishBranch, flow.IssueTemplateNoPR},
+		{"pr", run.PublishPR, flow.IssueTemplate},
+		{"empty", "", flow.IssueTemplate},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := issueTemplate(c.publish); got != c.want {
+				t.Errorf("issueTemplate(%q) = %q, want %q", c.publish, got, c.want)
+			}
+		})
+	}
+}
+
 func TestReviewNeedsGHsAnswerForAHost(t *testing.T) {
 	e := newEnv(t)
 	sh(t, e.primary, "git", "config", "remote.origin.url", "ssh://git@example.org/r.git")

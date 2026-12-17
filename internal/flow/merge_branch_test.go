@@ -245,6 +245,14 @@ func TestMergeABranchRunRefuses(t *testing.T) {
 			wantErr: "origin/main names no commit after a fetch",
 		},
 		{
+			name: "ancestor error",
+			mod: func(w *world, st *run.State) {
+				w.repo.ancestorErrFor = st.Reviewed
+				w.repo.ancestorErr = errors.New("ancestor boom")
+			},
+			wantErr: "ancestor boom",
+		},
+		{
 			name: "branch fetch error",
 			mod: func(w *world, st *run.State) {
 				w.repo.lacking = st.Reviewed

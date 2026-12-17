@@ -129,11 +129,7 @@ func cmdShip(ctx context.Context, args []string) int {
 		if !isTerminal(os.Stdin) {
 			return errf("ship", "no issue: give an issue number, or --file; $EDITOR needs a terminal")
 		}
-		template := flow.IssueTemplate
-		if w.publish == run.PublishBranch {
-			template = flow.IssueTemplateNoPR
-		}
-		text, err := edit(primary, "issue.md", template)
+		text, err := edit(primary, "issue.md", issueTemplate(w.publish))
 		if err != nil {
 			return errf("ship", "%v", err)
 		}
@@ -155,6 +151,16 @@ func cmdShip(ctx context.Context, args []string) int {
 		return errf("ship", "%v", err)
 	}
 	return drive(dir, lock, gh, *plain, cfg.Notify)
+}
+
+// issueTemplate is the template the editor opens for a new local issue: the
+// branch run's when publish is PublishBranch, and the pull request run's
+// otherwise.
+func issueTemplate(publish string) string {
+	if publish == run.PublishBranch {
+		return flow.IssueTemplateNoPR
+	}
+	return flow.IssueTemplate
 }
 
 func cmdReview(ctx context.Context, args []string) int {
