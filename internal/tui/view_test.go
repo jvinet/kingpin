@@ -527,3 +527,38 @@ func TestBranchRunHeader(t *testing.T) {
 		t.Errorf("published branch header row: %q", got)
 	}
 }
+
+// The header shows a PR's number with no issue, and a local issue with no PR,
+// including a branch run before its push.
+func TestTheHeaderWithoutAPRNumberOrWithALocalIssue(t *testing.T) {
+	f := newFixture(t).shipRun()
+	f.st.Issue = nil
+	f.save()
+	if got := ansi.Strip(f.app(true, 160, 40).sizeHeader()[1]); got != "PR:       #9 · round 2: ready-to-merge, 0 blocking" {
+		t.Errorf("a PR with no issue: %q", got)
+	}
+	for _, c := range []struct {
+		name string
+		mod  func(*run.State)
+	}{
+		{"pr run with a local issue", func(st *run.State) {
+			st.PR = nil
+			st.Issue = &run.Issue{Title: "Do X", Local: true}
+		}},
+		{"branch run before its push", func(st *run.State) {
+			st.Publish = run.PublishBranch
+			st.PR = nil
+			st.Pushed = ""
+			st.Issue = &run.Issue{Title: "Do X", Local: true}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newFixture(t).running()
+			c.mod(h.st)
+			h.save()
+			if got := ansi.Strip(h.app(true, 160, 40).sizeHeader()[1]); got != "Issue:    Do X (local)" {
+				t.Errorf("header row = %q, want Issue:    Do X (local)", got)
+			}
+		})
+	}
+}

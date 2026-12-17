@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/profile"
@@ -649,4 +650,32 @@ func TestAConflictStopsAtMaxCheckFixesForABranchRun(t *testing.T) {
 	if err := l.toCheckFix(context.Background(), nil, mainMoved); err == nil || err.Error() != want {
 		t.Errorf("error %v, want %q", err, want)
 	}
+}
+
+// A pr run whose verdict changes on a resume records the pull request's
+// conflict line in the verdict comment.
+func TestAChangedPRVerdictRecordsTheConflict(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 1 {
+			t.Fatalf("before the edit: %s round %d: %s", st.Status, st.Round, st.Reason)
+		}
+		st.Status, st.Step, st.Ended, st.Ready = run.Stopped, StepReview, time.Time{}, false
+		if err := d.Save(st); err != nil {
+			t.Fatal(err)
+		}
+		moveMain(w)
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("after the resume: %s: %s", st.Status, st.Reason)
+		}
+		comment := commentOf(w, "round=1 kind=verdict")
+		if want := "The pull request conflicts with main at `" + short(mainMoved) + "`."; !strings.Contains(comment, want) {
+			t.Errorf("round 1's verdict comment lacks %q:\n%s", want, comment)
+		}
+	})
 }

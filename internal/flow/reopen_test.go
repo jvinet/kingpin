@@ -2,6 +2,7 @@ package flow
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -318,4 +319,28 @@ func TestReopenRefuses(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A pr run's reopen refuses a missing PR pointer and wraps a failed PR read.
+func TestReopenPRGuards(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		st.PR = nil
+		_, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), "")
+		want := "run " + st.Handle() + " has no pull request"
+		if err == nil || err.Error() != want {
+			t.Errorf("Reopen with no PR = %v, want %q", err, want)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		w.gh.prErr = errors.New("gh read boom")
+		_, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), "")
+		want := "reading " + st.PR.URL + ": gh read boom"
+		if err == nil || err.Error() != want {
+			t.Errorf("Reopen with a failed PR read = %v, want %q", err, want)
+		}
+	})
 }

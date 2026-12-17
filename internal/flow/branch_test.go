@@ -390,6 +390,54 @@ func TestIssueRefWithoutAnIssueForABranch(t *testing.T) {
 	}
 }
 
+// A branch run's first review still writes review.md when a dot file in its
+// comments directory carries the same marker.
+func TestABranchRunRecordsReviewDespiteADotFile(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		d := w.newRun(func(st *run.State) { branchRun(st) })
+		st := w.state(d)
+		dir := d.CommentsDir(1)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		marker := review.Marker(st.ID, 1, review.KindReview)
+		if err := os.WriteFile(filepath.Join(dir, ".review.md"), []byte(marker+"\n\nhidden\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "review.md")); err != nil {
+			t.Errorf("review.md was not recorded: %v", err)
+		}
+	})
+}
+
+// syncDescription writes nothing before the run has a round.
+func TestSyncDescriptionWaitsForRound(t *testing.T) {
+	w := newWorld(t)
+	w.noGH = true
+	d := w.newRun(func(st *run.State) {
+		branchRun(st)
+		st.Round = 0
+		st.Done = &status.DoneStatus{Status: "done", Title: "feat: X", Summary: "Makes X work."}
+	})
+	l, err := newLoop(d, w.state(d), w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.syncDescription(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(d.File(run.DescriptionFile)); !os.IsNotExist(err) {
+		t.Errorf("description.md exists with round 0: %v", err)
+	}
+}
+
 func TestADescriptionThatWouldNotChangeIsNotWritten(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)

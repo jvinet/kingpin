@@ -604,6 +604,8 @@ type fakeGH struct {
 	reads   int // reads of a PR
 	// onRead, when set, changes what a read of a PR answers.
 	onRead func(c *github.PR)
+	// prErr makes PR fail.
+	prErr error
 }
 
 // mergeCall is one call of Merge.
@@ -648,6 +650,9 @@ func (g *fakeGH) livePR(p *github.PR) github.PR {
 func (g *fakeGH) PR(_ context.Context, n int) (github.PR, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.prErr != nil {
+		return github.PR{}, g.prErr
+	}
 	for _, p := range g.prs {
 		if p.Number == n {
 			return g.livePR(p), nil

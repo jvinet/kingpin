@@ -79,6 +79,28 @@ func TestRedactURL(t *testing.T) {
 
 // --publish takes pr or branch; local has its own refusal, and anything
 // else names the value it was given.
+// Both ship and review need a checkout to find the repository's primary
+// checkout.
+func TestShipAndReviewNeedACheckout(t *testing.T) {
+	newEnv(t)
+	issue := writeLocalIssue(t)
+	t.Chdir(t.TempDir())
+	for _, c := range []struct {
+		name string
+		args []string
+	}{
+		{"ship", []string{"ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet"}},
+		{"review", []string{"review", "1", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			code, out := kingpin(t, c.args...)
+			if code == 0 || !strings.Contains(out, "run kingpin in a checkout of the repository:") {
+				t.Errorf("%s outside a checkout: exit %d:\n%s; want a non-zero exit naming \"run kingpin in a checkout of the repository\"", c.name, code, out)
+			}
+		})
+	}
+}
+
 func TestPublishRefusesLocalAndUnknownWays(t *testing.T) {
 	e := newEnv(t)
 	issue := writeLocalIssue(t)
@@ -280,6 +302,34 @@ func TestAnotherHostIsABranchRun(t *testing.T) {
 
 // shipWay records origin's URL, and names it in its whys and refusals,
 // with its credentials removed.
+// onGitHub asks gh once about a host that both forms of origin name.
+func TestShipWayAsksGHAboutAHostOnce(t *testing.T) {
+	e := newEnv(t)
+	for _, name := range []string{"gh-auth.json", "gh-auth.exit", "gh.log"} {
+		_ = os.Remove(filepath.Join(e.fakes, name))
+	}
+	dir := tempRepoWithOrigin(t, func(dir string) {
+		sh(t, dir, "git", "config", "remote.origin.url", "https://ghe.example/o/r.git")
+	})
+	w, err := shipWay(context.Background(), dir, "")
+	if err != nil || w.publish != run.PublishBranch {
+		t.Fatalf("shipWay = %+v, %v; want branch", w, err)
+	}
+	b, err := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if strings.Contains(line, "auth status") {
+			calls++
+		}
+	}
+	if calls != 1 {
+		t.Errorf("gh got %d auth status calls, want 1:\n%s", calls, b)
+	}
+}
+
 func TestShipWayRedactsOrigin(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
