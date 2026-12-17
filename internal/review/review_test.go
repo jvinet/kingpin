@@ -347,7 +347,9 @@ func TestCheckTheChangedBehaviors(t *testing.T) {
 		check                     func(*testing.T, *Reviewed)
 	}{
 		{name: "no change in behavior", behaviors: `,"changed_behaviors":[]`},
+		{name: "stated in the issue", behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","stated":"issue"}]`},
 		{name: "stated in the description", behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","stated":"description"}]`},
+		{name: "stated in the decisions", behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","stated":"decisions"}]`},
 		{name: "stated with spaces and case", behaviors: `,"changed_behaviors":[{"path":"a.go","what":"x","stated":" Comments "}]`,
 			check: func(t *testing.T, rev *Reviewed) {
 				if rev.Behaviors[0].Stated != "comments" {
