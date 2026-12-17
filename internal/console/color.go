@@ -105,6 +105,7 @@ var kindStyle = map[string]Style{
 	flow.KindPlan:          StyleBold,
 	flow.KindVerdict:       StyleBold,
 	flow.KindQuestions:     StyleAsk,
+	flow.KindColleagues:    StyleAsk,
 	harness.KindNotice:     StyleDim,
 	flow.KindWarning:       StyleYellow,
 	flow.KindRejected:      StyleYellow,

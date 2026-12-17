@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/profile"
 )
@@ -53,6 +54,26 @@ func TestAToolCallShowsItsCommandWhole(t *testing.T) {
 	} {
 		if !strings.Contains(raw, a.st.t.On(c).Render(word)) {
 			t.Errorf("%q is not colored %v", word, c)
+		}
+	}
+}
+
+// A colleagues' event opens every line of its text on enter: each item's URL
+// and the comments' words included.
+func TestColleaguesEventShowsEveryLine(t *testing.T) {
+	f := newFixture(t).running()
+	text := "2 unanswered: C1 bob internal/x.go:336, C2 ann's comment; carol requests changes\n\n" +
+		"C1 bob internal/x.go:336\nhttps://github.com/o/r/pull/9#discussion_r1\n\nplease fix the nil check\n\n" +
+		"C2 ann's comment\nhttps://github.com/o/r/pull/9#issuecomment-2\n\nlooks good to me"
+	f.log(harness.Event{Kind: flow.KindColleagues, Text: text})
+	a := f.app(true, 160, 50)
+	_, shown := enterOnLast(t, a)
+	for _, want := range []string{
+		"C1 bob internal/x.go:336", "https://github.com/o/r/pull/9#discussion_r1", "please fix the nil check",
+		"C2 ann's comment", "https://github.com/o/r/pull/9#issuecomment-2", "looks good to me",
+	} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("the detail lacks %q:\n%s", want, shown)
 		}
 	}
 }

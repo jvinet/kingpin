@@ -305,6 +305,25 @@ func TestRender(t *testing.T) {
 	}
 }
 
+// A colleagues' event shows only the first line of its text, before oneLine
+// would join every comment into the row.
+func TestColleaguesEventShowsItsFirstLine(t *testing.T) {
+	e := harness.Event{Time: time.Date(2026, 12, 4, 10, 11, 12, 0, time.Local), Kind: flow.KindColleagues,
+		Text: "2 unanswered: C1 bob internal/x.go:336, C2 ann's comment; carol requests changes\n\nC1 bob internal/x.go:336\nhttps://github.com/o/r/pull/9#discussion_r1\n\nplease look at this"}
+	head := "10:11:12 kingpin  PEERS   "
+	first := "2 unanswered: C1 bob internal/x.go:336, C2 ann's comment; carol requests changes"
+	want := head + first
+	if got := Render(e, 0, false); got != want {
+		t.Errorf("width 0:\n got %q\nwant %q", got, want)
+	}
+	if got := Render(e, 200, false); got != want {
+		t.Errorf("width 200:\n got %q\nwant %q", got, want)
+	}
+	if got := Render(e, 60, false); strings.Contains(got, "\n") || !strings.HasPrefix(got, head) || len([]rune(got)) != 60 || !strings.HasSuffix(got, "…") {
+		t.Errorf("width 60: %q", got)
+	}
+}
+
 // x/term's ReadLine returns io.EOF on a Ctrl-C without consuming it, and then
 // on every later call. The reader keeps Ctrl-C and Ctrl-D from it, and a
 // line typed around a Ctrl-C still reads.

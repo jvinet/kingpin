@@ -1140,14 +1140,17 @@ with its time: without the last record, numbers would start again. The record is
 saved before the event is logged, so an ID a person has seen is always on disk,
 and a loop killed between the two gives the item the same ID. The event is
 logged with every verdict while something is outstanding, and otherwise only when
-a read differs from the last record. No worker is given a colleague's text.
+a read differs from the last record. No worker is given a colleague's text. The
+event is `PEERS` in the console, its line names each unanswered item and who
+requests changes, and the view shows the comments' text on `enter`.
 
-**The words.** The package words the record for later surfaces: `Open` returns
-the unanswered items, `Outstanding` says whether an item is open or a request
-stands, `Label` names an item (`C1 bob internal/x.go:336`, `C2 ann's comment`,
-`C3 bob's review`), `Short` is a one-line count, `Sentence` is a sentence
-fragment naming at most its limit of items, and `Text` is an event's text with
-each open item's label, URL and words.
+**The words.** The package words the record: `Open` returns the unanswered
+items, `Outstanding` says whether an item is open or a request stands, `Label`
+names an item (`C1 bob internal/x.go:336`, `C2 ann's comment`, `C3 bob's
+review`), `Short` is a one-line count, `Sentence` is a sentence fragment naming
+at most its limit of items, and `Text` is the event's text, whose first line
+names each unanswered item and who requests changes and whose rest holds each
+open item's label, URL and words.
 
 **Accepted limits.** kingpin judges no comment by what it says, so "looks good"
 is unanswered until the person replies, and the person's last word is an answer
