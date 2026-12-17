@@ -1798,12 +1798,21 @@ one), `branch` (push the branch to origin, open no pull request), and `local`
 A branch run's description is `description.md` in the run directory: the text a
 pull request's body would hold. It is written at Publish, by a fix's correction,
 and as decisions are added. Each write replaces the file by rename, and a write
-that would change nothing is skipped. It is not escaped for GitHub, since no
-renderer reads it.
+that would change nothing is skipped. It is not escaped for GitHub, because a
+worker reads the file as it is (`writeDescription`'s comment), and the view
+shows a placeholder as it was written (`forGitHub`'s comment in `body.go`). The
+view does lay it out as Markdown, in a branch publish event's detail, as the
+section on the detail says.
 
 Each comment kingpin would post goes to `rounds/<n>/comments/<kind>.md`. Its
-marker is how a resumed loop finds it. It has no length limit. The comment event
-gives the file's path.
+marker is how a resumed loop finds it. A comment file is written whole:
+`recordOnce` does not apply the cut that `postOnce` applies to a posted comment,
+which cuts a body longer than `review.MaxComment` (65000 characters) and ends
+it `(truncated: the whole text is in the run directory)`. The review comment's
+notes are still cut to `review.MaxComment` in every run, branch runs included,
+by `RenderReview`, and end with `(truncated: the whole reply is in the run
+directory)`; `turns/` keeps the whole reply. No other cut applies to a comment
+file. The comment event gives the file's path.
 
 The changed files come from `git diff -M --numstat -z <origin/base>...<head>`. A
 rename is listed once, under its new path, as GitHub lists it. A binary file
