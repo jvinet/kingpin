@@ -406,6 +406,7 @@ run.json        issue number (none for a local issue), repo, worktree, branch, P
 issue.md        the issue's title and body: fetched from GitHub, or as a person wrote it
 sessions.json   role → harness session ID, and what the session had cost when its last turn finished
 events.jsonl    every normalized event, and every decision kingpin makes
+colleagues.json what colleagues wrote on the PR when kingpin last read it, and each item's number
 turns/<n>/      one turn: its role, prompt.md, reply.md, and the harness's stream as it came
 rounds/<n>/     the checks and any check fixes, findings.json (the commit the review read and the findings the full_reviews rule exempts), the review comment, the fix comment
 questions/<n>/  the lead's questions (questions.json), the answers kingpin took itself in an unattended run (auto.json), and a person's answers (answers.json)
@@ -430,8 +431,8 @@ run, and `--run` with it says that prune deleted the run. A code is unique only
 among the runs under one state directory, so it never goes in the PR. A run made
 before codes has none, and kingpin names it by its ID.
 
-Only the loop writes `run.json`, `sessions.json` and `events.jsonl`, so they need
-no lock of their own. Every other kingpin process reads them, and writes only to
+Only the loop writes `run.json`, `sessions.json`, `events.jsonl` and
+`colleagues.json`, so they need no lock of their own. Every other kingpin process reads them, and writes only to
 `inbox/`, by renaming a finished file into place, so the loop never reads half a
 message.
 
@@ -1072,11 +1073,10 @@ remark with `Mine` is the person's, before any check on its author type or
 association. A `Bot` is a colleague only when `bots` names its login, whatever its
 association, and otherwise is nobody; names match in any letter case, with or
 without a `[bot]` suffix on either side. A name in `bots` never matches a `User`,
-because anyone could register an ordinary account with an app's login. GitHub
-marked the teammates and the person `MEMBER`, and a bot's author type was `Bot`
-with association `NONE`, so association alone cannot tell a colleague's bot from a
-stranger's. Among people, `OWNER`, `MEMBER` and `COLLABORATOR` are colleagues, and
-anyone else is nobody.
+because anyone could register an ordinary account with an app's login. A bot's
+association does not tell a colleague's bot from a stranger's, so the bots list
+names the ones whose comments count. Among people, `OWNER`, `MEMBER` and
+`COLLABORATOR` are colleagues, and anyone else is nobody.
 
 **What is skipped.** A remark that is minimized, or whose state is `PENDING` or
 `DISMISSED`, counts neither as a question nor as an answer. So does one of the
@@ -1093,8 +1093,7 @@ colleague's last comment; its place is `path:line`, or the path alone when GitHu
 gives no line, as it does for an outdated thread; and its text is every
 non-skipped comment by the person and by colleagues, ordered by `At` (a stable
 sort) with the login on a line of its own above the comment. Comments are ordered
-by publication because in 2 of the first 100 threads of a 236-thread public pull
-request the published order was not the order they were drafted in.
+by publication, since they are not always drafted in that order.
 
 A conversation comment is an item for each colleague's comment that is not
 skipped. A review is an item for each colleague's review that is not skipped and
@@ -1127,10 +1126,21 @@ what stands has changed between reads.
 
 The text comes from outside and no control character may reach a terminal, so
 `Read` cleans it as it makes the record. A comment's text has `\r\n` turned into
-`\n` first (1,244 of 4,888 public comment bodies had CRLF line ends), then
-control characters shown as their pictures with tabs kept, then is trimmed at
-both ends. A login, a path and a URL are made one line: a tab is a space and a
-newline is its picture, `U+240A`.
+`\n` first, since comment bodies often have CRLF line ends, then control
+characters shown as their pictures with tabs kept, then is trimmed at both ends.
+A login, a path and a URL are made one line: a tab is a space and a newline is
+its picture, `U+240A`.
+
+**When kingpin reads.** `readColleagues` reads what colleagues wrote on the PR
+with each round's verdict, after the verdict is logged and before the loop acts
+on it; a resumed loop that computes a verdict again reads again. The verdict
+does not depend on the read. A read takes at most a minute, so a `gh` that hangs
+cannot hold the run. A read that fails is a warning, and the last record stays,
+with its time: without the last record, numbers would start again. The record is
+saved before the event is logged, so an ID a person has seen is always on disk,
+and a loop killed between the two gives the item the same ID. The event is
+logged with every verdict while something is outstanding, and otherwise only when
+a read differs from the last record. No worker is given a colleague's text.
 
 **The words.** The package words the record for later surfaces: `Open` returns
 the unanswered items, `Outstanding` says whether an item is open or a request
@@ -2317,8 +2327,9 @@ kingpin ship 123 --lead opus --sidekick deepseek --reviewer fable --prompts stro
 - **The loop, with fake in-process sessions**, under `testing/synctest`, so the
   waits for checks and the stop's grace period run on virtual time. Pipe I/O to a
   subprocess does not block durably, so the adapters stay outside the bubble. The
-  same tests kill the loop at every step, and before and after every push and
-  comment, then check that `kingpin resume` finishes the run with nothing done twice.
+  same tests kill the loop at every step, before and after every push and comment,
+  and after each read of colleagues' comments and after its record is written,
+  then check that `kingpin resume` finishes the run with nothing done twice.
 - **The full-screen view** is tested in two ways. Most tests drive its model
   directly, through `Update` and `View`, on a run directory that a fixture writes
   as the loop does. Every screen the view can open is checked at nine terminal

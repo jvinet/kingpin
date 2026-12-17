@@ -43,29 +43,30 @@ const (
 
 // Event kinds kingpin adds to the harnesses' own (harness.Kind*).
 const (
-	KindLoop      = "loop"      // a loop started or exited
-	KindStep      = "step"      // the loop entered a step
-	KindTurn      = "turn"      // a turn started
-	KindTurnEnd   = "turn_end"  // a turn finished, was stopped, or failed
-	KindStatus    = "status"    // a reply's status was accepted
-	KindPlan      = "plan"      // one piece of the lead's plan, and who does it
-	KindRejected  = "rejected"  // a reply's status was rejected
-	KindQuestions = "questions" // the run waits on a person's answers
-	KindAnswers   = "answers"   // the answers arrived: Tool says who answered (Answered*)
-	KindSteer     = "steer"     // a person's message: Tool says what it did (Steer*)
-	KindPaused    = "paused"    // a turn was stopped on Ctrl-C; the loop waits for what next
-	KindTakeover  = "takeover"  // the terminal went to a role's session
-	KindPush      = "push"
-	KindPR        = "pr"
-	KindChecks    = "checks"
-	KindVerdict   = "verdict"
-	KindComment   = "comment"
-	KindWarning   = "warning"
-	KindInfo      = "info"
-	KindStopped   = "stopped"  // the run stopped; resume goes on
-	KindEnded     = "ended"    // the run ended
-	KindReopened  = "reopened" // a person reopened a run that ended ready, for its lead to fix what they picked or asked
-	KindMerged    = "merged"   // a person merged the PR of a run that ended ready
+	KindLoop       = "loop"      // a loop started or exited
+	KindStep       = "step"      // the loop entered a step
+	KindTurn       = "turn"      // a turn started
+	KindTurnEnd    = "turn_end"  // a turn finished, was stopped, or failed
+	KindStatus     = "status"    // a reply's status was accepted
+	KindPlan       = "plan"      // one piece of the lead's plan, and who does it
+	KindRejected   = "rejected"  // a reply's status was rejected
+	KindQuestions  = "questions" // the run waits on a person's answers
+	KindAnswers    = "answers"   // the answers arrived: Tool says who answered (Answered*)
+	KindSteer      = "steer"     // a person's message: Tool says what it did (Steer*)
+	KindPaused     = "paused"    // a turn was stopped on Ctrl-C; the loop waits for what next
+	KindTakeover   = "takeover"  // the terminal went to a role's session
+	KindPush       = "push"
+	KindPR         = "pr"
+	KindChecks     = "checks"
+	KindVerdict    = "verdict"
+	KindComment    = "comment"
+	KindColleagues = "colleagues" // what colleagues wrote on the PR that is unanswered
+	KindWarning    = "warning"
+	KindInfo       = "info"
+	KindStopped    = "stopped"  // the run stopped; resume goes on
+	KindEnded      = "ended"    // the run ended
+	KindReopened   = "reopened" // a person reopened a run that ended ready, for its lead to fix what they picked or asked
+	KindMerged     = "merged"   // a person merged the PR of a run that ended ready
 )
 
 // What a person's message did, in its steer event's Tool.
@@ -96,6 +97,7 @@ type GitHub interface {
 	EditBody(ctx context.Context, n int, body string) error
 	Files(ctx context.Context, n int) ([]review.File, error)
 	Comments(ctx context.Context, n int) ([]github.Comment, error)
+	Discussion(ctx context.Context, n int) (github.Discussion, error)
 	Comment(ctx context.Context, n int, body string) (github.Comment, error)
 	Checks(ctx context.Context, n int) ([]review.CheckRun, error)
 	MergeMethod(ctx context.Context) (string, error)
@@ -162,6 +164,8 @@ type Deps struct {
 	// Env is added to every worker's environment, after KINGPIN_RUN and
 	// KINGPIN_ROLE.
 	Env []string
+	// Bots are the logins of the bots whose comments count as a colleague's.
+	Bots []string
 	// Notify is told of each change in what the run asks of a person: it
 	// works, it waits on them, or it stopped or ended. It returns an error
 	// only for its first failure, as notify.Command.Send does. May be nil.

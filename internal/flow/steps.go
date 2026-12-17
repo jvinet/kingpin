@@ -1062,6 +1062,7 @@ func (l *Loop) review(ctx context.Context) error {
 		text += fmt.Sprintf("; conflicts with %s at %s", l.st.Base, short(v.Conflict))
 	}
 	l.event(harness.Event{Kind: KindVerdict, Text: text + ")"})
+	_, _ = l.readColleagues(ctx, true)
 	return l.decide(ctx, rev, v)
 }
 

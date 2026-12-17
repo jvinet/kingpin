@@ -307,6 +307,12 @@ type fakeGH struct {
 	reads   int // reads of a PR
 	// onRead, when set, changes what a read of a PR answers.
 	onRead func(c *github.PR)
+	// discussion is what people wrote; posted are kingpin's own comments.
+	discussion  github.Discussion
+	discussions int
+	posted      []github.Remark
+	// onDiscuss, when set, runs before Discussion answers, without mu held.
+	onDiscuss func(ctx context.Context) error
 }
 
 // mergeCall is one call of Merge.
@@ -408,7 +414,36 @@ func (g *fakeGH) Comment(_ context.Context, n int, body string) (github.Comment,
 	id := int64(len(g.comments) + 1)
 	c := github.Comment{ID: id, URL: fmt.Sprintf("https://github.com/o/r/pull/%d#issuecomment-%d", n, id), Body: body}
 	g.comments = append(g.comments, c)
+	g.posted = append(g.posted, github.Remark{
+		ID: fmt.Sprintf("posted-%d", id), URL: c.URL, Body: body,
+		Association: "MEMBER", Mine: true, At: time.Now(),
+		Author: &github.Author{Type: "User", Login: "me"},
+	})
 	return c, nil
+}
+
+func (g *fakeGH) Discussion(ctx context.Context, _ int) (github.Discussion, error) {
+	g.mu.Lock()
+	g.discussions++
+	on := g.onDiscuss
+	g.mu.Unlock()
+	if on != nil {
+		if err := on(ctx); err != nil {
+			return github.Discussion{}, err
+		}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	d := g.discussion
+	d.Reviews = append([]github.Remark(nil), d.Reviews...)
+	d.Comments = append(append([]github.Remark(nil), d.Comments...), g.posted...)
+	d.Opinions = append([]github.Remark(nil), d.Opinions...)
+	d.Threads = make([]github.Thread, len(g.discussion.Threads))
+	for i, th := range g.discussion.Threads {
+		th.Comments = append([]github.Remark(nil), th.Comments...)
+		d.Threads[i] = th
+	}
+	return d, nil
 }
 
 func (g *fakeGH) Checks(_ context.Context, n int) ([]review.CheckRun, error) {
@@ -511,6 +546,7 @@ type world struct {
 	// SessionCostUSD that each of its sessions was opened with, one per turn.
 	turnCost float64
 	spent    map[string][]float64
+	bots     []string
 }
 
 type crashPanic struct{ point string }
@@ -593,6 +629,7 @@ func (w *world) deps() Deps {
 			w.notifyErr = nil
 			return err
 		},
+		Bots: w.bots,
 	}
 }
 
