@@ -23,6 +23,7 @@ var mainMoved = sha("main moved on")
 func moveMain(w *world) {
 	w.repo.mu.Lock()
 	w.repo.origin = mainMoved
+	w.repo.conflict = true
 	w.repo.mu.Unlock()
 	w.gh.mu.Lock()
 	w.gh.conflict = true

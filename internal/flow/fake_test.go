@@ -77,10 +77,31 @@ type fakeRepo struct {
 	// ancestorErr makes IsAncestor fail when a is ancestorErrFor.
 	ancestorErrFor string
 	ancestorErr    error
+	// conflict: the branch conflicts with origin's base branch until its
+	// head holds a merge of it.
+	conflict bool
+	// mergeTrees records each MergeTree call as "base head"; mergeTreeErr
+	// makes it fail.
+	mergeTrees   []string
+	mergeTreeErr error
+	// diffFiles is what DiffFiles returns; diffs records each call as "base
+	// head"; diffErr makes DiffFiles fail.
+	diffFiles []review.File
+	diffs     []string
+	diffErr   error
+	// resolveErr makes Resolve("origin/main") fail; resolveEmpty makes it
+	// return no commit and no error.
+	resolveErr   error
+	resolveEmpty bool
+	// fetchErr makes Fetch fail.
+	fetchErr error
 }
 
 func newFakeRepo(branch string) *fakeRepo {
-	return &fakeRepo{base: sha("base"), branch: branch, remote: map[string]string{}, pushedAt: map[string]time.Time{}}
+	return &fakeRepo{
+		base: sha("base"), branch: branch, remote: map[string]string{}, pushedAt: map[string]time.Time{},
+		diffFiles: []review.File{{Path: "a.go", Additions: 3}, {Path: "b.go", Additions: 1}},
+	}
 }
 
 func (r *fakeRepo) headLocked() string {
@@ -101,6 +122,9 @@ func (r *fakeRepo) originLocked() string {
 func (r *fakeRepo) Fetch(_ context.Context, branch string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.fetchErr != nil {
+		return r.fetchErr
+	}
 	if branch == "main" {
 		r.fetched = r.originLocked()
 		r.baseHistory = append(r.baseHistory, r.fetched)
@@ -113,6 +137,12 @@ func (r *fakeRepo) Resolve(_ context.Context, ref string) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if ref == "origin/main" {
+		if r.resolveErr != nil {
+			return "", r.resolveErr
+		}
+		if r.resolveEmpty {
+			return "", nil
+		}
 		if r.fetched != "" {
 			return r.fetched, nil
 		}
@@ -265,6 +295,33 @@ func (r *fakeRepo) holdsLocked(at, a string) bool {
 		}
 	}
 	return false
+}
+
+// MergeTree merges head into base: clean unless the repo conflicts with the
+// base branch and head does not hold base yet.
+func (r *fakeRepo) MergeTree(_ context.Context, base, head string) (string, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.mergeTrees = append(r.mergeTrees, base+" "+head)
+	if r.mergeTreeErr != nil {
+		return "", false, r.mergeTreeErr
+	}
+	tree := sha("tree " + base + " " + head)
+	if r.conflict && !r.holdsLocked(head, base) {
+		return tree, false, nil
+	}
+	return tree, true, nil
+}
+
+// DiffFiles returns the files changed between base and head.
+func (r *fakeRepo) DiffFiles(_ context.Context, base, head string) ([]review.File, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.diffs = append(r.diffs, base+" "+head)
+	if r.diffErr != nil {
+		return nil, r.diffErr
+	}
+	return append([]review.File(nil), r.diffFiles...), nil
 }
 
 // mergeOrigin commits a merge of the fetched base branch, once.
@@ -638,6 +695,9 @@ type world struct {
 	// notifyErr, when set, is what Notify returns once, as a failing notify
 	// command's first failure.
 	notifyErr error
+	// noGH leaves GitHub nil in deps(), so any GitHub call from a branch run
+	// panics in the test.
+	noGH bool
 	// turnCost is what every finished turn costs. spent lists, per role, the
 	// SessionCostUSD that each of its sessions was opened with, one per turn.
 	turnCost float64
@@ -665,8 +725,12 @@ func newWorld(t *testing.T) *world {
 }
 
 func (w *world) deps() Deps {
+	var gh GitHub = w.gh
+	if w.noGH {
+		gh = nil
+	}
 	return Deps{
-		GitHub: w.gh,
+		GitHub: gh,
 		Git:    func(string) Git { return w.repo },
 		RemoveWorktree: func(_ context.Context, _, path string) error {
 			w.mu.Lock()
@@ -777,6 +841,14 @@ func (w *world) newRun(mod func(*run.State)) *run.Dir {
 
 func withSidekick(st *run.State) {
 	st.Bindings.Sidekick = &profile.Binding{Name: "side", Profile: harness.Profile{Harness: "hax", Model: "m"}}
+}
+
+// branchRun makes st a run with no pull request.
+func branchRun(st *run.State) {
+	st.Publish = run.PublishBranch
+	st.Slug = ""
+	st.Origin = "ssh://git@example.org/r.git"
+	st.Issue = &run.Issue{Title: "Do X", Local: true}
 }
 
 // loop runs a loop on the run until it stops, ends or crashes.

@@ -402,12 +402,13 @@ default `~/.local/state/kingpin/runs/<run-id>/`. There is no daemon, so any `kin
 process can pick a run up from its directory:
 
 ```
-run.json        issue number (none for a local issue), repo, worktree, branch, PR, role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), and the ready review a person last reopened the run after (reopened)
+run.json        issue number (none for a local issue), repo, worktree, branch, PR, publish, role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), and the ready review a person last reopened the run after (reopened)
 issue.md        the issue's title and body: fetched from GitHub, or as a person wrote it
+description.md  the description of a run with no pull request
 sessions.json   role → harness session ID, and what the session had cost when its last turn finished
 events.jsonl    every normalized event, and every decision kingpin makes
 turns/<n>/      one turn: its role, prompt.md, reply.md, and the harness's stream as it came
-rounds/<n>/     the checks and any check fixes, findings.json (the commit the review read, the findings the full_reviews rule exempts, and, after a reopen, what the review covered and which findings are on older code), the review comment, the fix comment
+rounds/<n>/     the checks and any check fixes, findings.json (the commit the review read, the findings the full_reviews rule exempts, and, after a reopen, what the review covered and which findings are on older code), the review comment, the fix comment; in a run with no pull request, the round's comments under comments/
 questions/<n>/  the lead's questions (questions.json), the answers kingpin took itself in an unattended run (auto.json), and a person's answers (answers.json)
 inbox/          messages, answers and a cancel request from other kingpin processes
 loop.lock       held by the process running the loop, for as long as it runs; holds its PID
@@ -991,6 +992,10 @@ kingpin checks that the commit's history holds the base branch's commit that it
 fetched, and sends back an answer that does not, or that rejects the item. A
 conflict still there after `--max-check-fixes` fixes in a row stops the run, as a
 failing check does.
+
+A run with no pull request asks git instead, at the same three points, with no
+wait: after a fetch of the base branch, `git merge-tree` says whether the pushed
+commit merges into it (see [Without a pull request](#without-a-pull-request)).
 
 ### Merging after a ready verdict
 
@@ -1600,7 +1605,9 @@ no stream holds a compaction event.
    body, and checks that `closingIssuesReferences` lists the issue. A local issue
    goes into the body instead. Because kingpin opens the PR, it knows its number.
    ship_issue.py has to find the PR an agent opened, among PRs that other sessions
-   open as the same user.
+   open as the same user. A run with no pull request pushes the branch and writes
+   `description.md` instead, and opens no pull request (see
+   [Without a pull request](#without-a-pull-request)).
 5. **Checks.** GitHub registers a push's checks a few seconds after the push
    (measured on 6 pushes, 2026-12-02 to 2026-12-04: the first check
    suite appeared 0 to 2 s after the push, and the first check run started 3 to
@@ -1615,7 +1622,10 @@ no stream holds a compaction event.
    the lead gets turns with the failing checks' names and links instead of a
    review. It fixes them or delegates the fixes, and ends with `fixed`. kingpin
    pushes, posts the map as a comment, and waits again. A PR with no checks goes on
-   to review, and so does one whose checks are still pending at the bound.
+   to review, and so does one whose checks are still pending at the bound. A run
+   with no pull request has no checks: its checks step logs that and goes on at
+   once, and asks git whether the branch merges instead of GitHub (see
+   [Without a pull request](#without-a-pull-request)).
 6. **Review.** One reviewer turn, in a fresh session, under the
    [review contract](#the-review-contract). The reviewer works in the worktree,
    where the code under review is checked out; kingpin checks afterwards that the
@@ -1703,6 +1713,39 @@ The loop treats a local issue like any other, except where GitHub is involved:
 Nothing tracks such a PR on an issue tracker, which follows only issues that a PR
 closes. A later `--file-issue` could file the local issue, with its decisions,
 after Clarify; the run would then go on as a GitHub issue run.
+
+### Without a pull request
+
+A run publishes in one of three ways, recorded in `run.json` as `publish`: `pr`
+(push the branch and open a pull request on GitHub; a run with no `publish` is
+one), `branch` (push the branch to origin, open no pull request), and `local`
+(not built yet).
+
+A branch run's description is `description.md` in the run directory: the text a
+pull request's body would hold. It is written at Publish, by a fix's correction,
+and as decisions are added. Each write replaces the file by rename, and a write
+that would change nothing is skipped. It is not escaped for GitHub, since no
+renderer reads it.
+
+Each comment kingpin would post goes to `rounds/<n>/comments/<kind>.md`. Its
+marker is how a resumed loop finds it. It has no length limit. The comment event
+gives the file's path.
+
+The changed files come from `git diff -M --numstat -z <origin/base>...<head>`. A
+rename is listed once, under its new path, as GitHub lists it. A binary file
+counts 0 and 0. Without `-z`, git prints `old => new` where the path goes.
+
+A branch run has no checks. Its checks step logs `no checks: the run has no pull
+request` at once, and waits no `--checks-settle`.
+
+Whether it merges comes from `git merge-tree --write-tree --no-messages
+<origin/base> <pushed>` after a fetch of the base: exit 0 merges cleanly; exit 1
+with a tree ID on stdout's first line conflicts; anything else stops the run with
+git's error. git 2.56.1 exits 1 with nothing on stdout for a commit it cannot
+read, and 128 for two branches with no common history, both measured on
+2026-12-17. There is no wait.
+
+A branch run never calls `gh`.
 
 ### Reviewing an existing PR: `kingpin review <pr>`
 

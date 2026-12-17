@@ -221,6 +221,17 @@ func (l *Loop) corrected(fs status.FixedStatus) (*status.DoneStatus, string) {
 // as a fix corrected it. It changes nothing when the description is already
 // that one: a loop that was killed after it wrote it.
 func (l *Loop) describe(ctx context.Context, d *status.DoneStatus, what string) error {
+	if l.st.NoPR() {
+		path := l.descriptionPath()
+		wrote, err := l.writeDescription(l.prBodyOf(d))
+		if err != nil {
+			return stopf("correcting the description %s: %v", path, err)
+		}
+		if wrote {
+			l.info("corrected the description %s with the lead's text: %s", path, what)
+		}
+		return nil
+	}
 	gh := l.deps.GitHub
 	pr, err := gh.PR(ctx, l.st.PR.Number)
 	if err != nil {

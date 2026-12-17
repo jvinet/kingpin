@@ -124,6 +124,20 @@ type Git interface {
 	FileAt(ctx context.Context, ref, path string) (string, error)
 	// Change returns what the branch's own commits changed from commit from to commit to.
 	Change(ctx context.Context, from, to string) (git.Change, error)
+	// MergeTree merges head into base without touching a checkout and returns
+	// the resulting tree and whether the merge is clean. A conflict is not an
+	// error: it returns the conflicted tree with clean false. Any other failure
+	// is an *Error carrying git's stderr, including exit 128 (no common history)
+	// and exit 1 with nothing on stdout. Exit 1 alone does not mean a conflict:
+	// git's manual says a failed command exits with something other than 0 or 1,
+	// but git 2.56.1 exits 1, with nothing on stdout, for a commit it cannot read
+	// (`merge-tree: nosuch - not something we can merge`).
+	MergeTree(ctx context.Context, base, head string) (tree string, clean bool, err error)
+	// DiffFiles returns the files changed between base and head, as git diff -M
+	// --numstat -z reports them. A renamed file is listed once, under its new
+	// path, and a binary file is listed with 0 and 0. Without -z git prints
+	// `old => new` where the path goes.
+	DiffFiles(ctx context.Context, base, head string) ([]review.File, error)
 }
 
 // Deps is what a loop runs against. Tests replace every field.

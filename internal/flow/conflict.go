@@ -33,6 +33,9 @@ const (
 // and its baseRefOid was 85de2b6c5, a commit of main from hours before. It
 // returns "" when the pull request merges cleanly.
 func (l *Loop) conflict(ctx context.Context, wait func(context.Context, time.Duration) error) (string, error) {
+	if l.st.NoPR() {
+		return l.branchConflict(ctx)
+	}
 	settle := l.st.Limits.ChecksSettle.D()
 	deadline := time.Now().Add(settle)
 	for {

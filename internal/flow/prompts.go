@@ -141,7 +141,7 @@ func (l *Loop) fixedShape(step string) string {
 	if step == StepCheckFix {
 		item, rejected = "<check name>", "why, with the evidence"
 	}
-	described := l.st.Done != nil && l.st.PR != nil
+	described := l.st.Done != nil && (l.st.PR != nil || l.st.NoPR())
 	var b strings.Builder
 	b.WriteString("```json\n{\"status\": \"fixed\", \"fixes\": [\n")
 	fmt.Fprintf(&b, "  {\"item\": %q, \"commit\": \"<sha>\", \"note\": \"...\"},\n", item)
@@ -162,11 +162,28 @@ func (l *Loop) fixedShape(step string) string {
 		"finding is about the description, or when your fix makes a sentence or a row of\n"+
 		"it untrue (a count of tests, a name, a commit): `summary` is the whole text\n"+
 		"above its Requirements heading, as it now reads, and `requirements` is the\n"+
-		"whole map. Read the description as it stands with `gh pr view %d`.", l.st.PR.Number)
+		"whole map. ")
+	if l.st.NoPR() {
+		b.WriteString("The description as it stands:\n\n")
+		text, err := l.Dir.ReadFile(run.DescriptionFile)
+		if err != nil {
+			b.WriteString("(description.md is missing from the run directory)\n")
+		} else {
+			b.WriteString(review.Quote(string(text)) + "\n")
+		}
+	} else {
+		fmt.Fprintf(&b, "Read the description as it stands with `gh pr view %d`.", l.st.PR.Number)
+	}
 	if step == StepFix {
-		b.WriteString(" A finding\n" +
-			"that is fixed there alone has `\"description\": true` in its entry, in place of\n" +
-			"a commit.")
+		if l.st.NoPR() {
+			b.WriteString("\nA finding\n" +
+				"that is fixed there alone has `\"description\": true` in its entry, in place of\n" +
+				"a commit.")
+		} else {
+			b.WriteString(" A finding\n" +
+				"that is fixed there alone has `\"description\": true` in its entry, in place of\n" +
+				"a commit.")
+		}
 	}
 	return b.String()
 }
@@ -755,6 +772,9 @@ func joinEntries(e []string) string {
 }
 
 func (l *Loop) prURL() string {
+	if l.st.NoPR() {
+		return l.st.Branch + " on origin"
+	}
 	if l.st.PR == nil {
 		return "the pull request"
 	}
