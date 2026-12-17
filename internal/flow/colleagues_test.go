@@ -603,8 +603,8 @@ func TestReadColleagues(t *testing.T) {
 		eventsBefore = eventCount()
 		_, err = ReadColleagues(t.Context(), d, st, w.deps())
 		want := fmt.Sprintf("reading colleagues' comments on %s: GitHub down; no verdict depends on them, and the last record stays", w.gh.prs[0].URL)
-		if err == nil || err.Error() != want || !errors.Is(err, fail) {
-			t.Errorf("error = %v, want %q wrapping GitHub down", err, want)
+		if err == nil || err.Error() != "GitHub down" || !errors.Is(err, fail) {
+			t.Errorf("error = %v, want GitHub down", err)
 		}
 		warns := eventsOf(t, d, KindWarning)
 		if warningsCount() != warningsBefore+1 || warns[len(warns)-1].Text != want {

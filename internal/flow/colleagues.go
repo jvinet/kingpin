@@ -51,7 +51,7 @@ func (l *Loop) readColleagues(ctx context.Context, atVerdict bool) (colleagues.R
 func (l *Loop) colleaguesError(err error) error {
 	e := fmt.Errorf("reading colleagues' comments on %s: %w; no verdict depends on them, and the last record stays", l.prURL(), err)
 	l.warn("%s", e)
-	return e
+	return err
 }
 
 // ReadColleagues reads colleagues' comments on the run's PR again, for a
