@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -108,6 +109,21 @@ func TestTheViewMergesAReadyRun(t *testing.T) {
 	if n := strings.Count(string(ghLog), "pr merge "); n != 1 {
 		t.Errorf("gh merged %d times", n)
 	}
+}
+
+// With the garbage collector off, the console must release the run's lock
+// itself: a lock that is never released is still closed when its *os.File is
+// collected, at a time nobody controls.
+func TestTheConsoleReleasesTheLock(t *testing.T) {
+	old := debug.SetGCPercent(-1)
+	t.Cleanup(func() { debug.SetGCPercent(old) })
+	newEnv(t)
+	dir, _ := shipToReady(t)
+	lock, err := dir.Lock()
+	if err != nil {
+		t.Fatalf("after the console ship, the run's lock is still held: %v", err)
+	}
+	lock.Release()
 }
 
 // A merge that has begun when the person leaves the view goes on, and the
