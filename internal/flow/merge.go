@@ -12,34 +12,50 @@ import (
 	"github.com/jvinet/kingpin/internal/run"
 )
 
-// CanMerge says why a person cannot merge a run's PR with kingpin, or ""
-// when they can: only the PR of a run that ended on a ready verdict, and
-// only once.
+// CanMerge says why a person cannot merge a run's PR or branch with kingpin,
+// or "" when they can: only a run that ended on a ready verdict, and only
+// once.
 func CanMerge(st *run.State) string {
 	switch {
 	case st.Merged != nil && st.PR != nil:
 		return fmt.Sprintf("run %s's PR is merged: %s", st.Handle(), st.PR.URL)
+	case st.Merged != nil:
+		as := ""
+		if st.Merged.Commit != "" {
+			as = ", as " + short(st.Merged.Commit)
+		}
+		return fmt.Sprintf("run %s is merged: %s went into %s on origin%s", st.Handle(), st.Branch, st.Merged.Base, as)
 	case st.Status != run.Ended:
+		if st.NoPR() {
+			return fmt.Sprintf("run %s has not ended: kingpin merges a branch only once a review finds it ready to merge", st.Handle())
+		}
 		return fmt.Sprintf("run %s has not ended: kingpin merges a PR only once a review finds it ready to merge", st.Handle())
 	case !st.Ready:
+		if st.NoPR() {
+			return fmt.Sprintf("run %s ended without a ready verdict (%s): kingpin merges only a branch that a review found ready to merge", st.Handle(), st.Reason)
+		}
 		return fmt.Sprintf("run %s ended without a ready verdict (%s): kingpin merges only a PR that a review found ready to merge", st.Handle(), st.Reason)
-	case st.PR == nil:
+	case st.PR == nil && !st.NoPR():
 		return fmt.Sprintf("run %s has no pull request", st.Handle())
 	case st.Reviewed == "":
+		if st.NoPR() {
+			return fmt.Sprintf("run %s does not record the commit its last review read, so kingpin cannot tell that origin's %s is still that commit", st.Handle(), st.Branch)
+		}
 		return fmt.Sprintf("run %s does not record the commit its last review read, so kingpin cannot tell that its PR is still that commit", st.Handle())
 	}
 	return ""
 }
 
-// Merge merges the PR of a run that ended on a ready verdict, for a person
-// who asked to: :merge in the view. The caller holds the run's lock, and st
-// is the run's state. Merge changes nothing until the PR is open and its
-// head is still the commit the last review read, and GitHub merges only
-// that commit. It merges by the person's own default method for the
-// repository, never past the base branch's rules, and a ship run's branch
-// goes with the merge. It then reads the PR back, and records what GitHub
-// did in the run's events and in run.json: a PR that someone already merged
-// is recorded as it is. It says what it did.
+// Merge merges the PR of a run, or the branch of a run with no PR, that
+// ended on a ready verdict, for a person who asked to: :merge in the view.
+// The caller holds the run's lock, and st is the run's state. For a PR run it
+// changes nothing until the PR is open and its head is still the commit the
+// last review read, and GitHub merges only that commit; it merges by the
+// person's own default method for the repository, never past the base
+// branch's rules, and a ship run's branch goes with the merge. For a branch
+// run kingpin makes the merge commit itself and pushes it to origin's base.
+// It then records what happened in the run's events and in run.json, and
+// says what it did.
 func Merge(ctx context.Context, dir *run.Dir, st *run.State, deps Deps) (string, error) {
 	if why := CanMerge(st); why != "" {
 		return "", errors.New(why)
@@ -52,6 +68,9 @@ func Merge(ctx context.Context, dir *run.Dir, st *run.State, deps Deps) (string,
 }
 
 func (l *Loop) merge(ctx context.Context) (string, error) {
+	if l.st.NoPR() {
+		return l.mergeBranch(ctx)
+	}
 	st, gh := l.st, l.deps.GitHub
 	pr, err := gh.PR(ctx, st.PR.Number)
 	if err != nil {
@@ -93,6 +112,146 @@ func (l *Loop) merge(ctx context.Context) (string, error) {
 	return fmt.Sprintf("GitHub has not merged %s: it is still open, so the base branch's merge queue or auto-merge holds it. :merge again records the merge once it lands.", st.PR.URL), nil
 }
 
+// mergeBranch merges the branch of a run with no pull request: it fetches
+// origin's base, checks that it is not merged already, that origin's branch
+// is the reviewed commit, and that the reviewed commit merges cleanly, then
+// makes a merge commit whose parents are the fetched base and the reviewed
+// commit, pushes it without force, deletes a ship run's branch with a lease,
+// and records the merge by method merge. A refusal changes nothing.
+func (l *Loop) mergeBranch(ctx context.Context) (string, error) {
+	st := l.st
+	g := l.deps.Git(st.Repo)
+	if err := g.Fetch(ctx, st.Base); err != nil {
+		return "", fmt.Errorf("fetching %s to merge %s into it: %w", st.Base, st.Branch, err)
+	}
+	base, err := g.Resolve(ctx, l.baseRef())
+	if err != nil {
+		return "", fmt.Errorf("%s names no commit after a fetch: %v", l.baseRef(), err)
+	}
+	if base == "" {
+		return "", fmt.Errorf("%s names no commit after a fetch", l.baseRef())
+	}
+	// A merge cut short after its push may already have deleted the branch,
+	// so check that the base holds the reviewed commit before the branch.
+	if _, err := g.Resolve(ctx, st.Reviewed); err == nil {
+		in, err := g.IsAncestor(ctx, st.Reviewed, l.baseRef())
+		if err != nil {
+			return "", err
+		}
+		if in {
+			return l.recordBranchFound(ctx, g)
+		}
+	}
+	at, err := g.RemoteSHA(ctx, st.Branch)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case at == "":
+		return "", fmt.Errorf("origin has no branch %s, and origin's %s does not hold %s, the commit round %d's review read: kingpin merges only the code a review found ready", st.Branch, st.Base, short(st.Reviewed), st.Round)
+	case at != st.Reviewed:
+		return "", fmt.Errorf("origin's %s is at %s, and round %d's review read %s: kingpin merges only the code a review found ready. :fix reopens the run from the commit that review read", st.Branch, short(at), st.Round, short(st.Reviewed))
+	}
+	if _, err := g.Resolve(ctx, st.Reviewed); err != nil {
+		if err := g.Fetch(ctx, st.Branch); err != nil {
+			return "", fmt.Errorf("fetching origin's %s to merge it: %w", st.Branch, err)
+		}
+		if _, err := g.Resolve(ctx, st.Reviewed); err != nil {
+			return "", fmt.Errorf("resolving %s, the commit round %d's review read, after fetching origin's %s: %w", short(st.Reviewed), st.Round, st.Branch, err)
+		}
+	}
+	tree, clean, err := g.MergeTree(ctx, base, st.Reviewed)
+	if err != nil {
+		return "", err
+	}
+	if !clean {
+		return "", fmt.Errorf("%s conflicts with %s at %s on origin, so kingpin cannot merge it: :fix reopens the run, the lead merges %s in, and a review of the merge follows", st.Branch, st.Base, short(base), st.Base)
+	}
+	msg := fmt.Sprintf("Merge branch '%s' into %s", st.Branch, st.Base)
+	if st.Done != nil && st.Done.Title != "" {
+		msg += "\n\n" + st.Done.Title
+	}
+	commit, err := g.CommitTree(ctx, tree, msg, base, st.Reviewed)
+	if err != nil {
+		return "", fmt.Errorf("creating the merge commit of %s into %s: %w", st.Branch, st.Base, err)
+	}
+	l.crash("merge:commit")
+	if err := g.PushCommit(ctx, commit, st.Base); err != nil {
+		return "", fmt.Errorf("pushing the merge commit %s to origin's %s failed: %v. kingpin changed nothing: origin's %s may have moved since kingpin fetched it, and :merge again merges onto it", short(commit), st.Base, err, st.Base)
+	}
+	l.crash("merge:pushed")
+	var delErr error
+	if st.Kind == run.KindShip {
+		delErr = g.DeleteRemoteBranch(ctx, st.Branch, st.Reviewed)
+	}
+	l.crash("merge:deleted")
+	what := fmt.Sprintf("%s into %s by merge, as %s", st.Branch, st.Base, short(commit))
+	said := "Merged " + what + "."
+	warn := ""
+	if delErr != nil {
+		warn = fmt.Sprintf("deleting origin's %s after the merge failed: %v", st.Branch, delErr)
+		said += fmt.Sprintf(" Deleting origin's %s then failed: %v; git push origin --delete %s deletes it.", st.Branch, delErr, st.Branch)
+	}
+	return l.recordMerged(mergedRun{
+		m:        &run.Merge{At: time.Now(), Base: st.Base, Method: "merge", Commit: commit},
+		what:     what,
+		event:    "a person merged " + what,
+		said:     said,
+		warn:     warn,
+		saveName: fmt.Sprintf("%s into %s", st.Branch, st.Base),
+	})
+}
+
+// recordBranchFound records a branch run whose reviewed commit origin's base
+// already holds, with no method or commit, and says whether a ship run's
+// branch is still on origin.
+func (l *Loop) recordBranchFound(ctx context.Context, g Git) (string, error) {
+	st := l.st
+	what := fmt.Sprintf("%s into %s", st.Branch, st.Base)
+	said := fmt.Sprintf("%s was already merged into %s on origin: the run records it.", st.Branch, st.Base)
+	if st.Kind == run.KindShip {
+		if at, err := g.RemoteSHA(ctx, st.Branch); err == nil && at != "" {
+			said += fmt.Sprintf(" origin still has %s: git push origin --delete %s deletes it.", st.Branch, st.Branch)
+		}
+	}
+	return l.recordMerged(mergedRun{
+		m:        &run.Merge{At: time.Now(), Base: st.Base},
+		what:     what,
+		event:    "found merged on origin: " + what,
+		said:     said,
+		saveName: fmt.Sprintf("%s into %s", st.Branch, st.Base),
+	})
+}
+
+// mergedRun is a merge to record in run.json and the run's events.
+type mergedRun struct {
+	m        *run.Merge
+	what     string
+	event    string
+	said     string
+	warn     string
+	saveName string
+}
+
+// recordMerged records a merge in the run: Merged and the reason in
+// run.json, and an event in the round of the ready review.
+func (l *Loop) recordMerged(r mergedRun) (string, error) {
+	st := l.st
+	l.mu.Lock()
+	st.Merged, st.Reason = r.m, "merged: "+r.what
+	err := l.saveLocked()
+	l.mu.Unlock()
+	if err != nil {
+		return "", fmt.Errorf("%s is merged, and recording it in run.json failed: %w", r.saveName, err)
+	}
+	l.moveTo(func(p *place) { *p = place{step: st.Step, round: st.Round} })
+	l.event(harness.Event{Kind: KindMerged, Text: r.event})
+	if r.warn != "" {
+		l.warn("%s", r.warn)
+	}
+	return r.said, nil
+}
+
 // recordMerge records a merged PR in the run: Merged and the reason in
 // run.json, and an event in the round of the ready review. method is how
 // kingpin merged it, or "" when the PR was merged before. ghErr is gh's
@@ -110,24 +269,24 @@ func (l *Loop) recordMerge(pr github.PR, method string, ghErr error) (string, er
 	if m.Commit != "" {
 		what += ", as " + short(m.Commit)
 	}
-	l.mu.Lock()
-	st.Merged, st.Reason = m, "merged: "+what
-	err := l.saveLocked()
-	l.mu.Unlock()
-	if err != nil {
-		return "", fmt.Errorf("%s is merged, and recording it in run.json failed: %w", st.PR.URL, err)
-	}
-	l.moveTo(func(p *place) { *p = place{step: st.Step, round: st.Round} })
-	said := fmt.Sprintf("Merged %s.", what)
+	r := mergedRun{m: m, what: what, saveName: st.PR.URL}
 	if method == "" {
-		l.event(harness.Event{Kind: KindMerged, Text: "found merged on GitHub: " + what})
-		said = fmt.Sprintf("%s was already merged into %s: the run records it.", st.PR.URL, m.Base)
+		r.event = "found merged on GitHub: " + what
+		r.said = fmt.Sprintf("%s was already merged into %s: the run records it.", st.PR.URL, m.Base)
 	} else {
-		l.event(harness.Event{Kind: KindMerged, Text: "a person merged " + what})
+		r.event = "a person merged " + what
+		r.said = "Merged " + what + "."
 	}
 	if ghErr != nil {
-		l.warn("gh failed after GitHub merged %s: %v", st.PR.URL, ghErr)
-		said += fmt.Sprintf(" gh then failed: %v.", ghErr)
+		r.warn = fmt.Sprintf("gh failed after GitHub merged %s: %v", st.PR.URL, ghErr)
+		r.said += fmt.Sprintf(" gh then failed: %v.", ghErr)
 	}
-	return said, nil
+	return l.recordMerged(r)
+}
+
+// MergeByHand returns the one line that merges a branch run by hand in the
+// primary checkout, with the commit the review read.
+func MergeByHand(st *run.State) string {
+	return fmt.Sprintf("git fetch origin %s && git checkout %s && git merge --ff-only origin/%s && git merge --no-ff %s && git push origin %s",
+		st.Base, st.Base, st.Base, st.Reviewed, st.Base)
 }

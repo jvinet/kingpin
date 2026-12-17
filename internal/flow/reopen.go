@@ -129,6 +129,8 @@ func CanReopen(st *run.State) string {
 	switch {
 	case st.Merged != nil && st.PR != nil:
 		return fmt.Sprintf("run %s's PR is merged (%s), so there is nothing to reopen", st.Handle(), st.PR.URL)
+	case st.Merged != nil:
+		return fmt.Sprintf("run %s is merged (%s into %s on origin), so there is nothing to reopen", st.Handle(), st.Branch, st.Merged.Base)
 	case st.Status != run.Ended:
 		return fmt.Sprintf("run %s has not ended, so there is nothing to reopen: %s goes on with it, and its lead fixes what blocks", st.Handle(), ResumeCommand(st))
 	case !st.Ready:

@@ -1057,6 +1057,48 @@ records what GitHub did. `kingpin watch` runs no loop, so there `:merge` shows t
 nothing. The line console exits when its loop returns, so after `--plain`, that
 command is the way too.
 
+A run with no pull request has no PR for GitHub to merge: `:merge` has kingpin
+make the merge commit itself and push it to origin's base. It checks, in order:
+
+1. Fetch origin's base and resolve it, and check whether the base already holds
+   the reviewed commit: if both resolve and the reviewed commit is an ancestor
+   of the fetched base, kingpin records the merge as found and stops. This check
+   comes before the branch check because a merge cut short after its push may
+   already have deleted the branch.
+2. Origin's branch is still the commit the last review read.
+3. The reviewed commit is present locally, fetching origin's branch when it is
+   not.
+4. `git merge-tree --write-tree` says the reviewed commit merges cleanly into
+   the fetched base; a conflict names `:fix`.
+
+The merge commit's parents are the fetched base commit first and the reviewed
+commit second, never a ref name; its message is `Merge branch '<branch>' into
+<base>`, then a blank line and the lead's `done` title when there is one; its
+author and committer are the ones git uses in the repository. kingpin pushes it
+to origin's base without force, so a base that moved since the fetch rejects the
+push and kingpin changes nothing; `:merge` again merges onto the new base. It
+then deletes a ship run's branch with `--force-with-lease` at the reviewed
+commit; a failed deletion is a warning, not a failed merge. The run records the
+merge with method `merge`, in `run.json` and as a `MERGE` event. Origin's base
+gets the merge; the local base branch is untouched.
+
+A kill after the merge commit is made but before the push leaves the run
+unmerged, and the next `:merge` makes the merge commit again. A kill after the
+push lands on the already-merged path: the run records the merge with no method
+or commit, and says to delete the branch if it is still on origin; that
+cut-short deletion is not retried. A kill after the deletion records the same
+already-merged state with no hint. `CanMerge` and `CanReopen` refuse a merged
+branch run from `run.json`'s `merged` alone, without git or gh. In `kingpin
+watch`, `:merge` opens the commands that merge the branch by hand in the primary
+checkout, with the reviewed commit, and records nothing.
+
+The test for a base that moves at the push writes a `pre-receive` hook that runs
+`env -u GIT_QUARANTINE_PATH git update-ref refs/heads/main refs/heads/moved`.
+Measured on git 2.56.1, plain `git update-ref` inside a `pre-receive` hook fails
+with "ref updates forbidden inside quarantine environment" and the push goes
+through; with `env -u GIT_QUARANTINE_PATH`, main moves and git rejects the push
+with `(incorrect old value provided)`.
+
 ### Watching and steering a run
 
 Workers run headless, so no harness interface shows a running turn. A person

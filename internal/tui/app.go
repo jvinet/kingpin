@@ -1354,6 +1354,32 @@ func (a *App) startFix(message string) tea.Cmd {
 // that does.
 func (a *App) mergeCommand(words []string) (string, tea.Cmd) {
 	st := a.state
+	if st.NoPR() {
+		switch {
+		case len(words) > 0:
+			return ":merge takes nothing: a run with no pull request merges with a merge commit", nil
+		case a.merging:
+			return "the merge is under way", nil
+		case st.Status != run.Ended && a.loopDone && a.opts.Resume != nil:
+			return fmt.Sprintf("run %s has not ended: a branch is merged once a review finds it ready, and %s goes on with the run", st.Handle(), a.resumeWord()), nil
+		}
+		if why := flow.CanMerge(st); why != "" {
+			return why, nil
+		}
+		if a.opts.Merge == nil {
+			text := fmt.Sprintf("kingpin watch runs no loop, so it does not merge. These commands merge %s as round %d's review read it, at %s, with a merge commit. Run them in the primary checkout, `%s`; kingpin records nothing.\n\n```sh\n%s\n```\n",
+				st.Branch, st.Round, shortSHA(st.Reviewed), st.Repo, flow.MergeByHand(st))
+			a.detail = newDetail(&a.st, "merge by hand", "merge", markdownText(&a.st, text))
+			a.say(chrome.LevelInfo, false, "a merge needs the view that runs the run's loop: the commands that merge by hand are open")
+			return "", nil
+		}
+		if !a.loopDone {
+			return "the loop has not returned yet: try again in a moment", nil
+		}
+		a.ask(fmt.Sprintf("Merge %s into %s on origin? kingpin merges only %s, the commit round %d's review read, and pushes the merge commit to origin.",
+			st.Branch, st.Base, shortSHA(st.Reviewed), st.Round), "Merge", a.startMerge)
+		return "", nil
+	}
 	switch {
 	case len(words) > 0:
 		return ":merge takes nothing: it merges by your own default method on GitHub", nil
@@ -1376,12 +1402,16 @@ func (a *App) mergeCommand(words []string) (string, tea.Cmd) {
 	return "", nil
 }
 
-// startMerge merges off the event loop: it asks GitHub, which takes a
-// moment.
+// startMerge merges off the event loop: it asks GitHub for a PR, or makes
+// and pushes a merge commit for a branch, which takes a moment.
 func (a *App) startMerge() (string, tea.Cmd) {
 	merge := a.opts.Merge
 	a.merging = true
-	a.say(chrome.LevelInfo, false, "Merging the PR…")
+	if a.state.NoPR() {
+		a.say(chrome.LevelInfo, false, "Merging the branch…")
+	} else {
+		a.say(chrome.LevelInfo, false, "Merging the PR…")
+	}
 	return "", func() tea.Msg {
 		said, err := merge()
 		return mergedMsg{said: said, err: err}
@@ -1542,7 +1572,11 @@ func (a *App) outcome() string {
 		// longer than the screen is wide, and the header shows it too.
 		var ways []string
 		if a.opts.Merge != nil {
-			ways = append(ways, ":merge merges the PR")
+			if st.NoPR() {
+				ways = append(ways, ":merge merges the branch")
+			} else {
+				ways = append(ways, ":merge merges the PR")
+			}
 		}
 		if a.opts.Fix != nil {
 			ways = append(ways, ":fix reopens it for the lead")

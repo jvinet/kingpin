@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/blairham/tuikit/chrome"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
@@ -182,5 +183,105 @@ func TestTheTimelineShowsAMerge(t *testing.T) {
 	verdict := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "verdict: ready-to-merge") })
 	if at < 0 || verdict < 0 || at < verdict {
 		t.Errorf("the timeline:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+// branchMergeFixture is a branch run that ended ready, with no PR and a
+// primary checkout path.
+func branchMergeFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := newFixture(t).shipRun()
+	f.st.Publish = run.PublishBranch
+	f.st.PR = nil
+	f.st.Repo = "/src/repo"
+	f.save()
+	return f
+}
+
+// In a branch run, :merge asks about a merge commit kingpin pushes to
+// origin's base, and says so while it merges.
+func TestMergeABranchRunAsksThenMerges(t *testing.T) {
+	f := branchMergeFixture(t)
+	calls := 0
+	a := New(Options{Dir: f.dir, Foreground: true,
+		Merge: func() (string, error) {
+			calls++
+			f.st.Merged = &run.Merge{At: t0, Base: "main", Commit: "1a2b3c4d5e6f", Method: "merge"}
+			f.st.Reason = "merged: kingpin/123-fix-login into main by merge, as 1a2b3c4d5e"
+			f.save()
+			return "Merged kingpin/123-fix-login into main by merge, as 1a2b3c4d5e.", nil
+		}})
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	a.Update(loopDoneMsg{})
+	if !strings.Contains(a.outcome(), ":merge merges the branch") {
+		t.Errorf("outcome %q; want :merge merges the branch", a.outcome())
+	}
+	if msg, _ := mergeColon(a, "x"); msg != ":merge takes nothing: a run with no pull request merges with a merge commit" {
+		t.Errorf(":merge x: %q", msg)
+	}
+	if msg, _ := mergeColon(a, ""); msg != "" || !a.modal.Active() {
+		t.Fatalf(":merge: error %q, asks %v", msg, a.modal.Active())
+	}
+	for _, line := range []string{
+		"Merge kingpin/123-fix-login into main on origin? kingpin merges only",
+		"def4567890, the commit round 2's review read, and pushes the merge",
+		"commit to origin.",
+	} {
+		shows(t, a, line)
+	}
+	cmd := update(a, keyMsg("y"))
+	if cmd == nil || calls != 0 || !a.merging || a.flash != "Merging the branch…" {
+		t.Fatalf("yes: command %v, %d merges, merging %v, flash %q", cmd != nil, calls, a.merging, a.flash)
+	}
+	a.Update(cmd())
+	if calls != 1 || a.merging || a.flashLvl != chrome.LevelInfo ||
+		a.flash != "Merged kingpin/123-fix-login into main by merge, as 1a2b3c4d5e. :q quits." {
+		t.Errorf("after the merge: %d merges, merging %v, flash %q", calls, a.merging, a.flash)
+	}
+}
+
+// Watching a branch run, :merge opens the commands that merge by hand.
+func TestMergeABranchRunWatchShowsTheHandCommands(t *testing.T) {
+	f := branchMergeFixture(t)
+	a := f.app(false, 120, 40)
+	msg, cmd := mergeColon(a, "")
+	if msg != "" || cmd != nil {
+		t.Errorf(":merge while watching: msg %q, cmd %v", msg, cmd)
+	}
+	if a.detail == nil || a.detail.title != "merge by hand" || a.detail.crumb != "merge" {
+		t.Fatalf("detail %+v", a.detail)
+	}
+	if a.flash != "a merge needs the view that runs the run's loop: the commands that merge by hand are open" {
+		t.Errorf("flash %q", a.flash)
+	}
+	var lines []string
+	for _, line := range a.detail.lines(200) {
+		lines = append(lines, ansi.Strip(line))
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, flow.MergeByHand(f.st)) {
+		t.Errorf("detail lacks the hand command %q:\n%s", flow.MergeByHand(f.st), joined)
+	}
+	if !strings.Contains(joined, "/src/repo") {
+		t.Errorf("detail lacks the primary checkout path:\n%s", joined)
+	}
+	for _, line := range lines {
+		if strings.Contains(line, "gh ") {
+			t.Errorf("a branch merge-by-hand line names gh: %q", line)
+		}
+	}
+}
+
+// A branch run that has not ended names the branch and the way on.
+func TestMergeRefusesABranchRunNotEnded(t *testing.T) {
+	f := newFixture(t).stoppedAtTheLimit()
+	f.st.Publish = run.PublishBranch
+	f.st.PR = nil
+	f.save()
+	a := New(Options{Dir: f.dir, Foreground: true, Merge: func() (string, error) { return "", nil }, Resume: func(int) (string, error) { return "", nil }})
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	a.Update(loopDoneMsg{})
+	if msg, _ := mergeColon(a, ""); msg != "run K7QX has not ended: a branch is merged once a review finds it ready, and :resume 2 goes on with the run" {
+		t.Errorf("a stopped branch run: %q", msg)
 	}
 }

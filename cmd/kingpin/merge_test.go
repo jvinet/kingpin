@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -171,5 +173,276 @@ func waitForFile(t *testing.T, path string) {
 		if time.Now().After(deadline) {
 			t.Fatalf("%s never appeared", path)
 		}
+	}
+}
+
+// openBranchForeground gives the foreground view of a ready run with the
+// deps a branch run has: no GitHub.
+func openBranchForeground(t *testing.T, dir *run.Dir) (*foreground, *run.Lock) {
+	t.Helper()
+	lock, err := dir.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	returns := make(loopReturns, 1)
+	fg := &foreground{ctx: t.Context(), dir: dir, deps: loopDeps(nil, nil), ui: returns}
+	l, err := flow.New(dir, fg.deps)
+	if err != nil {
+		lock.Release()
+		t.Fatal(err)
+	}
+	fg.mu.Lock()
+	fg.start(l)
+	fg.mu.Unlock()
+	<-returns
+	return fg, lock
+}
+
+func short10(s string) string {
+	if len(s) > 10 {
+		return s[:10]
+	}
+	return s
+}
+
+func noPRWords(t *testing.T, err error) {
+	t.Helper()
+	for _, re := range []*regexp.Regexp{regexp.MustCompile(`(?i)pull request`), regexp.MustCompile(`\bPR\b`)} {
+		if re.MatchString(err.Error()) {
+			t.Errorf("error %q matches %s", err, re)
+		}
+	}
+}
+
+// The view's :merge on a branch run makes a merge commit with the fetched
+// base and the reviewed commit as its parents, pushes it to origin's main,
+// deletes the branch, and records the merge. Nothing calls gh, the local
+// main is untouched, and a second :merge is refused.
+func TestTheViewMergesABranchRun(t *testing.T) {
+	e := newEnv(t)
+	branchOrigin(t, e)
+	dir, st := shipToReady(t)
+	primaryMain := sh(t, e.primary, "git", "rev-parse", "main")
+	originMain := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "main")
+	fg, lock := openBranchForeground(t, dir)
+
+	said, err := fg.merge()
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	main := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "main")
+	what := st.Branch + " into main by merge, as " + main[:10]
+	if said != "Merged "+what+"." {
+		t.Errorf("said %q, want %q", said, "Merged "+what+".")
+	}
+	parents := strings.Fields(sh(t, e.primary, "git", "--git-dir", e.origin, "rev-list", "--parents", "-n", "1", "main"))
+	if len(parents) != 3 || parents[0] != main || parents[1] != originMain || parents[2] != st.Reviewed {
+		t.Errorf("origin main's parents = %v; want %s %s %s", parents, main, originMain, st.Reviewed)
+	}
+	wantBody := "Merge branch '" + st.Branch + "' into main\n\n" + st.Done.Title
+	if got := sh(t, e.primary, "git", "--git-dir", e.origin, "log", "-1", "--format=%B", "main"); got != wantBody {
+		t.Errorf("origin main's message = %q, want %q", got, wantBody)
+	}
+	if got := sh(t, e.primary, "git", "--git-dir", e.origin, "show", "main:feature.txt"); got == "" {
+		t.Error("origin main lacks feature.txt")
+	}
+	if refs := sh(t, e.primary, "git", "--git-dir", e.origin, "branch", "--list", st.Branch); refs != "" {
+		t.Errorf("origin still has the branch: %q", refs)
+	}
+	if got := sh(t, e.primary, "git", "rev-parse", "main"); got != primaryMain {
+		t.Errorf("the local main moved to %s, want %s", got, primaryMain)
+	}
+	if status := sh(t, e.primary, "git", "status", "--porcelain"); status != "" {
+		t.Errorf("the primary checkout is dirty:\n%s", status)
+	}
+	merged, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if merged.Merged == nil || merged.Merged.Base != "main" || merged.Merged.Commit != main || merged.Merged.Method != "merge" || merged.Reason != "merged: "+what {
+		t.Errorf("recorded merge %+v, reason %q; want commit %s and reason %q", merged.Merged, merged.Reason, main, "merged: "+what)
+	}
+
+	if _, err := fg.merge(); err == nil || !strings.Contains(err.Error(), "is merged") {
+		t.Errorf("a second merge: %v", err)
+	}
+	lock.Release()
+	if code, out := kingpin(t, "status", "--run", st.Code); code != 0 || !strings.Contains(out, "merged: "+what) {
+		t.Errorf("status: exit %d:\n%s", code, out)
+	}
+	if code, out := kingpin(t, "watch", "--run", st.Code, "--plain", "--no-follow"); code != 0 || !strings.Contains(out, "MERGE   a person merged "+what) {
+		t.Errorf("watch: exit %d:\n%s", code, out)
+	}
+	code, out := kingpin(t, "resume", "--run", st.Code, "--fix", "all")
+	if code != 1 || !strings.Contains(out, "is merged ("+st.Branch+" into main on origin), so there is nothing to reopen") || strings.Contains(out, "pull request") {
+		t.Errorf("resume --fix: exit %d:\n%s", code, out)
+	}
+	if got := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "main"); got != main {
+		t.Errorf("origin main changed to %s after refusals, want %s", got, main)
+	}
+	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Errorf("a branch merge called gh:\n%s", b)
+	}
+}
+
+// A branch merge refuses when origin's branch moved or is gone, when the
+// reviewed commit conflicts with origin's base, or when origin's main moves
+// at the push. A refusal changes nothing, and a second merge after the push
+// rejection merges onto the moved main.
+func TestTheViewRefusesToMergeABranchRun(t *testing.T) {
+	prep := func(t *testing.T) (*env, *run.Dir, *run.State) {
+		t.Helper()
+		e := newEnv(t)
+		branchOrigin(t, e)
+		dir, st := shipToReady(t)
+		return e, dir, st
+	}
+	check := func(t *testing.T, e *env, dir *run.Dir, st *run.State, err error, wantMain, wantBranch string) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("merge succeeded, want an error")
+		}
+		noPRWords(t, err)
+		if got := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "main"); got != wantMain {
+			t.Errorf("origin main = %s, want %s", got, wantMain)
+		}
+		if got := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "refs/heads/"+st.Branch); got != wantBranch {
+			t.Errorf("origin branch = %s, want %s", got, wantBranch)
+		}
+		after, loadErr := dir.Load()
+		if loadErr != nil || after.Merged != nil {
+			t.Errorf("the run recorded a merge: %+v, %v", after.Merged, loadErr)
+		}
+	}
+
+	t.Run("branch moved", func(t *testing.T) {
+		e, dir, st := prep(t)
+		main := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "main")
+		child := sh(t, e.primary, "git", "commit-tree", st.Reviewed+"^{tree}", "-p", st.Reviewed, "-m", "moved on")
+		sh(t, e.primary, "git", "push", "--quiet", "origin", child+":refs/heads/"+st.Branch)
+		fg, lock := openBranchForeground(t, dir)
+		defer lock.Release()
+		_, err := fg.merge()
+		if err == nil {
+			t.Fatal("merge succeeded")
+		}
+		want := fmt.Sprintf("origin's %s is at %s, and round %d's review read %s: kingpin merges only the code a review found ready. :fix reopens the run from the commit that review read",
+			st.Branch, short10(child), st.Round, short10(st.Reviewed))
+		if err.Error() != want {
+			t.Errorf("error %q, want %q", err, want)
+		}
+		check(t, e, dir, st, err, main, child)
+	})
+
+	t.Run("conflict", func(t *testing.T) {
+		e, dir, st := prep(t)
+		clone := filepath.Join(t.TempDir(), "clone")
+		sh(t, filepath.Dir(clone), "git", "clone", "--quiet", e.origin, clone)
+		if err := os.WriteFile(filepath.Join(clone, "feature.txt"), []byte("a different feature\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sh(t, clone, "git", "add", "feature.txt")
+		sh(t, clone, "git", "commit", "--quiet", "-m", "main moved")
+		sh(t, clone, "git", "push", "--quiet", "origin", "main")
+		main := sh(t, clone, "git", "rev-parse", "main")
+		fg, lock := openBranchForeground(t, dir)
+		defer lock.Release()
+		_, err := fg.merge()
+		if err == nil {
+			t.Fatal("merge succeeded")
+		}
+		want := fmt.Sprintf("%s conflicts with main at %s on origin, so kingpin cannot merge it: :fix reopens the run, the lead merges main in, and a review of the merge follows",
+			st.Branch, short10(main))
+		if err.Error() != want {
+			t.Errorf("error %q, want %q", err, want)
+		}
+		check(t, e, dir, st, err, main, st.Reviewed)
+	})
+
+	t.Run("main moves at the push", func(t *testing.T) {
+		e, dir, st := prep(t)
+		oldMain := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "main")
+		moved := sh(t, e.primary, "git", "commit-tree", oldMain+"^{tree}", "-p", oldMain, "-m", "moved main")
+		sh(t, e.primary, "git", "push", "--quiet", "origin", moved+":refs/heads/moved")
+		marker := filepath.Join(t.TempDir(), "hook-ran")
+		hook := filepath.Join(e.origin, "hooks", "pre-receive")
+		if err := os.MkdirAll(filepath.Dir(hook), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\n" +
+			"if [ ! -e '" + marker + "' ]; then\n" +
+			"  touch '" + marker + "'\n" +
+			"  env -u GIT_QUARANTINE_PATH git update-ref refs/heads/main refs/heads/moved\n" +
+			"fi\n" +
+			"exit 0\n"
+		if err := os.WriteFile(hook, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fg, lock := openBranchForeground(t, dir)
+		defer lock.Release()
+		_, err := fg.merge()
+		if err == nil || !strings.Contains(err.Error(), "kingpin changed nothing") {
+			t.Fatalf("merge = %v; want an error saying kingpin changed nothing", err)
+		}
+		noPRWords(t, err)
+		check(t, e, dir, st, err, moved, st.Reviewed)
+
+		if _, err := fg.merge(); err != nil {
+			t.Fatalf("merge onto the moved main: %v", err)
+		}
+		main := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "main")
+		parents := strings.Fields(sh(t, e.primary, "git", "--git-dir", e.origin, "rev-list", "--parents", "-n", "1", "main"))
+		if len(parents) < 2 || parents[1] != moved {
+			t.Errorf("origin main's parents = %v; want first parent %s", parents, moved)
+		}
+		after, _ := dir.Load()
+		if after.Merged == nil || after.Merged.Commit != main {
+			t.Errorf("the run did not record merge commit %s: %+v", main, after.Merged)
+		}
+	})
+}
+
+// A merge made by hand with the view's command is recorded as found merged,
+// with no method; a branch left on origin is named with the delete command.
+func TestTheViewRecordsABranchMergedByHand(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		delete     bool
+		wantSuffix string
+	}{
+		{"branch deleted", true, ""},
+		{"branch still there", false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			branchOrigin(t, e)
+			dir, st := shipToReady(t)
+			sh(t, e.primary, "sh", "-c", flow.MergeByHand(st))
+			if c.delete {
+				sh(t, e.primary, "git", "push", "--quiet", "origin", "--delete", st.Branch)
+			}
+			fg, lock := openBranchForeground(t, dir)
+			defer lock.Release()
+			said, err := fg.merge()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := st.Branch + " was already merged into main on origin: the run records it."
+			if !c.delete {
+				want += " origin still has " + st.Branch + ": git push origin --delete " + st.Branch + " deletes it."
+			}
+			if said != want {
+				t.Errorf("said %q, want %q", said, want)
+			}
+			after, err := dir.Load()
+			if err != nil || after.Merged == nil || after.Merged.Method != "" || after.Merged.Commit != "" || after.Merged.Base != "main" {
+				t.Errorf("recorded merge %+v, %v", after.Merged, err)
+			}
+			if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+				b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+				t.Errorf("a hand merge called gh:\n%s", b)
+			}
+		})
 	}
 }

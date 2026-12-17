@@ -138,6 +138,20 @@ type Git interface {
 	// path, and a binary file is listed with 0 and 0. Without -z git prints
 	// `old => new` where the path goes.
 	DiffFiles(ctx context.Context, base, head string) ([]review.File, error)
+	// RemoteSHA returns the commit origin's branch points at, or "" when
+	// origin has no such branch.
+	RemoteSHA(ctx context.Context, branch string) (string, error)
+	// CommitTree creates a commit with tree as its tree, parents in the given
+	// order, and message as its message. The author and committer are the ones
+	// git uses in this repository. It returns the new commit's ID.
+	CommitTree(ctx context.Context, tree, message string, parents ...string) (string, error)
+	// PushCommit pushes commit to origin's branch by name. It never forces: git
+	// rejects anything that is not a fast-forward.
+	PushCommit(ctx context.Context, commit, branch string) error
+	// DeleteRemoteBranch deletes origin's branch only while it is at commit at:
+	// the push carries --force-with-lease, so git rejects it (`stale info`) when
+	// the branch is at another commit.
+	DeleteRemoteBranch(ctx context.Context, branch, at string) error
 }
 
 // Deps is what a loop runs against. Tests replace every field.
