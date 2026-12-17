@@ -1870,33 +1870,6 @@ it. A review recorded before this change has no `commit`, so the round after it
 cannot tell, and its findings block. The limit is recorded in `run.json`'s limits
 and shown in `kingpin status`'s limits row.
 
-The review comment's Passes line gains the counts, for example
-`behaviors changed 4 (not stated 1)`. "Not stated" counts the entries that name
-a finding. `findings.json` records `changed_behaviors`. A review recorded before
-2026-12-16 has no list, still reads, and shows `behaviors changed ?`, as an
-untested count shows `?` for a review recorded before 2026-12-10. The comment
-lists no behaviors, only the counts: the unstated ones are among the findings.
-
-When the base branch has a `REVIEW.md` at the repository's root, the reviewer's
-prompt quotes it under a heading of its own, just before the passes. kingpin
-reads it from the base branch as the worktree has it, `origin/<base>`, with
-`git ls-tree` and `git cat-file` (`FileAt` in `internal/git`). It never reads the
-PR's copy, so a pull request cannot change the guide its own review reads. Text
-past 20,000 characters is cut, with a line that says so and how to read the
-rest: `git show origin/<base>:REVIEW.md`. The prompt says what the guide is: the
-repository's own list of what its reviews check. The reviewer applies its checks
-with the passes. kingpin's severity rules, its gate and the status block still
-decide: where the guide ranks findings its own way, or says what to post and
-when, kingpin's rules apply. A blank file, or a `REVIEW.md` that is a directory,
-a submodule or a symlink, is no guide: a symlink's blob is the path it points
-to, not that file's text; with no guide the prompt is as before. A git error
-reading it is a warning, and the review goes on without the guide: the guide
-helps a review, and a run does not stop for it. A loop stopped while it reads
-the guide stops, as at any other point, and reads the guide again when it
-resumes. `ls-tree --format` needs git 2.36 or later; on an older git, each read
-is that warning. kingpin reads no other path
-or name, and no config key changes it.
-
 An exempt finding is a finding below the gate, in every place that tells the two
 apart. It is not among the verdict's blocking findings, so a round whose only
 findings at or above the gate are exempt can be ready. The review comment lists
@@ -1940,6 +1913,33 @@ does.
 
 Every line of the PR gets at least one review in which a missing test on it
 blocks, and the lines round 1 read get `full_reviews` of them.
+
+The review comment's Passes line gains the counts, for example
+`behaviors changed 4 (not stated 1)`. "Not stated" counts the entries that name
+a finding. `findings.json` records `changed_behaviors`. A review recorded before
+2026-12-16 has no list, still reads, and shows `behaviors changed ?`, as an
+untested count shows `?` for a review recorded before 2026-12-10. The comment
+lists no behaviors, only the counts: the unstated ones are among the findings.
+
+When the base branch has a `REVIEW.md` at the repository's root, the reviewer's
+prompt quotes it under a heading of its own, just before the passes. kingpin
+reads it from the base branch as the worktree has it, `origin/<base>`, with
+`git ls-tree` and `git cat-file` (`FileAt` in `internal/git`). It never reads the
+PR's copy, so a pull request cannot change the guide its own review reads. Text
+past 20,000 characters is cut, with a line that says so and how to read the
+rest: `git show origin/<base>:REVIEW.md`. The prompt says what the guide is: the
+repository's own list of what its reviews check. The reviewer applies its checks
+with the passes. kingpin's severity rules, its gate and the status block still
+decide: where the guide ranks findings its own way, or says what to post and
+when, kingpin's rules apply. A blank file, or a `REVIEW.md` that is a directory,
+a submodule or a symlink, is no guide: a symlink's blob is the path it points
+to, not that file's text; with no guide the prompt is as before. A git error
+reading it is a warning, and the review goes on without the guide: the guide
+helps a review, and a run does not stop for it. A loop stopped while it reads
+the guide stops, as at any other point, and reads the guide again when it
+resumes. `ls-tree --format` needs git 2.36 or later; on an older git, each read
+is that warning. kingpin reads no other path
+or name, and no config key changes it.
 
 The Behavior pass and the review guide date from 2026-12-16.
 
@@ -2072,11 +2072,11 @@ criteria, so the lead, the sidekick and the reviewer work to one definition:
    PR body, where the reviewer's intent and claims passes check it against the issue
    and the code.
 3. **The work clears the reviewer's bar.** The review contract's passes check every
-   claim the change makes in prose, name, for every new or changed code path, the
-   test that fails when the path is broken, and list every change in behavior the
-   change makes, each checked against the issue, the PR's description, its
-   Decisions and the code's comments; its severity rules rank an untested one
-   `med`, which blocks at the default `--block-on`. The passes and the rules
+   claim the change makes in prose; name, for every new or changed code path, the
+   test that fails when the path is broken, and its severity rules rank an untested
+   path `med`, which blocks at the default `--block-on`; and list every change in
+   behavior the change makes, each checked against the issue, the PR's description,
+   its Decisions and the code's comments. The passes and the rules
    live in `internal/review`, not in a prompt set, so every pairing is held to the
    same bar and evaluations compare like with like. kingpin gives them, with the
    run's `--block-on`, to the lead as well as to the reviewer. Before it ends its
