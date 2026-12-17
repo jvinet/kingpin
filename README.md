@@ -146,7 +146,7 @@ off a terminal), where `/takeover` and `/cancel` replace the `:` commands.
 | `:round 2`, `:turn 3`, `:brief 1` | Jump directly to a round, turn, or brief |
 | `:takeover` | Open the lead's live session in its own harness until you exit |
 | `:fix [ids\|severity\|none]` | After ready: reopen for findings that did not block (e.g. `:fix R2-F3`, `:fix low`, `:fix`, `:fix none`), an optional extra request, or a base-branch conflict; pushes and re-reviews (`esc` cancels) |
-| `:merge` | After ready: confirm and merge using your GitHub default method, only while HEAD still matches the reviewed commit and has no conflicts. Never bypasses branch protection; deletes a `ship` branch (`watch` prints `gh pr merge` instead) |
+| `:merge` | After ready: first reads what colleagues wrote and names what is unanswered, then asks you to confirm merging by your GitHub default method, only while HEAD still matches the reviewed commit and has no conflicts. Never bypasses branch protection; deletes a `ship` branch (`watch` shows the last count before the `gh pr merge` command) |
 | `:resume [rounds]` | Continue a stopped run in place (`:resume 5` raises `--max-rounds`; at the round limit, bare `:resume` adds 1 round; a queued message goes to the lead's next turn) |
 | `:cancel` / `:q` | Abandon the run / detach and leave the run resumable |
 
@@ -298,8 +298,8 @@ the last word in it, or it is resolved. A comment in the conversation and a
 review's summary are answered by any later comment of yours in the conversation.
 
 You see it as a `PEERS` line with each verdict, the view's header on the PR row,
-a `colleagues` row in `kingpin status --run <code>`, and a line at exit when
-something is outstanding.
+the `:merge` dialog, a `colleagues` row in `kingpin status --run <code>`, and a
+line at exit when something is outstanding.
 
 ### Notify
 

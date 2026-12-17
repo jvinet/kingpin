@@ -989,6 +989,26 @@ Cancel, so an Enter typed by reflex merges nothing:
 Merge PR #9 into main? GitHub merges it only at def4567890, the commit round 2's review read.
 ```
 
+Before it asks, kingpin reads what colleagues wrote on the PR again, through
+`ReadColleagues`, and its question names what is still unanswered in front of the
+same question:
+
+```
+2 comments from colleagues are unanswered (C1 bob internal/x.go:336, C3 bob's review), and carol's review requests changes. Merge PR #9 into main anyway? GitHub merges it only at def4567890, the commit round 2's review read.
+```
+
+The dialog still offers Merge, with focus on Cancel. It names as many comments as
+fit, and when not even the short count fits it uses `Short()` in place of the
+list. A failed read is said in one safe line, cut with an ellipsis when it does
+not fit, and the dialog still asks. tuikit draws the text as one paragraph and
+wraps it twice, once for the text and again for the box, so the view measures
+through both styles and cuts the error text ten cells at a time, from at most
+400, until the dialog fits. The dialog does not open over something the person
+is typing, a command or a filter: `y` answers yes from anywhere in the dialog, so
+one that opened while the person types could merge; the flash says `:merge asks
+again` instead. `kingpin watch` runs no loop, so its `:merge` text shows the last
+count before the `gh pr merge` command while something is outstanding.
+
 kingpin merges nothing unless each of these holds:
 
 - The run ended on a ready verdict, and kingpin has not recorded a merge of its PR.
@@ -1135,17 +1155,20 @@ its picture, `U+240A`.
 
 **When kingpin reads.** `readColleagues` reads what colleagues wrote on the PR
 with each round's verdict, after the verdict is logged and before the loop acts
-on it; a resumed loop that computes a verdict again reads again. The verdict
-does not depend on the read. A read takes at most a minute, so a `gh` that hangs
-cannot hold the run. A read that fails is a warning, and the last record stays,
-with its time: without the last record, numbers would start again. A config that
-does not load costs a resumed loop the bots as well as the notify command. The
-record is saved before the event is logged, so an ID a person has seen is always
-on disk, and a loop killed between the two gives the item the same ID. The event
-is logged with every verdict while something is outstanding, and otherwise only
-when a read differs from the last record. No worker is given a colleague's text.
-The event is `PEERS` in the console, its line names each unanswered item and who
-requests changes, and the view shows the comments' text on `enter`.
+on it; a resumed loop that computes a verdict again reads again. The second time
+is before `:merge` asks, through `ReadColleagues`: there the event is logged only
+when a read differs from the last record, and leaving the view stops the read.
+The verdict does not depend on the read. A read takes at most a minute, so a `gh`
+that hangs cannot hold the run. A read that fails is a warning, and the last
+record stays, with its time: without the last record, numbers would start again.
+A config that does not load costs a resumed loop the bots as well as the notify
+command. The record is saved before the event is logged, so an ID a person has
+seen is always on disk, and a loop killed between the two gives the item the same
+ID. The event is logged with every verdict while something is outstanding, and
+otherwise only when a read differs from the last record. No worker is given a
+colleague's text. The event is `PEERS` in the console, its line names each
+unanswered item and who requests changes, and the view shows the comments' text
+on `enter`.
 
 **Where it shows.** The view's header shows `Short()` on the PR row with no
 time; it reads `colleagues.json` each time it reads `run.json`, and a file that
@@ -1155,10 +1178,12 @@ unanswered, read 5m ago` when nothing stands, or `<Short()>, read 5m ago` in
 yellow when something is outstanding, or `unknown: <error>` when the record does
 not load. At exit, after the outcome and before the usage table, a run with
 something outstanding prints one line: the sentence at limit 0, the time of the
-read, and the PR's URL. The status row and the exit line carry the time of the
-read because a view can stay open for hours after the last read; a record that
-does not load is silent at exit because each verdict's read has already warned,
-and `kingpin status` says it.
+read, and the PR's URL. The `:merge` dialog names the unanswered comments, cut to
+fit, and still offers Merge; `kingpin watch`'s `:merge` text shows `Short()` with
+the time of the read before the `gh pr merge` command. The status row and the exit
+line carry the time of the read because a view can stay open for hours after the
+last read; a record that does not load is silent at exit because each verdict's
+read has already warned, and `kingpin status` says it.
 
 **The words.** The package words the record: `Open` returns the unanswered
 items, `Outstanding` says whether an item is open or a request stands, `Label`

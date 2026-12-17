@@ -2,29 +2,44 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/blairham/tuikit/chrome"
+	"github.com/charmbracelet/x/ansi"
 
+	"github.com/jvinet/kingpin/internal/colleagues"
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/run"
 )
 
-// mergeApp is the foreground view of a run that ended ready, before its loop
-// has returned, with :fix and :merge. Its Merge counts its calls, and
-// answers with err, or records the merge in run.json as flow.Merge does.
-func mergeApp(t *testing.T, err error) (*App, *fixture, *int) {
+// mergeView is the foreground view of a run that ended ready, before its loop
+// has returned, with :fix and :merge. Its Merge counts its calls, and answers
+// with err, or records the merge in run.json as flow.Merge does. Its
+// Colleagues returns record and readErr and counts its reads.
+type mergeView struct {
+	app     *App
+	f       *fixture
+	merges  int
+	reads   int
+	record  colleagues.Record
+	readErr error
+	onRead  func()
+}
+
+func mergeApp(t *testing.T, err error) *mergeView {
 	t.Helper()
 	f := newFixture(t).shipRun().lowFindings()
-	calls := 0
-	a := New(Options{Dir: f.dir, Foreground: true,
+	m := &mergeView{f: f}
+	m.app = New(Options{Dir: f.dir, Foreground: true,
 		Fix: func([]string, string) (string, error) { return "Reopened the run.", nil },
 		Merge: func() (string, error) {
-			calls++
+			m.merges++
 			if err != nil {
 				return "", err
 			}
@@ -32,9 +47,16 @@ func mergeApp(t *testing.T, err error) (*App, *fixture, *int) {
 			f.st.Reason = "merged: https://github.com/o/r/pull/9 into main by squash, as 1a2b3c4d5e"
 			f.save()
 			return "Merged https://github.com/o/r/pull/9 into main by squash, as 1a2b3c4d5e.", nil
+		},
+		Colleagues: func() (colleagues.Record, error) {
+			m.reads++
+			if m.onRead != nil {
+				m.onRead()
+			}
+			return m.record, m.readErr
 		}})
-	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	return a, f, &calls
+	m.app.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	return m
 }
 
 // mergeColon types :merge, and returns what the command bar says, and the
@@ -50,13 +72,25 @@ func mergeColon(a *App, words string) (string, tea.Cmd) {
 	return msg, cmd
 }
 
+// mergeColonAndRead types :merge and delivers the read's message, so the
+// dialog opens.
+func mergeColonAndRead(t *testing.T, a *App) (string, tea.Cmd) {
+	t.Helper()
+	msg, cmd := mergeColon(a, "")
+	if msg != "" || cmd == nil {
+		return msg, cmd
+	}
+	return "", update(a, cmd())
+}
+
 // After a ready verdict, the view's last line names :merge first. :merge
 // waits for the loop to return, and asks before it merges: no and Enter,
 // on Cancel, merge nothing. Yes merges, off the event loop, and while the
 // merge is under way neither :merge nor :fix starts. Once the run records the
 // merge, the view says so, and offers neither again.
 func TestMergeAsksThenMerges(t *testing.T) {
-	a, _, calls := mergeApp(t, nil)
+	m := mergeApp(t, nil)
+	a := m.app
 	if msg, _ := mergeColon(a, ""); msg != "the loop has not returned yet: try again in a moment" {
 		t.Errorf(":merge while the loop runs: %q", msg)
 	}
@@ -75,22 +109,22 @@ func TestMergeAsksThenMerges(t *testing.T) {
 	// The dialog wraps the question in two lines, at 120 columns and at 80.
 	ask := []string{"Merge PR #9 into main? GitHub merges it only at def4567890, the", "commit round 2's review read."}
 	for _, key := range []string{"n", "esc", "enter"} {
-		if msg, _ := mergeColon(a, ""); msg != "" || !a.modal.Active() {
+		if msg, _ := mergeColonAndRead(t, a); msg != "" || !a.modal.Active() {
 			t.Fatalf(":merge: error %q, asks %v", msg, a.modal.Active())
 		}
 		for _, line := range ask {
 			shows(t, a, line)
 		}
 		drain(a, update(a, keyMsg(key)))
-		if *calls != 0 || a.modal.Active() || a.merging {
-			t.Fatalf("%s: %d merges, asks %v, merging %v", key, *calls, a.modal.Active(), a.merging)
+		if m.merges != 0 || a.modal.Active() || a.merging {
+			t.Fatalf("%s: %d merges, asks %v, merging %v", key, m.merges, a.modal.Active(), a.merging)
 		}
 	}
 
-	mergeColon(a, "")
+	mergeColonAndRead(t, a)
 	cmd := update(a, keyMsg("y"))
-	if cmd == nil || *calls != 0 || !a.merging || a.flash != "Merging the PR…" {
-		t.Fatalf("yes: command %v, %d merges, merging %v, flash %q", cmd != nil, *calls, a.merging, a.flash)
+	if cmd == nil || m.merges != 0 || !a.merging || a.flash != "Merging the PR…" {
+		t.Fatalf("yes: command %v, %d merges, merging %v, flash %q", cmd != nil, m.merges, a.merging, a.flash)
 	}
 	if msg, _ := mergeColon(a, ""); msg != "the merge is under way" {
 		t.Errorf(":merge during the merge: %q", msg)
@@ -99,9 +133,9 @@ func TestMergeAsksThenMerges(t *testing.T) {
 		t.Errorf(":fix during the merge: %q", msg)
 	}
 	a.Update(cmd())
-	if *calls != 1 || a.merging || a.flashLvl != chrome.LevelInfo ||
+	if m.merges != 1 || a.merging || a.flashLvl != chrome.LevelInfo ||
 		a.flash != "Merged https://github.com/o/r/pull/9 into main by squash, as 1a2b3c4d5e. :q quits." {
-		t.Errorf("after the merge: %d merges, merging %v, flash %q", *calls, a.merging, a.flash)
+		t.Errorf("after the merge: %d merges, merging %v, flash %q", m.merges, a.merging, a.flash)
 	}
 	shows(t, a, "ended: merged: ")
 	if msg, _ := mergeColon(a, ""); msg != "run K7QX's PR is merged: https://github.com/o/r/pull/9" {
@@ -117,15 +151,16 @@ func TestMergeAsksThenMerges(t *testing.T) {
 
 // A merge that fails says why, and :merge can ask again.
 func TestMergeThatFailsSaysWhy(t *testing.T) {
-	a, _, calls := mergeApp(t, errors.New("merging https://github.com/o/r/pull/9: the base branch policy prohibits the merge"))
+	m := mergeApp(t, errors.New("merging https://github.com/o/r/pull/9: the base branch policy prohibits the merge"))
+	a := m.app
 	a.Update(loopDoneMsg{})
-	mergeColon(a, "")
+	mergeColonAndRead(t, a)
 	drain(a, update(a, keyMsg("y")))
-	if *calls != 1 || a.merging || a.flashLvl != chrome.LevelError ||
+	if m.merges != 1 || a.merging || a.flashLvl != chrome.LevelError ||
 		a.flash != "merge: merging https://github.com/o/r/pull/9: the base branch policy prohibits the merge" {
-		t.Errorf("%d merges, merging %v, flash %q", *calls, a.merging, a.flash)
+		t.Errorf("%d merges, merging %v, flash %q", m.merges, a.merging, a.flash)
 	}
-	if msg, _ := mergeColon(a, ""); msg != "" || !a.modal.Active() {
+	if msg, _ := mergeColonAndRead(t, a); msg != "" || !a.modal.Active() {
 		t.Errorf("a second :merge: %q, asks %v", msg, a.modal.Active())
 	}
 }
@@ -141,12 +176,12 @@ func TestMergeRefuses(t *testing.T) {
 		return a
 	}
 	f := newFixture(t).running()
-	a := view(Options{Dir: f.dir, Foreground: true, Merge: merge})
+	a := view(Options{Dir: f.dir, Foreground: true, Merge: merge, Colleagues: func() (colleagues.Record, error) { return colleagues.Record{}, nil }})
 	if msg, _ := mergeColon(a, ""); msg != "run K7QX has not ended: kingpin merges a PR only once a review finds it ready to merge" {
 		t.Errorf("a running run: %q", msg)
 	}
 	f = newFixture(t).stoppedAtTheLimit()
-	a = view(Options{Dir: f.dir, Foreground: true, Merge: merge, Resume: func(int) (string, error) { return "", nil }})
+	a = view(Options{Dir: f.dir, Foreground: true, Merge: merge, Colleagues: func() (colleagues.Record, error) { return colleagues.Record{}, nil }, Resume: func(int) (string, error) { return "", nil }})
 	a.Update(loopDoneMsg{})
 	if msg, _ := mergeColon(a, ""); msg != "run K7QX has not ended: a PR is merged once a review finds it ready, and :resume 2 goes on with the run" {
 		t.Errorf("a stopped run: %q", msg)
@@ -154,7 +189,7 @@ func TestMergeRefuses(t *testing.T) {
 	f = newFixture(t).shipRun()
 	f.st.Ready, f.st.Reason = false, "canceled by a person"
 	f.save()
-	a = view(Options{Dir: f.dir, Foreground: true, Merge: merge})
+	a = view(Options{Dir: f.dir, Foreground: true, Merge: merge, Colleagues: func() (colleagues.Record, error) { return colleagues.Record{}, nil }})
 	a.Update(loopDoneMsg{})
 	if msg, _ := mergeColon(a, ""); !strings.Contains(msg, "ended without a ready verdict (canceled by a person)") {
 		t.Errorf("a canceled run: %q", msg)
@@ -182,5 +217,389 @@ func TestTheTimelineShowsAMerge(t *testing.T) {
 	verdict := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "verdict: ready-to-merge") })
 	if at < 0 || verdict < 0 || at < verdict {
 		t.Errorf("the timeline:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+func mergeCommentsRecord() colleagues.Record {
+	return colleagues.Record{
+		At: t0,
+		Items: []colleagues.Item{
+			{ID: "C1", Kind: colleagues.KindThread, Author: "bob", Place: "internal/x.go:336", URL: "https://github.com/o/r/pull/9#discussion_r1", Text: "please fix", Unanswered: true},
+			{ID: "C3", Kind: colleagues.KindReview, Author: "bob", URL: "https://github.com/o/r/pull/9#pullrequestreview-1", Text: "needs work", Unanswered: true},
+		},
+		Requests: []colleagues.Request{{Author: "carol", URL: "https://github.com/o/r/pull/9#pullrequestreview-2"}},
+	}
+}
+
+func mergeLongListRecord() colleagues.Record {
+	rec := colleagues.Record{At: t0}
+	for i := 0; i < 40; i++ {
+		rec.Items = append(rec.Items, colleagues.Item{
+			ID: fmt.Sprintf("C%d", i+1), Kind: colleagues.KindThread, Author: "bob",
+			Place: fmt.Sprintf("internal/x%d.go:%d", i, i+1),
+			URL:   fmt.Sprintf("https://github.com/o/r/pull/9#discussion_%d", i+1),
+			Text:  "a comment", Unanswered: true,
+		})
+	}
+	rec.Requests = []colleagues.Request{{Author: "carol", URL: "https://github.com/o/r/pull/9#pullrequestreview-1"}}
+	return rec
+}
+
+func checkMergeDialogOnScreen(t *testing.T, a *App, end string) {
+	t.Helper()
+	rows := screen(a)
+	joined := strings.Join(rows, "\n")
+	if !strings.Contains(joined, "<Confirm>") {
+		t.Errorf("no dialog on the screen:\n%s", joined)
+	}
+	if !strings.Contains(joined, end) {
+		t.Errorf("the screen does not show %q:\n%s", end, joined)
+	}
+	buttons := -1
+	for i, r := range rows {
+		if strings.Contains(r, "Cancel") && strings.Contains(r, "Merge") {
+			buttons = i
+		}
+	}
+	if buttons < 0 {
+		t.Errorf("no row with both buttons:\n%s", joined)
+		return
+	}
+	if buttons+1 >= len(rows) || !strings.Contains(rows[buttons+1], "╰") {
+		t.Errorf("no bottom border under the buttons:\n%s", joined)
+	}
+}
+
+// :merge names colleagues' unanswered comments before it asks, and still
+// merges on yes.
+func TestMergeNamesUnansweredColleagues(t *testing.T) {
+	m := mergeApp(t, nil)
+	m.record = mergeCommentsRecord()
+	a := m.app
+	a.Update(loopDoneMsg{})
+	if msg, _ := mergeColonAndRead(t, a); msg != "" {
+		t.Fatalf(":merge: %q", msg)
+	}
+	if !a.modal.Active() {
+		t.Fatal("no dialog")
+	}
+	want := "2 comments from colleagues are unanswered (C1 bob internal/x.go:336, C3 bob's review), and carol's review requests changes. Merge PR #9 into main anyway? GitHub merges it only at def4567890, the commit round 2's review read."
+	if got := a.modal.Prompt(); got != want {
+		t.Errorf("prompt:\n got %q\nwant %q", got, want)
+	}
+	// Focus starts on Cancel, so Enter merges nothing.
+	drain(a, update(a, keyMsg("enter")))
+	if m.merges != 0 || a.modal.Active() {
+		t.Errorf("Enter: %d merges, modal %v", m.merges, a.modal.Active())
+	}
+	mergeColonAndRead(t, a)
+	drain(a, update(a, keyMsg("y")))
+	if m.merges != 1 {
+		t.Errorf("%d merges after y", m.merges)
+	}
+}
+
+// With nothing outstanding the question is today's, to the byte.
+func TestMergeWithNothingOutstanding(t *testing.T) {
+	m := mergeApp(t, nil)
+	m.record = colleagues.Record{At: t0, Items: []colleagues.Item{
+		{ID: "C1", Kind: colleagues.KindComment, Author: "bob", Unanswered: false},
+	}}
+	a := m.app
+	a.Update(loopDoneMsg{})
+	mergeColonAndRead(t, a)
+	want := "Merge PR #9 into main? GitHub merges it only at def4567890, the commit round 2's review read."
+	if got := a.modal.Prompt(); got != want {
+		t.Errorf("prompt = %q, want %q", got, want)
+	}
+}
+
+// A failed read is said in one safe line, and the dialog still offers Merge.
+func TestMergeReadsColleaguesError(t *testing.T) {
+	m := mergeApp(t, nil)
+	m.readErr = errors.New("gh api graphql: exit status 1: gh: \x1b[31mno.\nsecond line")
+	a := m.app
+	a.Update(loopDoneMsg{})
+	mergeColonAndRead(t, a)
+	want := "kingpin could not read the PR's reviews: gh api graphql: exit status 1: gh: ␛[31mno. Merge PR #9 into main anyway? GitHub merges it only at def4567890, the commit round 2's review read."
+	if got := a.modal.Prompt(); got != want {
+		t.Errorf("prompt:\n got %q\nwant %q", got, want)
+	}
+	if strings.Contains(a.modal.Prompt(), "\x1b") || strings.Contains(a.modal.Prompt(), "second line") {
+		t.Errorf("prompt has an escape or a later line: %q", a.modal.Prompt())
+	}
+	drain(a, update(a, keyMsg("y")))
+	if m.merges != 1 {
+		t.Errorf("%d merges after y", m.merges)
+	}
+
+	m2 := mergeApp(t, nil)
+	a2 := m2.app
+	a2.Update(tea.WindowSizeMsg{Width: 64, Height: 20})
+	m2.readErr = errors.New(strings.Repeat("x", 2000))
+	a2.Update(loopDoneMsg{})
+	mergeColonAndRead(t, a2)
+	if !strings.Contains(a2.modal.Prompt(), "…") {
+		t.Errorf("a long error was not cut: %q", a2.modal.Prompt())
+	}
+	checkMergeDialogOnScreen(t, a2, "read.")
+}
+
+// The list of unanswered comments names as many as fit at each size.
+func TestMergeNamesAsManyAsFit(t *testing.T) {
+	for _, c := range []struct {
+		width, height int
+		last, more    string
+	}{
+		{64, 20, "C3 bob internal/x2.go:3", "and 37 more"},
+		{80, 24, "C15 bob internal/x14.go:15", "and 25 more"},
+		{120, 40, "C40 bob internal/x39.go:40", ""},
+	} {
+		t.Run(fmt.Sprintf("%dx%d", c.width, c.height), func(t *testing.T) {
+			m := mergeApp(t, nil)
+			m.record = mergeLongListRecord()
+			a := m.app
+			a.Update(tea.WindowSizeMsg{Width: c.width, Height: c.height})
+			a.Update(loopDoneMsg{})
+			mergeColonAndRead(t, a)
+			p := a.modal.Prompt()
+			if !strings.Contains(p, c.last) {
+				t.Errorf("prompt lacks %q:\n%s", c.last, p)
+			}
+			if c.more != "" {
+				if !strings.Contains(p, c.more) {
+					t.Errorf("prompt lacks %q:\n%s", c.more, p)
+				}
+			} else if strings.Contains(p, " more") {
+				t.Errorf("prompt still cuts the list:\n%s", p)
+			}
+			checkMergeDialogOnScreen(t, a, "read.")
+		})
+	}
+}
+
+// When even the short count is too tall for the long request list and base
+// branch, the prompt falls back to Short().
+func TestMergeFallsBackToShort(t *testing.T) {
+	m := mergeApp(t, nil)
+	rec := colleagues.Record{At: t0}
+	for i := 0; i < 40; i++ {
+		rec.Items = append(rec.Items, colleagues.Item{
+			ID: fmt.Sprintf("C%d", i+1), Kind: colleagues.KindComment, Author: "bob", Unanswered: true,
+		})
+	}
+	for i := 0; i < 12; i++ {
+		rec.Requests = append(rec.Requests, colleagues.Request{Author: fmt.Sprintf("%02d", i) + strings.Repeat("x", 37)})
+	}
+	m.record = rec
+	m.f.st.Base = strings.Repeat("b", 80)
+	m.f.save()
+	m.app.Update(tickMsg{})
+	a := m.app
+	a.Update(tea.WindowSizeMsg{Width: 64, Height: 20})
+	a.Update(loopDoneMsg{})
+	mergeColonAndRead(t, a)
+	want := "40 unanswered · 12 request changes. Merge PR #9 into"
+	if got := a.modal.Prompt(); !strings.HasPrefix(got, want) {
+		t.Errorf("prompt = %q, want it to start with %q", got, want)
+	}
+}
+
+// The dialog refits on resize, keeps the OK focus, and closes for good.
+func TestMergeDialogResizes(t *testing.T) {
+	m := mergeApp(t, nil)
+	m.record = mergeLongListRecord()
+	a := m.app
+	a.Update(loopDoneMsg{})
+	mergeColonAndRead(t, a)
+	press(a, "tab")
+	if !a.modal.OKFocused() {
+		t.Fatal("tab did not focus OK")
+	}
+	a.Update(tea.WindowSizeMsg{Width: 64, Height: 20})
+	p := a.modal.Prompt()
+	if !strings.Contains(p, "C3 bob internal/x2.go:3, and 37 more") || strings.Contains(p, "C4 ") {
+		t.Errorf("at 64x20: %q", p)
+	}
+	if !a.modal.OKFocused() {
+		t.Error("resize lost the OK focus")
+	}
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	if p := a.modal.Prompt(); !strings.Contains(p, "C40 bob internal/x39.go:40") || strings.Contains(p, " more") {
+		t.Errorf("back at 120x40: %q", p)
+	}
+	press(a, "esc")
+	if a.modal.Active() {
+		t.Fatal("esc kept the dialog open")
+	}
+	a.Update(tea.WindowSizeMsg{Width: 64, Height: 20})
+	if a.modal.Active() {
+		t.Error("a resize opened a dialog after it had closed")
+	}
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	mergeColonAndRead(t, a)
+	press(a, "n")
+	colon(a, "cancel")
+	if !a.modal.Active() {
+		t.Fatal("no cancel dialog")
+	}
+	cancelPrompt := a.modal.Prompt()
+	a.Update(tea.WindowSizeMsg{Width: 64, Height: 20})
+	if a.modal.Prompt() != cancelPrompt {
+		t.Errorf("a resize changed the cancel dialog's prompt to %q", a.modal.Prompt())
+	}
+}
+
+// While the read is in flight :merge and :fix say so, and no dialog opens.
+func TestMergeWhileReading(t *testing.T) {
+	m := mergeApp(t, nil)
+	m.record = mergeCommentsRecord()
+	a := m.app
+	a.Update(loopDoneMsg{})
+	msg, cmd := mergeColon(a, "")
+	if msg != "" || cmd == nil {
+		t.Fatalf(":merge: message %q, command %v", msg, cmd != nil)
+	}
+	if !a.reading || a.modal.Active() {
+		t.Fatalf("reading %v, dialog %v", a.reading, a.modal.Active())
+	}
+	if a.flash != "Reading colleagues' comments on the PR…" {
+		t.Errorf("flash = %q", a.flash)
+	}
+	if msg := colon(a, "merge"); msg != "kingpin is reading the PR's comments, and asks next" {
+		t.Errorf(":merge while reading: %q", msg)
+	}
+	if msg := colon(a, "fix"); msg != "kingpin is reading the PR's comments for :merge: try again in a moment" {
+		t.Errorf(":fix while reading: %q", msg)
+	}
+	update(a, cmd())
+	if m.reads != 1 || !a.modal.Active() {
+		t.Fatalf("after the read: %d reads, dialog %v", m.reads, a.modal.Active())
+	}
+	drain(a, update(a, keyMsg("n")))
+	if msg := colon(a, "fix"); msg != "" || a.mode != modeFix || !a.typing {
+		t.Errorf(":fix after no: message %q, mode %d, typing %v", msg, a.mode, a.typing)
+	}
+}
+
+// The read does not open a dialog over something the person is doing.
+func TestMergeReadArrivesWhileBusy(t *testing.T) {
+	for _, name := range []string{"typing", "command", "filter", "cancel"} {
+		t.Run(name, func(t *testing.T) {
+			m := mergeApp(t, nil)
+			m.record = mergeCommentsRecord()
+			a := m.app
+			a.Update(loopDoneMsg{})
+			cancelPrompt := ""
+			switch name {
+			case "typing":
+				press(a, "i")
+			case "command":
+				press(a, ":")
+			case "filter":
+				press(a, "/")
+			case "cancel":
+				press(a, ":", "c", "a", "n", "c", "e", "l", "enter")
+				if !a.modal.Active() {
+					t.Fatal("no cancel dialog")
+				}
+				cancelPrompt = a.modal.Prompt()
+			}
+			a.reading = true
+			update(a, colleaguesMsg{rec: mergeCommentsRecord()})
+			if a.reading {
+				t.Error("still reading")
+			}
+			if name == "cancel" {
+				if !a.modal.Active() || a.modal.Prompt() != cancelPrompt {
+					t.Errorf("the cancel dialog changed: active %v, prompt %q", a.modal.Active(), a.modal.Prompt())
+				}
+			} else if a.modal.Active() {
+				t.Error("a dialog opened while the person was busy")
+			}
+			if a.flash != "Colleagues' comments are read: :merge asks again." {
+				t.Errorf("flash = %q", a.flash)
+			}
+		})
+	}
+}
+
+// After the read, the outcome line is back and the header shows what the read
+// saved.
+func TestMergeReadRestoresOutcomeAndHeader(t *testing.T) {
+	m := mergeApp(t, nil)
+	a := m.app
+	a.Update(loopDoneMsg{})
+	wantFlash := a.outcome()
+	m.record = mergeCommentsRecord()
+	saveColleagues(t, m.f, m.record)
+	mergeColonAndRead(t, a)
+	if a.flash != wantFlash {
+		t.Errorf("flash = %q, want %q", a.flash, wantFlash)
+	}
+	if row := ansi.Strip(a.sizeHeader()[1]); !strings.Contains(row, "2 unanswered · 1 requests changes") {
+		t.Errorf("header PR row = %q", row)
+	}
+}
+
+// After the read, an event the loop logged during it is pulled into the view.
+func TestMergeReadPullsNewEvent(t *testing.T) {
+	m := mergeApp(t, nil)
+	a := m.app
+	a.Update(loopDoneMsg{})
+	const evText = "logged while the read ran"
+	m.onRead = func() {
+		m.f.log(harness.Event{Kind: flow.KindWarning, Text: evText})
+	}
+	mergeColonAndRead(t, a)
+	if !slices.ContainsFunc(a.tl.events, func(e harness.Event) bool { return e.Text == evText }) {
+		t.Error("the read did not pull the event logged during it")
+	}
+}
+
+// In watch mode the merge command is short, with the count before it when
+// something is outstanding, and it asks Colleagues nothing.
+func TestMergeWatchShowsColleaguesCount(t *testing.T) {
+	cases := []struct {
+		name string
+		rec  colleagues.Record
+		want string
+	}{
+		{
+			name: "outstanding",
+			rec: colleagues.Record{
+				At: time.Now().Add(-5*time.Minute - 30*time.Second),
+				Items: []colleagues.Item{
+					{ID: "C1", Kind: colleagues.KindThread, Author: "bob", Place: "a.go:1", Unanswered: true},
+					{ID: "C3", Kind: colleagues.KindReview, Author: "bob", Unanswered: true},
+				},
+				Requests: []colleagues.Request{{Author: "carol"}},
+			},
+			want: "2 unanswered · 1 requests changes, read 5m ago. Merge with: gh pr merge https://github.com/o/r/pull/9 --match-head-commit " + reviewedSHA,
+		},
+		{
+			name: "nothing outstanding",
+			rec:  colleagues.Record{At: t0, Items: []colleagues.Item{{ID: "C1", Kind: colleagues.KindComment, Author: "bob", Unanswered: false}}},
+			want: "a merge needs the view that runs the run's loop: gh pr merge https://github.com/o/r/pull/9 --match-head-commit " + reviewedSHA,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t).shipRun()
+			saveColleagues(t, f, c.rec)
+			reads := 0
+			a := New(Options{Dir: f.dir, Colleagues: func() (colleagues.Record, error) {
+				reads++
+				return colleagues.Record{}, nil
+			}})
+			a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+			msg, _ := mergeColon(a, "")
+			if msg != c.want {
+				t.Errorf("watch :merge:\n got %q\nwant %q", msg, c.want)
+			}
+			if reads != 0 {
+				t.Errorf("watch asked Colleagues %d times", reads)
+			}
+		})
 	}
 }

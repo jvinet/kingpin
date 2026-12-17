@@ -2,15 +2,20 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/tui"
 )
 
 // shipToReady ships a local issue to a ready verdict in round 1, and returns
@@ -127,7 +132,10 @@ func TestTheViewsMergeOutlastsTheView(t *testing.T) {
 		"the view has gone": {&foreground{ctx: ctx, dir: dir, deps: deps, closed: true}, "the view is closing"},
 	} {
 		if _, err := c.fg.merge(); err == nil || err.Error() != c.want {
-			t.Errorf("%s: %v, want %q", name, err, c.want)
+			t.Errorf("%s merge: %v, want %q", name, err, c.want)
+		}
+		if _, err := c.fg.colleagues(); err == nil || err.Error() != c.want {
+			t.Errorf("%s colleagues: %v, want %q", name, err, c.want)
 		}
 	}
 
@@ -158,6 +166,163 @@ func TestTheViewsMergeOutlastsTheView(t *testing.T) {
 	}
 	if _, err := fg.merge(); err == nil || err.Error() != "the view is closing" {
 		t.Errorf("a merge after the view left: %v", err)
+	}
+}
+
+// viewPump drives the view as Bubble Tea does: every command runs in a
+// goroutine and its message is handed to Update from the test's goroutine.
+type viewPump struct {
+	msgs chan tea.Msg
+}
+
+func newViewPump(t *testing.T, app *tui.App) *viewPump {
+	t.Helper()
+	p := &viewPump{msgs: make(chan tea.Msg, 256)}
+	p.goCmd(app.Init())
+	return p
+}
+
+func (p *viewPump) goCmd(cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	go func() {
+		msg := cmd()
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, c := range batch {
+				p.goCmd(c)
+			}
+			return
+		}
+		if msg != nil {
+			p.msgs <- msg
+		}
+	}()
+}
+
+func (p *viewPump) update(app *tui.App, msg tea.Msg) {
+	_, cmd := app.Update(msg)
+	p.goCmd(cmd)
+}
+
+func (p *viewPump) wait(t *testing.T, app *tui.App, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.After(30 * time.Second)
+	for {
+		if cond() {
+			return
+		}
+		select {
+		case msg := <-p.msgs:
+			p.update(app, msg)
+		case <-deadline:
+			t.Fatalf("%s: screen:\n%s", what, ansi.Strip(app.View().Content))
+		}
+	}
+}
+
+func (p *viewPump) typeKeys(app *tui.App, keys string) {
+	for _, r := range keys {
+		p.update(app, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+}
+
+// The view reads colleagues' comments again before :merge asks, so a comment
+// written since the run's last read is named in the dialog, and the read
+// comes before the merge on gh.log.
+func TestTheViewReadsColleaguesBeforeItMerges(t *testing.T) {
+	e := newEnv(t)
+	dir, st := shipToReady(t)
+	now := time.Now()
+	dave := memberNode("comment-dave", "dave", "https://github.com/o/r/pull/1#issuecomment-dave", "please look at this", now.Add(-time.Hour))
+	writeDiscussion(t, nil, nil, []map[string]any{dave}, nil)
+	before, err := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := dir.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	deps := loopDeps(&github.Client{Slug: st.Slug}, nil)
+	fg := &foreground{ctx: t.Context(), dir: dir, deps: deps}
+	app := tui.New(fg.viewOptions(func() {}))
+	p := newViewPump(t, app)
+	p.update(app, tea.WindowSizeMsg{Width: 120, Height: 40})
+	go app.LoopDone(nil)
+	p.wait(t, app, "the loop returned", func() bool {
+		return strings.Contains(ansi.Strip(app.View().Content), "The run ended ready")
+	})
+	p.typeKeys(app, ":merge")
+	p.update(app, tea.KeyPressMsg{Code: tea.KeyEnter})
+	p.wait(t, app, "the merge dialog names dave's comment", func() bool {
+		return strings.Contains(ansi.Strip(app.View().Content), "dave's comment")
+	})
+	p.typeKeys(app, "y")
+	p.wait(t, app, "the merge succeeded", func() bool {
+		return strings.Contains(ansi.Strip(app.View().Content), "Merged https://github.com/o/r/pull/1")
+	})
+	after, err := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest := string(after[len(before):])
+	graphAt := strings.Index(rest, "api graphql")
+	mergeAt := strings.Index(rest, "pr merge ")
+	if graphAt < 0 || mergeAt < 0 || graphAt > mergeAt {
+		t.Errorf("after ship ended, gh calls were:\n%s\nwant the graphql read before pr merge", rest)
+	}
+}
+
+// Leaving the view stops the colleagues read, and leaves the record alone.
+type blockingGitHub struct {
+	*github.Client
+	started chan struct{}
+}
+
+func (b *blockingGitHub) Discussion(ctx context.Context, _ int) (github.Discussion, error) {
+	close(b.started)
+	<-ctx.Done()
+	return github.Discussion{}, ctx.Err()
+}
+
+func TestLeavingTheViewStopsTheColleaguesRead(t *testing.T) {
+	newEnv(t)
+	dir, st := shipToReady(t)
+	before, err := dir.ReadFile("colleagues.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	bg := &blockingGitHub{Client: &github.Client{Slug: st.Slug}, started: make(chan struct{})}
+	fg := &foreground{ctx: ctx, dir: dir, deps: loopDeps(bg, nil)}
+	done := make(chan error, 1)
+	go func() {
+		_, err := fg.colleagues()
+		done <- err
+	}()
+	select {
+	case <-bg.started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the read did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil || !errors.Is(err, context.Canceled) {
+			t.Errorf("colleagues after leaving: %v, want context canceled", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("colleagues did not stop when the view left")
+	}
+	after, err := dir.ReadFile("colleagues.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Errorf("the record changed when the read was stopped:\n%s\nwant\n%s", after, before)
 	}
 }
 

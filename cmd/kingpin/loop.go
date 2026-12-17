@@ -430,22 +430,7 @@ func driveView(dir *run.Dir, lock *run.Lock, deps flow.Deps, n *notify.Command) 
 	loopCtx, stopLoop := context.WithCancel(context.Background())
 	defer stopLoop()
 	fg := &foreground{ctx: loopCtx, dir: dir}
-	ui := tui.New(tui.Options{
-		Dir:        dir,
-		Foreground: true,
-		Leave:      stopLoop,
-		Cancel: func() (string, error) {
-			// This process runs the loop: it ends the run when it reads
-			// the request, after stopping the running turn.
-			if err := dir.Post(run.Message{Kind: run.MsgCancel}); err != nil {
-				return "", err
-			}
-			return "Ending the run: the loop stops the running turn first.", nil
-		},
-		Fix:    fg.fix,
-		Resume: fg.resume,
-		Merge:  fg.merge,
-	})
+	ui := tui.New(fg.viewOptions(stopLoop))
 	deps.Sink = ui.Sink
 	deps.Wake = ui.Wake()
 	deps.Takeover = ui.Takeover
@@ -601,6 +586,46 @@ func (f *foreground) resume(maxRounds int) (string, error) {
 	}
 	f.start(l)
 	return said, nil
+}
+
+// colleagues reads what colleagues wrote on the PR again, before :merge
+// asks. Unlike a merge, it uses f.ctx itself: leaving the view stops the
+// read, so it does not hold up the exit.
+func (f *foreground) colleagues() (colleagues.Record, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case f.closed, f.ctx.Err() != nil:
+		return colleagues.Record{}, errors.New("the view is closing")
+	case f.running:
+		return colleagues.Record{}, errors.New("the run's loop has not returned yet")
+	}
+	st, err := f.dir.Load()
+	if err != nil {
+		return colleagues.Record{}, err
+	}
+	return flow.ReadColleagues(f.ctx, f.dir, st, f.deps)
+}
+
+// viewOptions are the view's options, wired to this foreground loop.
+func (f *foreground) viewOptions(leave func()) tui.Options {
+	return tui.Options{
+		Dir:        f.dir,
+		Foreground: true,
+		Leave:      leave,
+		Cancel: func() (string, error) {
+			// This process runs the loop: it ends the run when it reads
+			// the request, after stopping the running turn.
+			if err := f.dir.Post(run.Message{Kind: run.MsgCancel}); err != nil {
+				return "", err
+			}
+			return "Ending the run: the loop stops the running turn first.", nil
+		},
+		Fix:        f.fix,
+		Resume:     f.resume,
+		Merge:      f.merge,
+		Colleagues: f.colleagues,
+	}
 }
 
 // mergeWait bounds a merge, which goes on when the person leaves the view

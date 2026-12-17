@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/jvinet/kingpin/internal/colleagues"
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/profile"
@@ -774,10 +775,17 @@ func TestHelpKeysWork(t *testing.T) {
 			a := New(Options{Dir: f.dir, Foreground: true, Merge: func() (string, error) {
 				calls++
 				return "Merged it.", nil
+			}, Colleagues: func() (colleagues.Record, error) {
+				return colleagues.Record{}, nil
 			}})
 			a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 			a.Update(loopDoneMsg{})
-			command(a, "merge")
+			press(a, ":")
+			typeIn(a, "merge")
+			cmd := update(a, keyMsg("enter"))
+			if cmd != nil {
+				update(a, cmd())
+			}
 			drain(a, update(a, keyMsg("y")))
 			if calls != 1 {
 				t.Errorf(":merge, then yes: %d merges", calls)
