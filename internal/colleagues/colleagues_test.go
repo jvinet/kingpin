@@ -151,6 +151,22 @@ func TestThreadUnanswered(t *testing.T) {
 			wantUnanswered: true,
 		},
 		{
+			name: "outsider before colleague",
+			thread: github.Thread{ID: "T", Comments: []github.Remark{
+				outsider(remark("O", "ann", at(1))), colleague(2),
+			}},
+			wantItems:      1,
+			wantUnanswered: true,
+		},
+		{
+			name: "outsider between colleague and person",
+			thread: github.Thread{ID: "T", Comments: []github.Remark{
+				colleague(1), outsider(remark("O", "ann", at(2))), person(3),
+			}},
+			wantItems:      1,
+			wantUnanswered: false,
+		},
+		{
 			name: "person's marked comment last",
 			thread: github.Thread{ID: "T", Comments: []github.Remark{
 				colleague(1), withBody(person(2), review.Marker("r1", 1, review.KindReview)+"\nanswer"),
@@ -179,6 +195,19 @@ func TestThreadUnanswered(t *testing.T) {
 				t.Errorf("unanswered = %v, want %v", d.Items[0].Unanswered, tc.wantUnanswered)
 			}
 		})
+	}
+}
+
+func TestThreadsAfterOneWithNoColleague(t *testing.T) {
+	d := Read(github.Discussion{Threads: []github.Thread{
+		{ID: "T1", Comments: []github.Remark{personRemark("P", at(1))}},
+		{ID: "T2", Comments: []github.Remark{remark("C", "bob", at(2))}},
+	}}, nil, Record{}, baseTime)
+	if len(d.Items) != 1 {
+		t.Fatalf("items = %+v, want one", d.Items)
+	}
+	if it := d.Items[0]; it.Key != "T2" || !it.Unanswered {
+		t.Errorf("item = %+v, want T2 unanswered", it)
 	}
 }
 
@@ -355,6 +384,28 @@ func TestReviewItems(t *testing.T) {
 		}
 	})
 
+	t.Run("the person's review before a colleague's", func(t *testing.T) {
+		mine := personRemark("P", at(1))
+		mine.Body = "my review"
+		d := Read(github.Discussion{Reviews: []github.Remark{
+			mine,
+			withBody(remark("R1", "bob", at(2)), "please fix"),
+		}}, nil, Record{}, baseTime)
+		if len(d.Items) != 1 || d.Items[0].Author != "bob" || d.Items[0].Key != "R1" {
+			t.Errorf("items = %+v, want one review by bob at R1", d.Items)
+		}
+	})
+
+	t.Run("a blank review before one with text", func(t *testing.T) {
+		d := Read(github.Discussion{Reviews: []github.Remark{
+			withBody(remark("R1", "bob", at(1)), ""),
+			withBody(remark("R2", "carol", at(2)), "please fix"),
+		}}, nil, Record{}, baseTime)
+		if len(d.Items) != 1 || d.Items[0].Author != "carol" {
+			t.Errorf("items = %+v, want one review by carol", d.Items)
+		}
+	})
+
 	t.Run("answered by a conversation comment only", func(t *testing.T) {
 		rev := remark("R1", "bob", at(1))
 		answer := personRemark("P", at(2))
@@ -420,6 +471,15 @@ func TestRequests(t *testing.T) {
 		{
 			name:      "minimized stands",
 			opinions:  []github.Remark{minimized(change("bob"))},
+			wantCount: 1,
+			wantOrder: []string{"bob"},
+		},
+		{
+			name: "approval before a request",
+			opinions: []github.Remark{
+				withState(remark("O-ann", "ann", at(1)), "APPROVED"),
+				change("bob"),
+			},
 			wantCount: 1,
 			wantOrder: []string{"bob"},
 		},
