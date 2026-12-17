@@ -5,8 +5,10 @@
 // seen by only one reviewer), so a round is a set of bounded passes with
 // counts kingpin checks:
 //
-//   - each round reviews the whole PR, never only the commits since the last
-//     round;
+//   - a review before the first reopen covers the whole PR, never only the
+//     commits since the last round; a review after a reopen covers the change
+//     since the ready verdict, all of it, because the rest has had a review
+//     that found it ready;
 //   - each round's reviewer is a fresh session;
 //   - a review covers every changed file, reports `claims checked` and
 //     `code paths` counts, and lists every untested path as a finding or with
@@ -80,12 +82,31 @@ type Finding struct {
 	// Exempt: the full_reviews rule keeps the finding from blocking. kingpin
 	// sets it as it records the review; Check clears what a reviewer gave.
 	Exempt bool `json:"exempt,omitempty"`
+	// Older is set in a review after a reopen when no line the finding names
+	// was changed by the pull request's own commits since the ready commit.
+	// Its values are OlderReviewed when every such line is in the ready
+	// commit's history, and OlderBase when at least one came in with a merge
+	// of the base branch. kingpin sets it as it records the review; Check
+	// clears what a reviewer gave.
+	Older string `json:"older,omitempty"`
+	// ExemptReopen: the reopen rule keeps the finding from blocking. kingpin
+	// sets it as it records the review; Check clears what a reviewer gave.
+	ExemptReopen bool `json:"exempt_reopen,omitempty"`
 }
+
+// Older values, recording where the lines a finding names come from when no
+// line was changed since the ready review.
+const (
+	OlderReviewed = "reviewed"
+	OlderBase     = "base"
+)
 
 // Blocks reports whether the finding blocks a ready verdict under the gate
 // blockOn: a finding at or above the gate does, unless the full_reviews rule
-// exempts it.
-func (f Finding) Blocks(blockOn string) bool { return !f.Exempt && Blocks(f.Severity, blockOn) }
+// or the reopen rule exempts it.
+func (f Finding) Blocks(blockOn string) bool {
+	return !f.Exempt && !f.ExemptReopen && Blocks(f.Severity, blockOn)
+}
 
 // Where is `path:line`.
 func (f Finding) Where() string {
@@ -139,6 +160,60 @@ const (
 	StateStillOpen = "still_open"
 )
 
+// Ready is the ready verdict a person reopened the run after.
+type Ready struct {
+	Round  int    `json:"round"`  // the round of the review that gave it
+	Commit string `json:"commit"` // the commit that review read
+}
+
+// Change is what a review after a reopen covers: the pull request's own
+// commits since the ready commit, and the conflict resolution of each merge
+// of the base branch since then. Additions and Deletions count the lines of
+// both.
+type Change struct {
+	Ready
+	Commits   int      `json:"commits"`          // the pull request's own commits since, merges not counted
+	Merges    []string `json:"merges,omitempty"` // the merges of the base branch since, oldest first
+	Additions int      `json:"additions"`
+	Deletions int      `json:"deletions"`
+}
+
+// String gives the change's size: its commits, merges of the base branch and
+// changed lines.
+func (c Change) String() string {
+	var who string
+	switch {
+	case c.Commits > 0 && len(c.Merges) > 0:
+		who = commitCount(c.Commits) + " and " + mergeCount(len(c.Merges))
+	case c.Commits > 0:
+		who = commitCount(c.Commits)
+	case len(c.Merges) > 0:
+		who = mergeCount(len(c.Merges))
+	default:
+		who = "no commits"
+	}
+	total := c.Additions + c.Deletions
+	lines := fmt.Sprintf("%d changed lines", total)
+	if total == 1 {
+		lines = "1 changed line"
+	}
+	return fmt.Sprintf("%s, %s (+%d/-%d)", who, lines, c.Additions, c.Deletions)
+}
+
+func commitCount(n int) string {
+	if n == 1 {
+		return "1 commit"
+	}
+	return fmt.Sprintf("%d commits", n)
+}
+
+func mergeCount(n int) string {
+	if n == 1 {
+		return "1 merge of the base branch"
+	}
+	return fmt.Sprintf("%d merges of the base branch", n)
+}
+
 // Reviewed is the reviewer's status.
 type Reviewed struct {
 	Status        string     `json:"status"`
@@ -155,7 +230,11 @@ type Reviewed struct {
 	// Check clears what a reviewer gave. "" in a review recorded before
 	// 2026-12-16.
 	Commit string `json:"commit,omitempty"`
-	Notes  string `json:"-"` // the reply's text: the reviewer's notes on its passes
+	// Change is what a review after a reopen covers. It is nil when the review
+	// covered the whole pull request. kingpin sets it, and Check clears what a
+	// reviewer gave.
+	Change *Change `json:"change,omitempty"`
+	Notes  string  `json:"-"` // the reply's text: the reviewer's notes on its passes
 }
 
 // FindingOf returns the finding an untested path is, and false when it is
@@ -189,7 +268,7 @@ func (r *Reviewed) Tally() map[string]int {
 }
 
 // Blocking returns the findings that block: those at or above the gate that
-// the full_reviews rule does not exempt.
+// neither the full_reviews rule nor the reopen rule exempts.
 func (r *Reviewed) Blocking(blockOn string) []Finding {
 	var out []Finding
 	for _, f := range r.Findings {
@@ -213,11 +292,44 @@ func (r *Reviewed) Exempt(blockOn string) []Finding {
 	return out
 }
 
+// ExemptReopen returns the findings at or above the gate that the reopen rule
+// keeps from blocking. A finding below the gate is not in this list: it would
+// not block anyway.
+func (r *Reviewed) ExemptReopen(blockOn string) []Finding {
+	var out []Finding
+	for _, f := range r.Findings {
+		if f.ExemptReopen && Blocks(f.Severity, blockOn) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// OlderNote says where a finding's lines come from, with the ready review's
+// round. It is "" when the review has no change or the finding names no older
+// code.
+func (r *Reviewed) OlderNote(f Finding) string {
+	if r.Change == nil {
+		return ""
+	}
+	switch f.Older {
+	case OlderReviewed:
+		return fmt.Sprintf("on code that round %d's review found ready", r.Change.Round)
+	case OlderBase:
+		return fmt.Sprintf("on code that round %d's review found ready or a merge of the base branch brought in", r.Change.Round)
+	}
+	return ""
+}
+
 // Context is what a review is checked against.
 type Context struct {
-	Round    int
-	Files    []string  // every file the PR changes
+	Round int
+	// Files is every file the PR changes, or the files the change touches when
+	// Change is true.
+	Files    []string
 	Previous []Finding // the findings the previous round's fix was for
+	// Change is true when the review covers only a reopen's change.
+	Change bool
 }
 
 // Check validates a reviewer's reply. Problems reject it (the reviewer is
@@ -231,6 +343,7 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 	shape := r.Decode(rev)
 	rev.Notes = r.Text
 	rev.Commit = ""
+	rev.Change = nil
 	p := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
 	w := func(format string, a ...any) { warnings = append(warnings, fmt.Sprintf(format, a...)) }
 
@@ -268,6 +381,8 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 		}
 		f.ID = fmt.Sprintf("R%d-F%d", c.Round, n)
 		f.Exempt = false
+		f.Older = ""
+		f.ExemptReopen = false
 	}
 
 	covered := map[string]int{}
@@ -298,7 +413,11 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 	}
 	for path, n := range covered {
 		if !inPR[path] {
-			w("coverage lists %s, which the PR does not change", path)
+			if c.Change {
+				w("coverage lists %s, which the change does not touch", path)
+			} else {
+				w("coverage lists %s, which the PR does not change", path)
+			}
 		} else if n != perPath[path] {
 			w("coverage says %d finding(s) in %s; the findings list has %d", n, path, perPath[path])
 		}
@@ -415,17 +534,21 @@ func (c CheckRun) Failed() bool { return c.Bucket == BucketFail || c.Bucket == B
 func (c CheckRun) Pending() bool { return c.Bucket == BucketPending }
 
 // Verdict is the round's outcome, computed by kingpin, never taken from the
-// reviewer: ready when no finding blocks (Finding.Blocks), every check on
-// the reviewed commit has passed or been skipped, and the pull request merges
-// cleanly into its base branch.
+// reviewer: ready when no finding blocks (Finding.Blocks, which applies both
+// the full_reviews rule and the reopen rule), every check on the reviewed
+// commit has passed or been skipped, and the pull request merges cleanly into
+// its base branch.
 type Verdict struct {
 	Ready    bool
 	Blocking []Finding
 	// Exempt is the findings at or above the gate that the full_reviews rule
 	// kept from blocking.
-	Exempt  []Finding
-	Failing []CheckRun
-	Pending []CheckRun
+	Exempt []Finding
+	// ExemptReopen is the findings at or above the gate that the reopen rule
+	// kept from blocking.
+	ExemptReopen []Finding
+	Failing      []CheckRun
+	Pending      []CheckRun
 	// Conflict is the commit of the base branch that the pull request
 	// conflicts with, or "".
 	Conflict string
@@ -442,7 +565,11 @@ func (v Verdict) WithConflict(base string) Verdict {
 
 // Decide computes the verdict.
 func Decide(rev *Reviewed, checks []CheckRun, blockOn string) Verdict {
-	v := Verdict{Blocking: rev.Blocking(blockOn), Exempt: rev.Exempt(blockOn)}
+	v := Verdict{
+		Blocking:     rev.Blocking(blockOn),
+		Exempt:       rev.Exempt(blockOn),
+		ExemptReopen: rev.ExemptReopen(blockOn),
+	}
 	for _, c := range checks {
 		switch {
 		case c.Failed():

@@ -2,6 +2,7 @@ package review
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -89,7 +90,8 @@ func TestCheckMissingTestNeedsItsUntestedPath(t *testing.T) {
 
 func TestCheckClearsWhatKingpinRecords(t *testing.T) {
 	js := `{"status":"reviewed","commit":"abc",
- "findings":[{"severity":"med","path":"a.go","what":"nil map write","trigger":"empty input","consequence":"panic","missing_test":true,"exempt":true}],
+ "change":{"round":2,"commit":"def","commits":1,"additions":2,"deletions":3},
+ "findings":[{"severity":"med","path":"a.go","what":"nil map write","trigger":"empty input","consequence":"panic","missing_test":true,"exempt":true,"older":"reviewed","exempt_reopen":true}],
  "coverage":[{"path":"a.go","findings":1}],
  "claims_checked":1,"claims_wrong":0,"code_paths":1,
  "untested_paths":[{"path":"a.go","what":"the nil map write","finding":1}]}`
@@ -100,11 +102,20 @@ func TestCheckClearsWhatKingpinRecords(t *testing.T) {
 	if rev.Commit != "" {
 		t.Errorf("Commit = %q, want empty", rev.Commit)
 	}
+	if rev.Change != nil {
+		t.Errorf("Change = %+v, want nil", rev.Change)
+	}
 	if len(rev.Findings) != 1 {
 		t.Fatalf("findings: %+v", rev.Findings)
 	}
 	if rev.Findings[0].Exempt {
 		t.Error("Check kept the reviewer's exempt flag")
+	}
+	if rev.Findings[0].Older != "" {
+		t.Errorf("Check kept the reviewer's older field: %q", rev.Findings[0].Older)
+	}
+	if rev.Findings[0].ExemptReopen {
+		t.Error("Check kept the reviewer's exempt_reopen flag")
 	}
 	if !rev.Findings[0].MissingTest {
 		t.Error("Check cleared missing_test")
@@ -151,12 +162,24 @@ func TestExemptFindingsDoNotBlock(t *testing.T) {
 }
 
 func TestRecordedFieldsRoundTrip(t *testing.T) {
-	rev := &Reviewed{Commit: "abc123", Findings: []Finding{{ID: "R1-F1", Severity: "med", Path: "a.go", What: "x", MissingTest: true, Exempt: true}}}
+	change := &Change{
+		Ready:     Ready{Round: 2, Commit: "def456"},
+		Commits:   1,
+		Merges:    []string{"m1"},
+		Additions: 4,
+		Deletions: 2,
+	}
+	rev := &Reviewed{
+		Commit: "abc123",
+		Change: change,
+		Findings: []Finding{{ID: "R1-F1", Severity: "med", Path: "a.go", What: "x",
+			MissingTest: true, Exempt: true, Older: OlderReviewed, ExemptReopen: true}},
+	}
 	b, err := json.Marshal(rev)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{`"commit"`, `"missing_test"`, `"exempt"`} {
+	for _, key := range []string{`"commit"`, `"missing_test"`, `"exempt"`, `"change"`, `"older"`, `"exempt_reopen"`} {
 		if !strings.Contains(string(b), key) {
 			t.Errorf("JSON %s lacks %s", b, key)
 		}
@@ -165,8 +188,39 @@ func TestRecordedFieldsRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Commit != rev.Commit || len(got.Findings) != 1 || !got.Findings[0].MissingTest || !got.Findings[0].Exempt {
+	if got.Commit != rev.Commit || len(got.Findings) != 1 || !got.Findings[0].MissingTest ||
+		!got.Findings[0].Exempt || !got.Findings[0].ExemptReopen || got.Findings[0].Older != OlderReviewed {
 		t.Errorf("round trip gave %+v, want %+v", got, rev)
+	}
+	if !reflect.DeepEqual(got.Change, rev.Change) {
+		t.Errorf("change round trip gave %+v, want %+v", got.Change, rev.Change)
+	}
+
+	bare := &Reviewed{Findings: []Finding{{ID: "R1-F1", Severity: "med", Path: "a.go", What: "x"}}}
+	bareJSON, err := json.Marshal(bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"change"`, `"older"`, `"exempt_reopen"`} {
+		if strings.Contains(string(bareJSON), key) {
+			t.Errorf("bare review JSON %s carries %s", bareJSON, key)
+		}
+	}
+
+	cb, err := json.Marshal(change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(cb, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["round"] != float64(2) || fields["commit"] != "def456" {
+		t.Errorf("change JSON %s has round=%v commit=%v at top level, want 2 and def456",
+			cb, fields["round"], fields["commit"])
+	}
+	if _, ok := fields["Ready"]; ok {
+		t.Errorf("change JSON %s nests Ready", cb)
 	}
 }
 
@@ -534,5 +588,223 @@ func TestCheckRunsPastAWrongType(t *testing.T) {
 	}
 	if !slices.Equal(problems, want) {
 		t.Errorf("problems\n%q, want\n%q", problems, want)
+	}
+}
+
+func TestChangeString(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		c    Change
+		want string
+	}{
+		{"commits and a merge", Change{Commits: 2, Merges: []string{"m"}, Additions: 30, Deletions: 15},
+			"2 commits and 1 merge of the base branch, 45 changed lines (+30/-15)"},
+		{"one commit", Change{Commits: 1, Additions: 1},
+			"1 commit, 1 changed line (+1/-0)"},
+		{"merges only", Change{Merges: []string{"a", "b"}, Additions: 4, Deletions: 2},
+			"2 merges of the base branch, 6 changed lines (+4/-2)"},
+		{"nothing", Change{}, "no commits, 0 changed lines (+0/-0)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.c.String(); got != tc.want {
+				t.Errorf("Change.String() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExemptReopenFindings(t *testing.T) {
+	rev := &Reviewed{Findings: []Finding{
+		{ID: "R3-F1", Severity: "med", ExemptReopen: true},
+		{ID: "R3-F2", Severity: "med"},
+		{ID: "R3-F3", Severity: "low", ExemptReopen: true},
+		{ID: "R3-F4", Severity: "med", Exempt: true},
+	}}
+	if rev.Findings[0].Blocks("med") {
+		t.Error("a reopen-exempt med finding blocks at med")
+	}
+	if rev.Findings[2].Blocks("low") {
+		t.Error("a reopen-exempt low finding blocks at low")
+	}
+	if !rev.Findings[1].Blocks("med") {
+		t.Error("a plain med finding does not block at med")
+	}
+	if rev.Findings[3].Blocks("med") {
+		t.Error("a full_reviews-exempt med finding blocks at med")
+	}
+	if got := rev.Blocking("med"); len(got) != 1 || got[0].ID != "R3-F2" {
+		t.Errorf("Blocking(med) = %+v, want R3-F2", got)
+	}
+	if got := rev.Exempt("med"); len(got) != 1 || got[0].ID != "R3-F4" {
+		t.Errorf("Exempt(med) = %+v, want R3-F4", got)
+	}
+	if got := rev.ExemptReopen("med"); len(got) != 1 || got[0].ID != "R3-F1" {
+		t.Errorf("ExemptReopen(med) = %+v, want R3-F1", got)
+	}
+	if got := rev.ExemptReopen("low"); len(got) != 2 || got[0].ID != "R3-F1" || got[1].ID != "R3-F3" {
+		t.Errorf("ExemptReopen(low) = %+v, want R3-F1, R3-F3", got)
+	}
+	passing := []CheckRun{{Name: "ci", Bucket: BucketPass}}
+	v := Decide(rev, passing, "med")
+	if v.Ready {
+		t.Error("Decide is ready with a blocking finding")
+	}
+	if len(v.Blocking) != 1 || v.Blocking[0].ID != "R3-F2" {
+		t.Errorf("Decide blocking = %+v, want R3-F2", v.Blocking)
+	}
+	if len(v.Exempt) != 1 || v.Exempt[0].ID != "R3-F4" {
+		t.Errorf("Decide exempt = %+v, want R3-F4", v.Exempt)
+	}
+	if len(v.ExemptReopen) != 1 || v.ExemptReopen[0].ID != "R3-F1" {
+		t.Errorf("Decide exempt reopen = %+v, want R3-F1", v.ExemptReopen)
+	}
+	rev.Findings = append(rev.Findings[:1], rev.Findings[2:]...)
+	v = Decide(rev, passing, "med")
+	if !v.Ready || len(v.Blocking) != 0 {
+		t.Errorf("Decide with no blocking finding: ready %v, blocking %+v", v.Ready, v.Blocking)
+	}
+	if len(v.Exempt) != 1 || v.Exempt[0].ID != "R3-F4" ||
+		len(v.ExemptReopen) != 1 || v.ExemptReopen[0].ID != "R3-F1" {
+		t.Errorf("Decide with no blocking finding: exempt %+v, exempt reopen %+v", v.Exempt, v.ExemptReopen)
+	}
+}
+
+func TestCheckCoverageWarningNamesTheChange(t *testing.T) {
+	js := `{"status":"reviewed","findings":[],"coverage":[{"path":"a.go","findings":0},{"path":"extra.go","findings":0}],"claims_checked":1,"claims_wrong":0,"code_paths":1,"untested_paths":[]}`
+	for _, tc := range []struct {
+		name   string
+		change bool
+		want   string
+	}{
+		{"whole pull request", false, "coverage lists extra.go, which the PR does not change"},
+		{"reopen's change", true, "coverage lists extra.go, which the change does not touch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, problems, warnings := Check(reply(t, "", js), Context{Round: 1, Files: []string{"a.go"}, Change: tc.change})
+			if len(problems) != 0 || !slices.Equal(warnings, []string{tc.want}) {
+				t.Errorf("problems %q, warnings %q; want no problems and [%q]", problems, warnings, tc.want)
+			}
+		})
+	}
+}
+
+func TestOlderNote(t *testing.T) {
+	rev := &Reviewed{Change: &Change{Ready: Ready{Round: 2}}}
+	for _, tc := range []struct {
+		name   string
+		older  string
+		want   string
+		review *Reviewed
+	}{
+		{"reviewed", OlderReviewed, "on code that round 2's review found ready", rev},
+		{"base", OlderBase, "on code that round 2's review found ready or a merge of the base branch brought in", rev},
+		{"empty older", "", "", rev},
+		{"no change", OlderReviewed, "", &Reviewed{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.review.OlderNote(Finding{Older: tc.older}); got != tc.want {
+				t.Errorf("OlderNote = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func titleThroughFindings(t *testing.T, body string) string {
+	t.Helper()
+	start := strings.Index(body, "## kingpin review")
+	if start < 0 {
+		t.Fatalf("no title line:\n%s", body)
+	}
+	rest := body[start:]
+	end := strings.Index(rest, "### Findings")
+	if end < 0 {
+		t.Fatalf("no Findings heading:\n%s", body)
+	}
+	return rest[:end+len("### Findings")]
+}
+
+func TestRenderReviewHeaderWithChange(t *testing.T) {
+	rev := &Reviewed{Change: &Change{
+		Ready:   Ready{Round: 2, Commit: "abcdef1234567890"},
+		Commits: 2, Additions: 30, Deletions: 15,
+	}}
+	body := RenderReview(Input{Run: "r1", Round: 4, Rev: rev, Verdict: Decide(rev, nil, "med"),
+		HeadSHA: "abcdef1234567890", Reviewer: "`rev`"})
+	want := "## kingpin review, round 4: ready-to-merge\n\n" +
+		"This review covers the change since round 2's review found the pull request ready, at `abcdef1234`: 2 commits, 45 changed lines (+30/-15).\n\n" +
+		"### Findings"
+	if got := titleThroughFindings(t, body); got != want {
+		t.Errorf("title through Findings =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestRenderReviewHeaderWithoutChange(t *testing.T) {
+	rev := &Reviewed{}
+	body := RenderReview(Input{Run: "r1", Round: 1, Rev: rev, Verdict: Decide(rev, nil, "med"),
+		HeadSHA: "abcdef1234567890", Reviewer: "`rev`"})
+	want := "## kingpin review, round 1: ready-to-merge\n\n### Findings"
+	if got := titleThroughFindings(t, body); got != want {
+		t.Errorf("title through Findings =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestRenderReviewAfterReopen(t *testing.T) {
+	rev := &Reviewed{
+		Change: &Change{Ready: Ready{Round: 2, Commit: "abcdef1234567890"}, Commits: 2, Additions: 30, Deletions: 15},
+		Findings: []Finding{
+			{ID: "R3-F1", Severity: "med", Path: "a.go", Line: 1, What: "med reopen reviewed", ExemptReopen: true, Older: OlderReviewed},
+			{ID: "R3-F2", Severity: "med", Path: "b.go", Line: 2, What: "med reopen base", ExemptReopen: true, Older: OlderBase},
+			{ID: "R3-F3", Severity: "high", Path: "c.go", Line: 3, What: "high older", Older: OlderReviewed},
+			{ID: "R3-F4", Severity: "low", Path: "d.go", Line: 4, What: "low reopen older", ExemptReopen: true, Older: OlderReviewed},
+			{ID: "R3-F5", Severity: "med", Path: "e.go", Line: 5, What: "med previous older", Previous: "R2-F1", Older: OlderReviewed},
+			{ID: "R3-F6", Severity: "med", Path: "f.go", Line: 6, What: "med full exempt older", Exempt: true, Older: OlderReviewed},
+			{ID: "R3-F7", Severity: "med", Path: "g.go", Line: 7, What: "plain med"},
+		},
+	}
+	passing := []CheckRun{{Name: "ci", Bucket: BucketPass}}
+	v := Decide(rev, passing, "med")
+	body := RenderReview(Input{Run: "r1", Round: 3, FullReviews: 2, BlockOn: "med", Rev: rev, Verdict: v,
+		HeadSHA: "abcdef1234567890", Reviewer: "`rev`", Checks: passing})
+	for _, want := range []string{
+		"- **[med]** `a.go:1` (R3-F1, does not block): med reopen reviewed Does not block: it is on code that round 2's review found ready, not on the change since.",
+		"- **[med]** `b.go:2` (R3-F2, does not block): med reopen base Does not block: it is on code that round 2's review found ready or a merge of the base branch brought in, not on the change since.",
+		"- **[high]** `c.go:3` (R3-F3): high older It is on code that round 2's review found ready.",
+		"- **[low]** `d.go:4` (R3-F4): low reopen older It is on code that round 2's review found ready.",
+		"- **[med]** `e.go:5` (R3-F5, was R2-F1): med previous older It is on code that round 2's review found ready.",
+		"- **[med]** `f.go:6` (R3-F6, does not block): med full exempt older Does not block: it is only a missing test, on code that round 2's review read, and round 3 is past --full-reviews 2.",
+		"- **[med]** `g.go:7` (R3-F7): plain med",
+		"1 finding(s) rank high or med and do not block: each is only a missing test, on code that round 2's review read, and round 3 is past --full-reviews 2.",
+		"2 finding(s) rank high or med and do not block: each is outside the change this review covers.",
+	} {
+		found := false
+		for _, line := range strings.Split(body, "\n") {
+			if line == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("review comment lacks whole line %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "med full exempt older It is") {
+		t.Errorf("full_reviews exempt finding got a reopen note:\n%s", body)
+	}
+}
+
+func TestRenderReviewNoExemptReopen(t *testing.T) {
+	rev := &Reviewed{
+		Change: &Change{Ready: Ready{Round: 1, Commit: "abcdef1234567890"}, Commits: 1, Additions: 2},
+		Findings: []Finding{
+			{ID: "R2-F1", Severity: "med", Path: "a.go", Line: 1, What: "older med", Older: OlderReviewed},
+			{ID: "R2-F2", Severity: "med", Path: "b.go", Line: 2, What: "full exempt", Exempt: true, Older: OlderReviewed},
+		},
+	}
+	passing := []CheckRun{{Name: "ci", Bucket: BucketPass}}
+	v := Decide(rev, passing, "med")
+	body := RenderReview(Input{Run: "r1", Round: 2, FullReviews: 1, BlockOn: "med", Rev: rev, Verdict: v,
+		HeadSHA: "abcdef1234567890", Reviewer: "`rev`", Checks: passing})
+	if strings.Contains(body, "outside the change this review covers") {
+		t.Errorf("a review with no ExemptReopen finding mentions the reopen verdict line:\n%s", body)
 	}
 }
