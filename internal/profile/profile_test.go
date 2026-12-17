@@ -95,8 +95,9 @@ func TestLoadRejects(t *testing.T) {
 		}
 	}
 	path := writeConfig(t, "colleagues:\n  bots: [\"\"]\n")
-	if _, err := Load(path); err == nil || !strings.HasSuffix(err.Error(), ": colleagues.bots: a login in the list is empty") {
-		t.Errorf("blank login: error %v, want the exact colleagues.bots message", err)
+	want := path + ": colleagues.bots: a login in the list is empty"
+	if _, err := Load(path); err == nil || err.Error() != want {
+		t.Errorf("blank login: error %v, want %q", err, want)
 	}
 }
 
