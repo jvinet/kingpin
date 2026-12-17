@@ -1887,8 +1887,10 @@ decide: where the guide ranks findings its own way, or says what to post and
 when, kingpin's rules apply. A blank file, or a `REVIEW.md` that is a directory
 or a submodule, is no guide; with no guide the prompt is as before. A git error
 reading it is a warning, and the review goes on without the guide: the guide
-helps a review, and a run does not stop for it. `ls-tree --format` needs git 2.36
-or later; on an older git, each read is that warning. kingpin reads no other path
+helps a review, and a run does not stop for it. A loop stopped while it reads
+the guide stops, as at any other point, and reads the guide again when it
+resumes. `ls-tree --format` needs git 2.36 or later; on an older git, each read
+is that warning. kingpin reads no other path
 or name, and no config key changes it.
 
 An exempt finding is a finding below the gate, in every place that tells the two

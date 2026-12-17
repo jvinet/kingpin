@@ -59,6 +59,10 @@ type fakeRepo struct {
 	files   map[string]string
 	fileAts []string
 	fileErr error
+	// onFileAt, when set, is called with the number of each FileAt call
+	// (from 1) before FileAt answers, outside the lock; a test cancels the
+	// loop's context there, as a SIGTERM during the git call would.
+	onFileAt func(n int)
 	// ancestors records each IsAncestor call as "a b".
 	ancestors []string
 	// ancestorErr makes IsAncestor fail when a is ancestorErrFor.
@@ -144,10 +148,20 @@ func (r *fakeRepo) Blame(_ context.Context, commit, path string, n int) (string,
 }
 
 // FileAt answers from the test's files map, or "" when it has no entry.
-func (r *fakeRepo) FileAt(_ context.Context, ref, path string) (string, error) {
+func (r *fakeRepo) FileAt(ctx context.Context, ref, path string) (string, error) {
+	r.mu.Lock()
+	r.fileAts = append(r.fileAts, ref+":"+path)
+	n := len(r.fileAts)
+	hook := r.onFileAt
+	r.mu.Unlock()
+	if hook != nil {
+		hook(n)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.fileAts = append(r.fileAts, ref+":"+path)
 	if r.fileErr != nil {
 		return "", r.fileErr
 	}
