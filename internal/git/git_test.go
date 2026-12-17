@@ -313,6 +313,54 @@ func TestBlame(t *testing.T) {
 	}
 }
 
+func TestFileAt(t *testing.T) {
+	ctx := context.Background()
+	isolate(t)
+	dir := t.TempDir()
+	run(t, dir, "init", "--quiet", "-b", "main")
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("REVIEW.md", "base guide\n")
+	run(t, dir, "add", "REVIEW.md")
+	run(t, dir, "commit", "--quiet", "-m", "c1")
+	c1 := run(t, dir, "rev-parse", "HEAD")
+
+	write("REVIEW.md", "pr guide\n")
+	if err := os.MkdirAll(filepath.Join(dir, "DIR.md"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join("DIR.md", "inner.txt"), "x\n")
+	run(t, dir, "add", "REVIEW.md", "DIR.md")
+	run(t, dir, "commit", "--quiet", "-m", "c2")
+	c2 := run(t, dir, "rev-parse", "HEAD")
+
+	write("REVIEW.md", "worktree edit\n")
+
+	r := Repo{Dir: dir}
+	for _, c := range []struct {
+		ref, path, want string
+	}{
+		{c1, "REVIEW.md", "base guide"},
+		{"main~1", "REVIEW.md", "base guide"},
+		{c2, "REVIEW.md", "pr guide"},
+		{"HEAD", "REVIEW.md", "pr guide"},
+		{c1, "NOPE.md", ""},
+		{c2, "DIR.md", ""},
+	} {
+		got, err := r.FileAt(ctx, c.ref, c.path)
+		if err != nil || got != c.want {
+			t.Errorf("FileAt(%s, %s) = %q, %v; want %q", c.ref, c.path, got, err, c.want)
+		}
+	}
+	if got, err := r.FileAt(ctx, "no-such-ref", "REVIEW.md"); err == nil {
+		t.Errorf("FileAt(no-such-ref, REVIEW.md) = %q, nil; want an error", got)
+	}
+}
+
 func TestBlameRefusesOutputThatIsNotAnObjectID(t *testing.T) {
 	for _, out := range []string{
 		"not-an-id 1 1 1",
