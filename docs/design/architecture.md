@@ -1147,6 +1147,16 @@ when a read differs from the last record. No worker is given a colleague's text.
 The event is `PEERS` in the console, its line names each unanswered item and who
 requests changes, and the view shows the comments' text on `enter`.
 
+**Where it shows.** `kingpin status` on a run shows a `colleagues` row after
+`pr`: nothing when the PR was never read, `nothing unanswered, read 5m ago`
+when nothing stands, or `<Short()>, read 5m ago` in yellow when something is
+outstanding, or `unknown: <error>` when the record does not load. At exit, after
+the outcome and before the usage table, a run with something outstanding prints
+one line: the sentence at limit 0, the time of the read, and the PR's URL. Both
+carry the time of the read because a view can stay open for hours after the last
+read; a record that does not load is silent at exit because each verdict's read
+has already warned, and `kingpin status` says it.
+
 **The words.** The package words the record: `Open` returns the unanswered
 items, `Outstanding` says whether an item is open or a request stands, `Label`
 names an item (`C1 bob internal/x.go:336`, `C2 ann's comment`, `C3 bob's
@@ -1202,10 +1212,12 @@ Watching:
   round, the last event, whether a loop is running, and for a stopped run the
   reason. The list puts the newest run first, by when each was created, with its
   code. On a terminal, where `watch` colors its lines, a key is dim, a value is
-  plain, and only a run's state is colored, by what it asks of a person: green
-  while all is well (a loop runs it, or it ended ready to merge), yellow when it
-  needs a person (it waits on answers, it stopped, or its loop died), and red when
-  it ended without being ready. The list dims the rows of the runs that ended. A
+  plain, what needs a person is yellow, and what says all is well is green: a
+  run's state is green while all is well (a loop runs it, or it ended ready to
+  merge), yellow when it needs a person (it waits on answers, it stopped, or its
+  loop died), and red when it ended without being ready. The `waiting` row and a
+  `colleagues` row with something outstanding are yellow. The list dims the rows
+  of the runs that ended. A
   long value wraps within the values' column, and a
   session's command, broken between its words, ends each line but its last with
   ` \`, so that its lines still paste as one command.

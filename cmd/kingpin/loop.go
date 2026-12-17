@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jvinet/kingpin/internal/colleagues"
 	"github.com/jvinet/kingpin/internal/console"
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/git"
@@ -416,7 +417,7 @@ func driveConsole(dir *run.Dir, lock *run.Lock, deps flow.Deps, n *notify.Comman
 	c.Close()
 	notifyExit(n)
 	st = loop.State()
-	return report(&st, err)
+	return report(dir, &st, err)
 }
 
 // driveView runs the run's loop in the foreground under the full-screen
@@ -492,7 +493,7 @@ func driveView(dir *run.Dir, lock *run.Lock, deps flow.Deps, n *notify.Command) 
 	if viewErr != nil {
 		fmt.Fprintf(os.Stderr, "kingpin: the full-screen view failed: %v; --plain prints lines instead\n", viewErr)
 	}
-	return report(&st, err)
+	return report(dir, &st, err)
 }
 
 // foreground runs the loops of one view: the run's, and the loop of each fix
@@ -652,7 +653,7 @@ func (f *foreground) close() (run.State, error) {
 
 // report prints how the run came out and what each role used, and returns
 // kingpin's exit status: 0 when a review found the PR ready to merge.
-func report(st *run.State, err error) int {
+func report(dir *run.Dir, st *run.State, err error) int {
 	code := 1
 	switch {
 	case st.Status == run.Ended && st.Ready:
@@ -665,12 +666,32 @@ func report(st *run.State, err error) int {
 	default:
 		fmt.Printf("kingpin: the run stopped: %s\n%s goes on with it.\n", st.Reason, flow.ResumeCommand(st, "--run", st.Handle()))
 	}
+	if line := colleaguesLine(dir, st); line != "" {
+		fmt.Printf("kingpin: %s\n", line)
+	}
 	paint := console.Plain
 	if styled(isTerminal(os.Stdout), os.Getenv) {
 		paint = console.ANSI
 	}
 	fmt.Print(usageTable(st, paint))
 	return code
+}
+
+// colleaguesLine is the report's line on unanswered comments from colleagues,
+// or "" when there is nothing to say.
+func colleaguesLine(dir *run.Dir, st *run.State) string {
+	if st.PR == nil {
+		return ""
+	}
+	rec, err := colleagues.Load(dir)
+	if err != nil {
+		// Each verdict's read has already warned, and kingpin status says it.
+		return ""
+	}
+	if !rec.Outstanding() {
+		return ""
+	}
+	return fmt.Sprintf("%s (read %s): %s", rec.Sentence(0), console.Since(rec.At), st.PR.URL)
 }
 
 // usageTable is what each role the run binds has used, and their total: the

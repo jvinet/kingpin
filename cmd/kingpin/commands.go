@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/jvinet/kingpin/internal/colleagues"
 	"github.com/jvinet/kingpin/internal/console"
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
@@ -175,6 +176,16 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter, wi
 	}
 	if st.PR != nil {
 		row("pr", st.PR.URL)
+	}
+	if rec, err := colleagues.Load(dir); err != nil {
+		row("colleagues", "unknown: "+err.Error())
+	} else if !rec.At.IsZero() {
+		line := rec.Short() + ", read " + console.Since(rec.At)
+		style := console.StyleNone
+		if rec.Outstanding() {
+			style = console.StyleYellow
+		}
+		g.row(g.cell("colleagues", console.StyleDim), g.cell(line, style))
 	}
 	row("worktree", st.Worktree+", branch "+st.Branch)
 	row("step", fmt.Sprintf("%s, round %d; %d turns, %d delegations, %d check fixes in a row", st.Step, st.Round, st.Turns, st.Tasks, st.CheckFixes))

@@ -53,7 +53,7 @@ merge (:merge) ◀── ready ◀── review (fresh) ◀── CI checks ◀�
                               fix (lead) ──▶ push ──┘
 ```
 
-When a run ends, kingpin prints the verdict and per-role token/cost breakdown.
+When a run ends, kingpin prints the verdict, any unanswered comments from colleagues, and the per-role token/cost breakdown.
 Delegation keeps frontier context and spend on planning and review while the
 sidekick absorbs the bulk of implementation:
 
@@ -166,6 +166,9 @@ kingpin resume --fix none --message "<what to do>"  # reopen with a custom task
 kingpin resume --fix none            # reopen just to merge a conflicted base branch
 kingpin cancel                       # abandon a run
 ```
+
+`kingpin status --run <code>` shows what colleagues wrote on the run's PR that
+is still unanswered, and when kingpin last read it.
 
 - **Detach vs. cancel:** Detaching (second `Ctrl-C`, `:q`, or closing the
   terminal) keeps the worktree and branch for `kingpin resume`. `kingpin cancel`
@@ -291,6 +294,9 @@ colleagues:
 You are the account that `gh` is signed in as. A thread is answered when you have
 the last word in it, or it is resolved. A comment in the conversation and a
 review's summary are answered by any later comment of yours in the conversation.
+
+You see it as a `PEERS` line with each verdict, a `colleagues` row in
+`kingpin status --run <code>`, and a line at exit when something is outstanding.
 
 ### Notify
 

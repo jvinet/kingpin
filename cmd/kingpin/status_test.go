@@ -12,6 +12,7 @@ import (
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/syntax"
 
+	"github.com/jvinet/kingpin/internal/colleagues"
 	"github.com/jvinet/kingpin/internal/console"
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
@@ -342,6 +343,156 @@ func TestStatusShowsFullReviews(t *testing.T) {
 	if !strings.Contains(out.String(), want) {
 		t.Errorf("status lacks %q:\n%s", want, out.String())
 	}
+}
+
+// status shows a colleagues row right after pr: never read, nothing
+// unanswered, something outstanding in yellow, or the load error.
+func TestStatusColleaguesRow(t *testing.T) {
+	when := time.Now().Add(-5 * time.Minute)
+	open := colleagues.Record{
+		At: when,
+		Items: []colleagues.Item{
+			{ID: "C1", Kind: colleagues.KindThread, Author: "bob", Place: "a.go:1", Unanswered: true},
+			{ID: "C3", Kind: colleagues.KindReview, Author: "bob", Unanswered: true},
+		},
+		Requests: []colleagues.Request{{Author: "carol", URL: "u"}},
+	}
+	cases := []struct {
+		name   string
+		save   *colleagues.Record
+		raw    []byte
+		want   string
+		yellow bool
+	}{
+		{name: "never read", save: &colleagues.Record{}},
+		{name: "nothing outstanding", save: &colleagues.Record{At: when}, want: "nothing unanswered, read 5m ago"},
+		{name: "outstanding", save: &open, want: "2 unanswered \u00b7 1 requests changes, read 5m ago", yellow: true},
+		{name: "does not load", raw: []byte("not json"), want: "unknown: "},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d, st := statusRun(t)
+			if c.raw != nil {
+				if err := d.WriteFile("colleagues.json", c.raw); err != nil {
+					t.Fatal(err)
+				}
+			} else if c.save != nil {
+				if err := c.save.Save(d); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var plain, painted strings.Builder
+			showRun(&plain, d, st, console.Plain, 0)
+			showRun(&painted, d, st, console.ANSI, 0)
+			if sgr.ReplaceAllString(painted.String(), "") != plain.String() {
+				t.Errorf("colored, the text changed:\n%s\nwant\n%s", painted.String(), plain.String())
+			}
+			var row string
+			prAt, rowAt, worktreeAt := -1, -1, -1
+			for i, l := range strings.Split(plain.String(), "\n") {
+				switch {
+				case strings.HasPrefix(l, "pr "):
+					prAt = i
+				case strings.HasPrefix(l, "colleagues "):
+					row, rowAt = l, i
+				case strings.HasPrefix(l, "worktree "):
+					worktreeAt = i
+				}
+			}
+			if c.want == "" && c.name == "never read" {
+				if row != "" {
+					t.Errorf("never read still shows %q", row)
+				}
+				return
+			}
+			if row == "" {
+				t.Fatalf("no colleagues row:\n%s", plain.String())
+			}
+			if prAt < 0 || rowAt != prAt+1 || worktreeAt != rowAt+1 {
+				t.Errorf("colleagues row is not right after pr: pr %d, colleagues %d, worktree %d\n%s", prAt, rowAt, worktreeAt, plain.String())
+			}
+			value := strings.TrimPrefix(row, "colleagues  ")
+			if c.name == "does not load" {
+				if !strings.HasPrefix(row, "colleagues  unknown: ") || !strings.Contains(row, "colleagues.json") {
+					t.Errorf("does-not-load row = %q", row)
+				}
+			} else if row != "colleagues  "+c.want {
+				t.Errorf("row = %q, want %q", row, "colleagues  "+c.want)
+			}
+			if c.yellow {
+				if !strings.Contains(painted.String(), console.ANSI(value, console.StyleYellow)) {
+					t.Errorf("outstanding value is not painted whole in yellow: %q", painted.String())
+				}
+			} else {
+				if strings.Contains(painted.String(), console.ANSI(value, console.StyleYellow)) {
+					t.Errorf("plain row was painted yellow: %q", painted.String())
+				}
+				if !strings.Contains(painted.String(), value) {
+					t.Errorf("plain value %q is not unpainted in %q", value, painted.String())
+				}
+			}
+		})
+	}
+}
+
+func TestColleaguesLine(t *testing.T) {
+	when := time.Now().Add(-5 * time.Minute)
+	outstanding := colleagues.Record{
+		At: when,
+		Items: []colleagues.Item{
+			{ID: "C1", Kind: colleagues.KindThread, Author: "bob", Place: "a.go:1", Unanswered: true},
+			{ID: "C3", Kind: colleagues.KindReview, Author: "bob", Unanswered: true},
+		},
+		Requests: []colleagues.Request{{Author: "carol", URL: "u"}},
+	}
+	t.Run("outstanding", func(t *testing.T) {
+		d, st := statusRun(t)
+		if err := outstanding.Save(d); err != nil {
+			t.Fatal(err)
+		}
+		want := "2 comments from colleagues are unanswered, and carol's review requests changes (read 5m ago): " + st.PR.URL
+		if got := colleaguesLine(d, st); got != want {
+			t.Errorf("colleaguesLine = %q, want %q", got, want)
+		}
+	})
+	t.Run("nothing outstanding", func(t *testing.T) {
+		d, st := statusRun(t)
+		rec := colleagues.Record{At: when}
+		if err := rec.Save(d); err != nil {
+			t.Fatal(err)
+		}
+		if got := colleaguesLine(d, st); got != "" {
+			t.Errorf("colleaguesLine = %q, want empty", got)
+		}
+	})
+	t.Run("never read", func(t *testing.T) {
+		d, st := statusRun(t)
+		if got := colleaguesLine(d, st); got != "" {
+			t.Errorf("colleaguesLine = %q, want empty", got)
+		}
+	})
+	t.Run("does not parse", func(t *testing.T) {
+		d, st := statusRun(t)
+		// Decodes At and Items, then fails on ids: the error must still make
+		// colleaguesLine silent.
+		raw := []byte(`{"at":"2026-12-16T12:00:00Z","items":[{"id":"C1","kind":"comment","unanswered":true}],"ids":"wrong"}`)
+		if err := d.WriteFile("colleagues.json", raw); err != nil {
+			t.Fatal(err)
+		}
+		if got := colleaguesLine(d, st); got != "" {
+			t.Errorf("colleaguesLine = %q, want empty", got)
+		}
+	})
+	t.Run("run with no PR", func(t *testing.T) {
+		d, st := statusRun(t)
+		st.PR = nil
+		if err := outstanding.Save(d); err != nil {
+			t.Fatal(err)
+		}
+		if got := colleaguesLine(d, st); got != "" {
+			t.Errorf("colleaguesLine = %q, want empty", got)
+		}
+	})
 }
 
 // The list puts the newest run first, by when each run was created and not
