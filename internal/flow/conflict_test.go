@@ -170,6 +170,12 @@ func TestARequestFixedInTheDescription(t *testing.T) {
 		if !strings.Contains(rp, "No commit was made since: a fix changed only the pull request's description.") {
 			t.Errorf("round 3's review prompt lacks the no-commit paragraph:\n%s", rp)
 		}
+		if !strings.Contains(rp, "No commit was made since, so there is no hunk to walk.") {
+			t.Errorf("round 3's review prompt lacks the empty-change Hunks pass:\n%s", rp)
+		}
+		if strings.Contains(rp, "commands above") {
+			t.Errorf("round 3's review prompt names commands above:\n%s", rp)
+		}
 		rev, err := readFindings(d, 3)
 		if err != nil {
 			t.Fatal(err)

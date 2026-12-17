@@ -200,6 +200,10 @@ func (c Change) String() string {
 	return fmt.Sprintf("%s, %s (+%d/-%d)", who, lines, c.Additions, c.Deletions)
 }
 
+// empty reports whether no commit was made since the ready review: no commit
+// of the branch's own and no merge of the base branch.
+func (c Change) empty() bool { return c.Commits == 0 && len(c.Merges) == 0 }
+
 func commitCount(n int) string {
 	if n == 1 {
 		return "1 commit"

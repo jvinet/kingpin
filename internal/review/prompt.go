@@ -32,20 +32,23 @@ const AngleBrackets = "In any Markdown you write, put anything in angle brackets
 
 // Passes are the review's bounded passes, the same for the reviewer and for
 // the lead before it declares done. diffCmd is how to read the whole change.
-func Passes(diffCmd string) string { return passes(diffCmd, false) }
+func Passes(diffCmd string) string { return passes(diffCmd, nil) }
 
-func passes(diffCmd string, change bool) string {
+func passes(diffCmd string, change *Change) string {
 	intent := `Read the issue and the PR description.`
 	hunks := fmt.Sprintf(`Walk the whole diff (%s) file by file, and read every hunk before
    you judge anything.`, diffCmd)
 	claims := `the PR body`
 	paths := `List every new or changed code path (function, branch, condition,
    error path)`
-	if change {
+	if change != nil {
 		intent = `Read the issue, the PR description, and what the person reopened
    the run for, above.`
 		hunks = `Walk the whole change, with the commands above, and read every
    hunk before you judge anything.`
+		if change.empty() {
+			hunks = `No commit was made since, so there is no hunk to walk.`
+		}
 		claims = `the PR
    description where a fix since then changed it (the fix's comment on the pull
    request says when it did)`
@@ -154,7 +157,7 @@ are in the working directory. Read the PR's description with
 	c := in.Change
 	fmt.Fprintf(&b, `The change since round %d's review found this pull request ready to merge, and
 all of it. That review read commit %s.`, c.Round, short(c.Commit))
-	if c.Commits == 0 && len(c.Merges) == 0 {
+	if c.empty() {
 		b.WriteString(`
 
 No commit was made since: a fix changed only the pull request's description.
@@ -184,12 +187,20 @@ change makes untrue.
 
 `)
 	b.WriteString(reopenReason(in))
-	fmt.Fprintf(&b, `
+	if c.empty() {
+		fmt.Fprintf(&b, `
+
+The pull request is checked out in your working directory: branch %s at
+commit %s. With no commit to read, read the PR's description with
+`+"`gh pr view %d`"+`, and the files as they are in the working directory.`, in.Branch, short(in.HeadSHA), in.PR)
+	} else {
+		fmt.Fprintf(&b, `
 
 The pull request is checked out in your working directory: branch %s at
 commit %s. Read the change with the commands above, and the files as they
 are in the working directory: a later commit can change what an earlier one
 added. Read the PR's description with `+"`gh pr view %d`"+`.`, in.Branch, short(in.HeadSHA), in.PR)
+	}
 	return b.String()
 }
 
@@ -274,7 +285,7 @@ outside the repository.
 		}
 	}
 	b.WriteString("\n## Passes\n\nDo these passes, in order, and report the counts and the list they produce:\n\n")
-	b.WriteString(passes("git diff "+in.BaseSHA+"...HEAD", in.Change != nil))
+	b.WriteString(passes("git diff "+in.BaseSHA+"...HEAD", in.Change))
 	if len(in.Previous) > 0 {
 		b.WriteString("\n5. **Ledger.** The previous round's fix was for the findings below. Check each one\n" +
 			"   against the CURRENT code, not against the author's fix comment, and mark it\n" +

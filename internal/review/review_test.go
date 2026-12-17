@@ -735,6 +735,64 @@ func TestPromptWithChangeFiles(t *testing.T) {
 	}
 }
 
+func TestPromptWithAnEmptyChangeNamesNoCommand(t *testing.T) {
+	ready := Ready{Round: 2, Commit: "abcdef1234567890"}
+	base := PromptInput{
+		PR: 7, URL: "u", Round: 4, Branch: "br", BaseSHA: "base", HeadSHA: "head1234567890",
+		Issue: "issue", BlockOn: "med",
+	}
+	for _, tc := range []struct {
+		name   string
+		change *Change
+		want   []string
+		not    []string
+	}{
+		{
+			name:   "empty",
+			change: &Change{Ready: ready},
+			want: []string{
+				"2. **Hunks.** No commit was made since, so there is no hunk to walk.",
+				"With no commit to read, read the PR's description with\n`gh pr view 7`, and the files as they are in the working directory.",
+			},
+			not: []string{"commands above"},
+		},
+		{
+			name:   "commits only",
+			change: &Change{Ready: ready, Commits: 1},
+			want: []string{
+				"Walk the whole change, with the commands above",
+				"Read the change with the commands above",
+			},
+			not: []string{"no hunk to walk", "With no commit to read"},
+		},
+		{
+			name:   "merges only",
+			change: &Change{Ready: ready, Merges: []string{strings.Repeat("1", 40)}},
+			want: []string{
+				"Walk the whole change, with the commands above",
+				"Read the change with the commands above",
+			},
+			not: []string{"no hunk to walk", "With no commit to read"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := base
+			in.Change = tc.change
+			p := Prompt(in)
+			for _, want := range tc.want {
+				if !strings.Contains(p, want) {
+					t.Errorf("prompt lacks %q:\n%s", want, p)
+				}
+			}
+			for _, not := range tc.not {
+				if strings.Contains(p, not) {
+					t.Errorf("prompt carries %q:\n%s", not, p)
+				}
+			}
+		})
+	}
+}
+
 func TestPromptWithChangePasses(t *testing.T) {
 	in := PromptInput{
 		PR: 7, URL: "u", Round: 4, Branch: "br", BaseSHA: "base", HeadSHA: "head1234567890",
