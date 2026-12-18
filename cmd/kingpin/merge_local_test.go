@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -405,4 +406,30 @@ func TestTheViewMergesALocalRunWhoseWorktreeWasKept(t *testing.T) {
 	if merged.Merged == nil || merged.Merged.Method != "merge" {
 		t.Errorf("recorded merge = %+v; want method merge", merged.Merged)
 	}
+}
+
+// baseCheckout refuses once the view is closing.
+func TestBaseCheckoutRefusesWhileTheViewCloses(t *testing.T) {
+	e := newEnv(t)
+	t.Run("closed", func(t *testing.T) {
+		dir, _ := stoppedLocalRun(t, e, "r-closed", "kingpin/closed")
+		fg := &foreground{ctx: t.Context(), dir: dir, deps: loopDeps(nil, nil)}
+		fg.mu.Lock()
+		fg.closed = true
+		fg.mu.Unlock()
+		got, err := fg.baseCheckout()
+		if got != "" || err == nil || err.Error() != "the view is closing" {
+			t.Errorf("baseCheckout with the view closed = %q, %v; want \"\", the view is closing", got, err)
+		}
+	})
+	t.Run("context canceled", func(t *testing.T) {
+		dir, _ := stoppedLocalRun(t, e, "r-canceled", "kingpin/canceled")
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		fg := &foreground{ctx: ctx, dir: dir, deps: loopDeps(nil, nil)}
+		got, err := fg.baseCheckout()
+		if got != "" || err == nil || err.Error() != "the view is closing" {
+			t.Errorf("baseCheckout with a canceled context = %q, %v; want \"\", the view is closing", got, err)
+		}
+	})
 }
