@@ -215,3 +215,21 @@ func TestTheTimelineShowsADismissal(t *testing.T) {
 		t.Errorf("the timeline:\n%s", strings.Join(lines, "\n"))
 	}
 }
+
+// cutAt leaves short text alone, cuts long text at its last space before n
+// runes, and cuts at n runes when there is no space before it.
+func TestCutAt(t *testing.T) {
+	for _, c := range []struct {
+		in   string
+		n    int
+		want string
+	}{
+		{"short text", 20, "short text"},
+		{"one two three", 10, "one two…"},
+		{"abcdefghij", 4, "abcd…"},
+	} {
+		if got := cutAt(c.in, c.n); got != c.want {
+			t.Errorf("cutAt(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
+		}
+	}
+}

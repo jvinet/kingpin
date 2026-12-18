@@ -1196,7 +1196,7 @@ func dismissPrompt(round int, picked []flow.RejectedFinding) string {
 }
 
 // cutAt cuts s to n runes at the last space before the limit, ending with
-// "...", or returns s unchanged when it is no longer.
+// "…", or returns s unchanged when it is no longer.
 func cutAt(s string, n int) string {
 	r := []rune(s)
 	if len(r) <= n {
