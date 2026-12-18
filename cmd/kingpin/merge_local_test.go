@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -424,6 +425,37 @@ func TestTheViewMergesALocalRunWhoseWorktreeWasKept(t *testing.T) {
 	}
 	if _, err := os.Stat(wtPath); !os.IsNotExist(err) {
 		t.Errorf("worktree directory %s is still there after the hinted git worktree remove: %v", wtPath, err)
+	}
+}
+
+// A local run whose reviewed commit is no longer in the repository is refused
+// before the base moves, as kingpin merges only that commit.
+func TestTheViewRefusesToMergeALocalRunWhoseReviewedCommitIsGone(t *testing.T) {
+	e := newEnv(t)
+	dir, st := localShipToReady(t, e)
+	oldMain := sh(t, e.primary, "git", "rev-parse", "refs/heads/main")
+	sh(t, e.primary, "git", "branch", "-D", st.Branch)
+	sh(t, e.primary, "git", "reflog", "expire", "--expire=now", "--all")
+	sh(t, e.primary, "git", "gc", "--prune=now", "--quiet")
+	if err := exec.Command("git", "-C", e.primary, "cat-file", "-e", st.Reviewed).Run(); err == nil {
+		t.Fatalf("the reviewed commit %s is still in the repository", st.Reviewed)
+	}
+	fg, lock := openBranchForeground(t, dir)
+	defer lock.Release()
+	_, err := fg.merge()
+	want := fmt.Sprintf("%s, the commit round %d's review read, is not in this repository, and kingpin merges only that commit: the run cannot be merged. kingpin ship starts a new run", st.Reviewed[:10], st.Round)
+	if err == nil || err.Error() != want {
+		t.Fatalf("merge error = %v; want %q", err, want)
+	}
+	if got := sh(t, e.primary, "git", "rev-parse", "refs/heads/main"); got != oldMain {
+		t.Errorf("refs/heads/main moved from %s to %s", oldMain, got)
+	}
+	loaded, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Merged != nil {
+		t.Errorf("recorded merge = %+v; want none", loaded.Merged)
 	}
 }
 

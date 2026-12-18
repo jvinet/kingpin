@@ -211,6 +211,13 @@ func TestMergeALocalRunRefuses(t *testing.T) {
 			wantErr: "refs/heads/main names no commit: base boom",
 		},
 		{
+			name: "reviewed commit missing",
+			mod: func(_ *testing.T, w *world, st *run.State) {
+				w.repo.lacking = st.Reviewed
+			},
+			wantErr: fmt.Sprintf("%s, the commit round 2's review read, is not in this repository, and kingpin merges only that commit: the run cannot be merged. kingpin ship starts a new run", short(reviewed)),
+		},
+		{
 			name: "empty base",
 			mod: func(_ *testing.T, w *world, _ *run.State) {
 				w.repo.resolveEmpty = true

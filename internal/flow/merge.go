@@ -143,11 +143,12 @@ func BaseCheckout(ctx context.Context, st *run.State, d Deps) (string, error) {
 }
 
 // mergeLocal merges a local run's branch into the local base branch and
-// pushes nothing: it resolves the base and records a merge already there,
-// checks the run's branch is still at the reviewed commit, merges with
-// merge-tree and commit-tree, then moves the base in the worktree that has it
-// checked out with merge --ff-only, or with branch -f and update-ref when no
-// worktree has it, and deletes the run's branch. A refusal moves no branch.
+// pushes nothing: it resolves the base, refuses when the reviewed commit is
+// not in the repository, records a merge already there, checks the run's
+// branch is still at the reviewed commit, merges with merge-tree and
+// commit-tree, then moves the base in the worktree that has it checked out
+// with merge --ff-only, or with branch -f and update-ref when no worktree has
+// it, and deletes the run's branch. A refusal moves no branch.
 func (l *Loop) mergeLocal(ctx context.Context) (string, error) {
 	st := l.st
 	g := l.deps.Git(st.Repo)
@@ -159,17 +160,19 @@ func (l *Loop) mergeLocal(ctx context.Context) (string, error) {
 	if base == "" {
 		return "", fmt.Errorf("%s names no commit", ref)
 	}
+	if _, err := g.Resolve(ctx, st.Reviewed); err != nil {
+		return "", fmt.Errorf("%s, the commit round %d's review read, is not in this repository, and kingpin merges only that commit: the run cannot be merged. kingpin ship starts a new run",
+			short(st.Reviewed), st.Round)
+	}
 	// A merge cut short after the base moved may already have deleted the
 	// branch, so check that the base holds the reviewed commit before the
 	// branch.
-	if _, err := g.Resolve(ctx, st.Reviewed); err == nil {
-		in, err := g.IsAncestor(ctx, st.Reviewed, ref)
-		if err != nil {
-			return "", err
-		}
-		if in {
-			return l.recordLocalFound(ctx, g)
-		}
+	in, err := g.IsAncestor(ctx, st.Reviewed, ref)
+	if err != nil {
+		return "", err
+	}
+	if in {
+		return l.recordLocalFound(ctx, g)
 	}
 	at, err := g.Resolve(ctx, "refs/heads/"+st.Branch)
 	if err != nil || at == "" {

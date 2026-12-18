@@ -1215,9 +1215,12 @@ watch`, `:merge` opens the commands that merge the branch by hand in the primary
 checkout, with the reviewed commit, and records nothing.
 
 A run with no remote merges into the local base branch, and pushes nothing. It
-checks, in order: `refs/heads/<base>` names a commit, and whether it already
-holds the reviewed commit, in which case kingpin records the merge as found, as
-for a branch run; the run's branch is still at the reviewed commit, and a refusal
+checks, in order: `refs/heads/<base>` names a commit; the reviewed commit is
+in the repository (otherwise kingpin refuses, as a reopen does, says the run
+cannot be merged, and says that `kingpin ship` starts a new run); and whether it
+already holds the reviewed commit, in which case kingpin records the merge as
+found, as for a branch run; the run's branch is still at the reviewed commit,
+and a refusal
 gives the command that puts it back, as a reopen's does; and
 `git merge-tree --write-tree` says the reviewed commit merges cleanly into the
 base, while a conflict names `:fix`. The merge commit is made as a branch run's
