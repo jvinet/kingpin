@@ -96,6 +96,16 @@ func checkBranchPrompt(t *testing.T, name, prompt string) {
 	}
 }
 
+// checkNoPRText fails when a branch run's text names a pull request or PR.
+func checkNoPRText(t *testing.T, name, text string) {
+	t.Helper()
+	for _, re := range []*regexp.Regexp{regexp.MustCompile(`(?i)pull\s+request`), regexp.MustCompile(`\bPR\b`)} {
+		if got := re.FindString(text); got != "" {
+			t.Errorf("%s matches %s (%q):\n%s", name, re, got, text)
+		}
+	}
+}
+
 func TestABranchRunsPromptsNameNoPR(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
@@ -337,6 +347,138 @@ func TestABranchRunsCorrectionRewritesItsDescription(t *testing.T) {
 		if !strings.Contains(shape, "The description as it stands:\n\n(description.md is missing from the run directory)") {
 			t.Errorf("the shape without a description lacks the missing note:\n%s", shape)
 		}
+	})
+}
+
+// After a reopen, the branch run's review comment names the branch.
+func TestABranchReopenReviewCommentNamesTheBranch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		d := w.newRun(func(st *run.State) { branchRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 1 {
+			t.Fatalf("before the reopen: %s round %d: %s", st.Status, st.Round, st.Reason)
+		}
+		readyCommit := st.Reviewed
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("none"), "Tidy the help."); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 2 {
+			t.Fatalf("after the reopen: %s round %d: %s", st.Status, st.Round, st.Reason)
+		}
+		body, err := os.ReadFile(d.File("rounds", "2", "comments", "review.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "This review covers the change since round 1's review found the branch ready, at `" + short(readyCommit) + "`:"
+		if !strings.Contains(string(body), want) {
+			t.Errorf("review comment lacks %q:\n%s", want, body)
+		}
+		checkNoPRText(t, "branch review comment", string(body))
+	})
+}
+
+// A branch run's fix comment that corrects the description says description.
+func TestABranchFixCommentNamesTheDescription(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.describe = true
+		d := w.newRun(func(st *run.State) { branchRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		paths, err := filepath.Glob(d.File("rounds", "1", "comments", "fix*.md"))
+		if err != nil || len(paths) != 1 {
+			t.Fatalf("fix comments: %v, %v", paths, err)
+		}
+		body, err := os.ReadFile(paths[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "\nkingpin corrected the description with the lead's text: the summary.\n"
+		if !strings.Contains(string(body), want) {
+			t.Errorf("fix comment lacks %q:\n%s", want, body)
+		}
+		checkNoPRText(t, "branch fix comment", string(body))
+	})
+}
+
+// A branch run's coverage warning names the branch.
+func TestABranchCoverageWarningNamesTheBranch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Reviewer && strings.Contains(prompt, "## What you review") && strings.Contains(prompt, "round 1") {
+				n, z := 3, 0
+				return reply("First reply.", review.Reviewed{
+					Status: "reviewed", Findings: []review.Finding{},
+					Coverage:      []review.Coverage{{Path: "a.go"}, {Path: "b.go"}, {Path: "z.go"}},
+					ClaimsChecked: &n, ClaimsWrong: &z, CodePaths: &n, Untested: []review.Untested{}, Behaviors: []review.Behavior{},
+				}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(func(st *run.State) { branchRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		const want = "review round 1: coverage lists z.go, which the branch does not change"
+		found := false
+		for _, e := range eventsOf(t, d, KindWarning) {
+			if e.Text == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("warnings lack %q: %+v", want, eventsOf(t, d, KindWarning))
+		}
+	})
+}
+
+// A branch run's prompt after a takeover names the description's decisions.
+func TestABranchTakeoverPromptNamesTheDescription(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		first := true
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && first && strings.Contains(prompt, "Step: Implement") {
+				first = false
+				return "", true, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(func(st *run.State) { branchRun(st) })
+		done := make(chan *run.State)
+		go func() { done <- mustLoop(t, w, d) }()
+		synctest.Wait()
+		if err := d.Post(run.Message{Kind: run.MsgTakeover, To: profile.Lead}); err != nil {
+			t.Fatal(err)
+		}
+		st := <-done
+		if st.Status != run.Ended || !st.Ready || w.takeovers != 1 {
+			t.Fatalf("%s: %s, %d takeovers", st.Status, st.Reason, w.takeovers)
+		}
+		var prompt string
+		for _, p := range w.prompts[profile.Lead] {
+			if strings.Contains(p, "## After the takeover") {
+				prompt = p
+			}
+		}
+		if prompt == "" {
+			t.Fatal("no lead prompt after the takeover")
+		}
+		if want := `record under the description's "## Decisions".`; !strings.Contains(prompt, want) {
+			t.Errorf("takeover prompt lacks %q:\n%s", want, prompt)
+		}
+		checkNoPRText(t, "branch takeover prompt", prompt)
 	})
 }
 

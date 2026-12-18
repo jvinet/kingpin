@@ -1037,6 +1037,63 @@ func TestPromptWithChangePieces(t *testing.T) {
 	}
 }
 
+// A branch run's reopened review prompt names the change, not a pull
+// request, for a request alone, picks with a request, and a merge.
+func TestBranchPromptWithChangePieces(t *testing.T) {
+	ready := Ready{Round: 2, Commit: "abcdef1234567890"}
+	base := PromptInput{
+		NoPR: true, Branch: "kingpin/1-x", Base: "main", BaseSHA: "base", HeadSHA: "head1234567890",
+		Issue: "issue", BlockOn: "med", Title: "feat: x", Description: "Makes X.",
+	}
+	m1 := strings.Repeat("1", 40)
+	patterns := []*regexp.Regexp{regexp.MustCompile(`(?i)pull\s+request`), regexp.MustCompile(`\bPR\b`)}
+	for _, c := range []struct {
+		name    string
+		change  *Change
+		picked  []Finding
+		request string
+		want    []string
+	}{
+		{
+			name:    "request alone",
+			change:  &Change{Ready: ready, Commits: 1},
+			request: "Keep the old flag as an alias.",
+			want:    []string{"A change the request asks for is part of the change now, though the issue\n"},
+		},
+		{
+			name:    "picks and a request",
+			change:  &Change{Ready: ready, Commits: 1},
+			picked:  []Finding{{ID: "R2-F1", Severity: "low", Path: "a.go", Line: 5, What: "the error names the wrong flag"}},
+			request: "Keep the old flag as an alias.",
+			want: []string{
+				"A change the request asks for is part of the change now, though the issue\n" +
+					"does not ask for it: review it as you review the rest of the change.",
+			},
+		},
+		{
+			name:   "a merge",
+			change: &Change{Ready: ready, Merges: []string{m1}},
+			want:   []string{"which is not part of the\n  change:"},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in := base
+			in.Change, in.Picked, in.Request = c.change, c.picked, c.request
+			p := Prompt(in)
+			for _, want := range c.want {
+				if !strings.Contains(p, want) {
+					t.Errorf("prompt lacks %q:\n%s", want, p)
+				}
+			}
+			for _, re := range patterns {
+				if got := re.FindString(p); got != "" {
+					t.Errorf("branch prompt matches %s: %q\n%s", re, got, p)
+				}
+			}
+		})
+	}
+}
+
 func TestPromptWithChangeFiles(t *testing.T) {
 	in := PromptInput{
 		PR: 7, URL: "u", Round: 3, Branch: "br", BaseSHA: "base", HeadSHA: "head1234567890",
