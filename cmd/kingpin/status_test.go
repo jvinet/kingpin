@@ -363,3 +363,21 @@ func TestStatusBranchRunRows(t *testing.T) {
 		t.Errorf("status without an origin:\n%s", out.String())
 	}
 }
+
+// In a local run, status names the branch as local with no remote.
+func TestStatusLocalRunRows(t *testing.T) {
+	d, st := statusRun(t)
+	st.PR = nil
+	st.Publish = run.PublishLocal
+	st.Branch = "kingpin/123-fix-login"
+	st.Origin = ""
+	var out strings.Builder
+	showRun(&out, d, st, console.Plain, 0)
+	got := out.String()
+	if want := "none: kingpin/123-fix-login (local), with no remote"; !strings.Contains(got, want) {
+		t.Errorf("status lacks %q:\n%s", want, got)
+	}
+	if strings.Contains(got, "origin") {
+		t.Errorf("a local run's status names origin:\n%s", got)
+	}
+}

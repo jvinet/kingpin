@@ -326,10 +326,14 @@ func (a *App) infoLines(w int) []string {
 		return a.st.label.Render(fmt.Sprintf("%-9s", k+":")) + " " + ansi.Truncate(v, room, "…")
 	}
 	val := a.st.value.Render
-	branchOnOrigin := st.NoPR() && st.Pushed != ""
+	published := st.NoPR() && st.Pushed != ""
 	what := ""
-	if branchOnOrigin {
-		what = val(st.Branch + " on origin")
+	if published {
+		value := st.Branch + " on origin"
+		if st.Local() {
+			value = st.Branch + " (local)"
+		}
+		what = val(value)
 	} else {
 		switch {
 		case st.PR != nil && st.Issue != nil && !st.Issue.Local:
@@ -350,7 +354,7 @@ func (a *App) infoLines(w int) []string {
 		what += v
 	}
 	label := "Issue"
-	if branchOnOrigin {
+	if published {
 		label = "Branch"
 	} else if st.PR != nil {
 		label = "PR"

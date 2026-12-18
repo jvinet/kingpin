@@ -288,17 +288,18 @@ func (tl *timeline) shown(r *row) bool {
 // the first kind a stretch holds names it.
 var salience = []string{
 	flow.KindVerdict, flow.KindEnded, flow.KindStopped, flow.KindReopened, flow.KindDismissed, flow.KindMerged, flow.KindQuestions, flow.KindPR,
-	flow.KindChecks, flow.KindPush, flow.KindPaused, flow.KindTakeover, flow.KindSteer,
+	flow.KindChecks, flow.KindPush, flow.KindPublish, flow.KindPaused, flow.KindTakeover, flow.KindSteer,
 	flow.KindAnswers, flow.KindWarning, flow.KindLoop, flow.KindComment, flow.KindInfo, flow.KindStep,
 }
 
 var (
-	pullNumber   = regexp.MustCompile(`/pull/(\d+)`)
-	verdictLabel = regexp.MustCompile(`^round \d+: ([a-z-]+)`)
-	checkCounts  = regexp.MustCompile(`^checks on \S+: ([^(]*)`)
-	pushedRange  = regexp.MustCompile(`^pushed (\S+)`)
-	questionLine = regexp.MustCompile(`(?m)^\d+\. `)
-	findingIDs   = regexp.MustCompile(`\bR\d+-F\d+\b`)
+	pullNumber     = regexp.MustCompile(`/pull/(\d+)`)
+	verdictLabel   = regexp.MustCompile(`^round \d+: ([a-z-]+)`)
+	checkCounts    = regexp.MustCompile(`^checks on \S+: ([^(]*)`)
+	pushedRange    = regexp.MustCompile(`^pushed (\S+)`)
+	publishedRange = regexp.MustCompile(`^published (\S+)`)
+	questionLine   = regexp.MustCompile(`(?m)^\d+\. `)
+	findingIDs     = regexp.MustCompile(`\bR\d+-F\d+\b`)
 )
 
 // stretchLabel names a stretch of kingpin's events by the one that says the
@@ -363,6 +364,14 @@ func (tl *timeline) stretchLabel(r *row) string {
 				return "pushed " + m[1]
 			}
 			return "pushed"
+		case flow.KindPublish:
+			if m := publishedRange.FindStringSubmatch(e.Text); m != nil {
+				return "published " + m[1]
+			}
+			if strings.Contains(e.Text, ", with no remote; its description is ") {
+				return "branch (local)"
+			}
+			return "published"
 		case flow.KindPaused:
 			return "paused"
 		case flow.KindTakeover:

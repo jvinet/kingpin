@@ -173,9 +173,11 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter, wi
 			row("issue", st.Issue.Title+" "+st.Issue.URL)
 		}
 	}
-	if st.NoPR() {
+	if st.Local() || st.NoPR() {
 		pr := fmt.Sprintf("none: the run publishes %s to origin", st.Branch)
-		if st.Origin != "" {
+		if st.Local() {
+			pr = fmt.Sprintf("none: %s (local), with no remote", st.Branch)
+		} else if st.Origin != "" {
 			pr += " (" + st.Origin + ")"
 		}
 		row("pr", pr)

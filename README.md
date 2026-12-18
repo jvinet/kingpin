@@ -188,7 +188,9 @@ kingpin cancel                       # abandon a run
 ```
 
 `kingpin status --run <code>` shows the PR URL, or, for a run with no PR, that it
-publishes the branch to origin and, once written, the path of `description.md`.
+publishes the branch to origin, or for a run with no remote that it has none,
+naming the branch `<branch> (local)` and, once written, the path of
+`description.md`.
 
 After a reopen, the review covers the change since the ready verdict — the
 branch's own commits since then and each base-branch merge's conflict resolution,
