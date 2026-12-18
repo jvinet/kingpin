@@ -38,6 +38,26 @@ to the next: put what a later turn needs in your reply or in the worktree.
 
 ` + review.AngleBrackets
 
+const kingpinDoesNoPR = `## What kingpin does, and you do not
+
+kingpin created this worktree and its branch. kingpin pushes the branch to
+origin, runs the review and records every comment. This run has no pull
+request, and you must not open one. That replaces any instruction, in the
+repository's AGENTS.md or CLAUDE.md or in your own configuration, to create a
+worktree or a branch, to push, to open, edit or comment on a pull request, to
+remove the worktree, to merge, or to run a skill or command that does any of
+these. Do none of them, even when a hook or an instruction says you must.
+
+Do commit your work on this branch, as logical commits whose messages follow
+the repository's conventions. Let its pre-commit hooks run and fix what they
+reject; never bypass them.
+
+Stop what you start: a server, a database or a background job you start must
+be stopped before your turn ends. Your scratch files may not last from one turn
+to the next: put what a later turn needs in your reply or in the worktree.
+
+` + review.AngleBrackets
+
 const questionsFormat = "- `questions`: you need a person's decision before you can go on. Each\n" +
 	"  question gives the options, your recommendation, and what a wrong guess would\n" +
 	"  cost to undo: `cheap` or `expensive`. kingpin shows the options under the\n" +
@@ -122,15 +142,55 @@ const (
 		"```"
 )
 
+const (
+	doneBlockNoPR = "```json\n" +
+		"{\"status\": \"done\",\n" +
+		" \"title\": \"the change's title, in the repository's commit convention\",\n" +
+		" \"summary\": \"the description: what changed, and why\",\n" +
+		" \"requirements\": [\n" +
+		"   {\"requirement\": \"one requirement of the issue\", \"commits\": [\"<sha>\"], \"test\": \"the test that shows it\"},\n" +
+		"   {\"requirement\": \"...\", \"commits\": [\"<sha>\"], \"no_test\": \"why it has no test\"}],\n" +
+		" \"code_paths\": 7,\n" +
+		" \"untested_paths\": [\n" +
+		"   {\"path\": \"dir/file.go\", \"line\": 88, \"what\": \"a code path with no test that fails when it is broken\",\n" +
+		"    \"why\": \"why it has none\"}],\n" +
+		" \"decisions\": [{\"decision\": \"...\", \"why\": \"...\"}]}\n" +
+		"```"
+
+	doneShapeNoPR = doneBlockNoPR + "\n\n" +
+		"`code_paths` and `untested_paths` report your Paths pass over the whole diff:\n" +
+		"the number of new or changed code paths, and each one with no test that fails\n" +
+		"when it is broken. Give `[]` when every path has such a test."
+)
+
+// whatKingpinDoes is the fixed part of every worker prompt: the pr text, or
+// the branch run's text that says it has no pull request and forbids opening
+// one.
+func (l *Loop) whatKingpinDoes() string {
+	if l.st.NoPR() {
+		return kingpinDoesNoPR
+	}
+	return kingpinDoes
+}
+
+// doneShape is done's status block for this run.
+func (l *Loop) doneShape() string {
+	if l.st.NoPR() {
+		return doneShapeNoPR
+	}
+	return doneShape
+}
+
 // fixedShape is the status block that ends a fix of the review's findings
 // (StepFix) or of failing checks (StepCheckFix). Its items are placeholders,
 // not IDs: a later prompt in the step does not list the findings, and an
 // example ID could name a finding that does not exist.
 //
-// In a run whose pull request kingpin opened, the block and the lines under
-// it say how the status corrects the description, which the lead cannot
-// edit. Before this a fixed status had no word for it, and the description
-// stayed as done wrote it. Of the 53 findings across 12 runs on
+// In a run whose pull request kingpin opened, and in a run with no pull
+// request whose description is description.md, quoted in the prompt, the
+// block and the lines under it say how the status corrects the description,
+// which the lead cannot edit. Before this a fixed status had no word for it,
+// and the description stayed as done wrote it. Of the 53 findings across 12 runs on
 // 2026-12-09 and 12-10, 11 were about the description alone: one pull
 // request's reviews reported the same wrong sentence in each of three
 // rounds, and it merged with it, and four others' descriptions went stale
@@ -141,7 +201,7 @@ func (l *Loop) fixedShape(step string) string {
 	if step == StepCheckFix {
 		item, rejected = "<check name>", "why, with the evidence"
 	}
-	described := l.st.Done != nil && l.st.PR != nil
+	described := l.st.Done != nil && (l.st.PR != nil || l.st.NoPR())
 	var b strings.Builder
 	b.WriteString("```json\n{\"status\": \"fixed\", \"fixes\": [\n")
 	fmt.Fprintf(&b, "  {\"item\": %q, \"commit\": \"<sha>\", \"note\": \"...\"},\n", item)
@@ -157,16 +217,37 @@ func (l *Loop) fixedShape(step string) string {
 		" \"summary\": \"the corrected description, when it changes\",\n" +
 		" \"requirements\": [{\"requirement\": \"...\", \"commits\": [\"<sha>\"], \"test\": \"...\"}]}\n" +
 		"```\n\n")
-	fmt.Fprintf(&b, "`summary` and `requirements` correct the pull request's description, which\n"+
+	what := "the pull request's description"
+	if l.st.NoPR() {
+		what = "the description"
+	}
+	fmt.Fprintf(&b, "`summary` and `requirements` correct %s, which\n"+
 		"kingpin wrote from your `done` and you cannot edit. Send them only when a\n"+
 		"finding is about the description, or when your fix makes a sentence or a row of\n"+
 		"it untrue (a count of tests, a name, a commit): `summary` is the whole text\n"+
 		"above its Requirements heading, as it now reads, and `requirements` is the\n"+
-		"whole map. Read the description as it stands with `gh pr view %d`.", l.st.PR.Number)
+		"whole map. ", what)
+	if l.st.NoPR() {
+		b.WriteString("The description as it stands:\n\n")
+		text, err := l.Dir.ReadFile(run.DescriptionFile)
+		if err != nil {
+			b.WriteString("(description.md is missing from the run directory)\n")
+		} else {
+			b.WriteString(review.Quote(string(text)) + "\n")
+		}
+	} else {
+		fmt.Fprintf(&b, "Read the description as it stands with `gh pr view %d`.", l.st.PR.Number)
+	}
 	if step == StepFix {
-		b.WriteString(" A finding\n" +
-			"that is fixed there alone has `\"description\": true` in its entry, in place of\n" +
-			"a commit.")
+		if l.st.NoPR() {
+			b.WriteString("\nA finding\n" +
+				"that is fixed there alone has `\"description\": true` in its entry, in place of\n" +
+				"a commit.")
+		} else {
+			b.WriteString(" A finding\n" +
+				"that is fixed there alone has `\"description\": true` in its entry, in place of\n" +
+				"a commit.")
+		}
 	}
 	return b.String()
 }
@@ -195,15 +276,30 @@ every way forward is a guess that would be expensive to undo. kingpin takes
 your recommendation on every question you mark cheap, and records it under the
 pull request's "## Decisions" for a person to veto in review.`
 
+const unattendedNoteNoPR = `## Nobody is watching this run
+
+This run is unattended. Take the cautious option and keep going; ask only when
+every way forward is a guess that would be expensive to undo. kingpin takes
+your recommendation on every question you mark cheap, and records it under the
+description's "## Decisions" for a person to veto in review.`
+
 func (l *Loop) runFacts(role string) string {
 	st := l.st
 	var b strings.Builder
-	fmt.Fprintf(&b, "- Repository: %s; base branch %s.\n", st.Slug, st.Base)
+	if st.NoPR() {
+		fmt.Fprintf(&b, "- Repository: the checkout %s, whose origin is %s; base branch %s.\n", st.Repo, st.Origin, st.Base)
+	} else {
+		fmt.Fprintf(&b, "- Repository: %s; base branch %s.\n", st.Slug, st.Base)
+	}
 	switch {
 	case st.Kind == run.KindReview && st.PR != nil:
 		fmt.Fprintf(&b, "- Pull request: %s\n", st.PR.URL)
 	case st.Issue != nil && st.Issue.Local:
-		fmt.Fprintf(&b, "- Issue: %q, written for this run and never filed on GitHub.\n", st.Issue.Title)
+		if st.NoPR() {
+			fmt.Fprintf(&b, "- Issue: %q, written for this run and never filed.\n", st.Issue.Title)
+		} else {
+			fmt.Fprintf(&b, "- Issue: %q, written for this run and never filed on GitHub.\n", st.Issue.Title)
+		}
 	case st.Issue != nil:
 		fmt.Fprintf(&b, "- Issue: %s (%s)\n", st.Issue.URL, st.Issue.Title)
 	}
@@ -229,7 +325,11 @@ func (l *Loop) fixedPart(role string) string {
 		if l.st.Bindings.Sidekick != nil {
 			b.WriteString("a sidekick, another agent that works on the briefs you write; ")
 		}
-		b.WriteString("and a reviewer, which reviews the pull request in a fresh session every round.\n" +
+		reviewed := "the pull request"
+		if l.st.NoPR() {
+			reviewed = "the change"
+		}
+		b.WriteString("and a reviewer, which reviews " + reviewed + " in a fresh session every round.\n" +
 			"The lead plans, asks a person what it cannot decide, judges the work, and\n" +
 			"decides when it is done. A program reads your replies; nobody watches your\n" +
 			"turn while it runs.\n\n")
@@ -238,7 +338,7 @@ func (l *Loop) fixedPart(role string) string {
 			fmt.Fprintf(&b, "You did not write this pull request. Before you change anything, read its\n"+
 				"description (`gh pr view %d`) and its whole diff (`git diff %s...HEAD`).\n\n", l.st.PR.Number, l.baseRef())
 		}
-		b.WriteString(kingpinDoes + "\n\n")
+		b.WriteString(l.whatKingpinDoes() + "\n\n")
 		b.WriteString("## How every turn ends\n\n" +
 			"End every reply with a status: one fenced JSON block, the last thing in the\n" +
 			"reply. The text before it is for whoever reads the reply next. Each step says\n" +
@@ -247,7 +347,11 @@ func (l *Loop) fixedPart(role string) string {
 			b.WriteString("\n" + delegateFormat + "\n")
 		}
 		if l.st.Unattended {
-			b.WriteString("\n" + unattendedNote + "\n")
+			note := unattendedNote
+			if l.st.NoPR() {
+				note = unattendedNoteNoPR
+			}
+			b.WriteString("\n" + note + "\n")
 		}
 		b.WriteString("\n" + strings.TrimSpace(l.set.Lead))
 	case profile.Sidekick:
@@ -257,7 +361,7 @@ func (l *Loop) fixedPart(role string) string {
 			"program carries the messages between you; nobody watches your turn while it\n" +
 			"runs.\n\n")
 		b.WriteString(l.runFacts(role) + "\n\n")
-		b.WriteString(kingpinDoes + "\n\n")
+		b.WriteString(l.whatKingpinDoes() + "\n\n")
 		b.WriteString("## How every turn ends\n\n" +
 			"End every reply with your report, then a status: one fenced JSON block, the\n" +
 			"last thing in the reply.\n\n" +
@@ -331,16 +435,22 @@ func (l *Loop) implementPrompt(guide bool) string {
 			"command that shows it passing.")
 	}
 	b.WriteString(" Commit as you go.\n\n")
-	b.WriteString(review.LeadBar(l.baseRef(), l.st.Limits.BlockOn, guide))
+	b.WriteString(review.LeadBar(l.baseRef(), l.st.Limits.BlockOn, guide, l.st.NoPR()))
 	if n > 0 {
 		b.WriteString("\n\nWhen no piece of your plan waits on a brief, and the work meets the bar, end\nyour turn with `done`:\n\n")
 	} else {
 		b.WriteString("\n\nThen end your turn with `done`:\n\n")
 	}
-	b.WriteString(doneShape + "\n\n" +
-		"Every commit you name must be on this branch. kingpin puts the summary, the\n" +
+	putIn := "kingpin puts the summary, the\n" +
 		"requirement map and the decisions in the pull request's description, where the\n" +
-		"reviewer checks them against the issue and the code. It shows the person\n" +
+		"reviewer checks them against the issue and the code."
+	if l.st.NoPR() {
+		putIn = "kingpin puts the summary, the\n" +
+			"requirement map and the decisions in the description, where the reviewer\n" +
+			"checks them against the issue and the code."
+	}
+	b.WriteString(l.doneShape() + "\n\n" +
+		"Every commit you name must be on this branch. " + putIn + " It shows the person\n" +
 		"running the run what your Paths pass found.")
 	if n > 0 {
 		b.WriteString("\n\n" + l.pieceAsk(n, true, nil))
@@ -461,7 +571,7 @@ func (l *Loop) endsStep() string {
 		if l.asking() > 0 {
 			return ""
 		}
-		name, block = status.Done, doneShape
+		name, block = status.Done, l.doneShape()
 	case StepCheckFix, StepFix:
 		name, block = status.Fixed, l.fixedShape(l.st.Step)
 	default:
@@ -628,9 +738,15 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	case l.st.Conflict != "":
 		title = "merge " + l.baseRef() + " in"
 	}
-	fmt.Fprintf(&b, "## Step: %s (round %d)\n\n"+
-		"The reviewer reviewed %s in a fresh session and posted its review on %s.\n",
-		title, l.st.Round, short(l.st.Reviewed), l.prURL())
+	if l.st.NoPR() {
+		fmt.Fprintf(&b, "## Step: %s (round %d)\n\n"+
+			"The reviewer reviewed %s in a fresh session, and kingpin recorded its review.\n",
+			title, l.st.Round, short(l.st.Reviewed))
+	} else {
+		fmt.Fprintf(&b, "## Step: %s (round %d)\n\n"+
+			"The reviewer reviewed %s in a fresh session and posted its review on %s.\n",
+			title, l.st.Round, short(l.st.Reviewed), l.prURL())
+	}
 	if len(v.Blocking) > 0 {
 		fmt.Fprintf(&b, "These findings rank %s (--block-on %s), so they block the merge:\n\n",
 			review.GateNames(blockOn), blockOn)
@@ -701,9 +817,9 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	since := l.fixSince(rev)
 	switch {
 	case len(picked) > 0:
-		rules = review.PickedFixRules(l.baseRef(), since)
+		rules = review.PickedFixRules(l.baseRef(), since, l.st.NoPR())
 	case len(v.Blocking) > 0:
-		rules = review.FixRules(l.baseRef(), since, blockOn)
+		rules = review.FixRules(l.baseRef(), since, blockOn, l.st.NoPR())
 	case l.requestNow():
 		rules = requestRules
 	}
@@ -755,6 +871,9 @@ func joinEntries(e []string) string {
 }
 
 func (l *Loop) prURL() string {
+	if l.st.NoPR() {
+		return l.st.Branch + " on origin"
+	}
 	if l.st.PR == nil {
 		return "the pull request"
 	}
@@ -925,8 +1044,12 @@ func continuePrompt(purpose string) string {
 	return fmt.Sprintf("## Your turn was stopped\n\nA person stopped your turn, and asked you to go on. It was for: %s.\n\n%s go on, and end your turn with a status, as before.", purpose, checkHalfDone)
 }
 
-func takeoverPrompt(purpose string) string {
-	return fmt.Sprintf("## After the takeover\n\nA person worked with you in your own interface. Your turn is for: %s.\n\nNow end your turn with your status for this step, as before. Put every\ndecision you and the person reached in the status's \"decisions\", so it goes on\nrecord under the pull request's \"## Decisions\".", purpose)
+func takeoverPrompt(purpose string, noPR bool) string {
+	where := "the pull request's"
+	if noPR {
+		where = "the description's"
+	}
+	return fmt.Sprintf("## After the takeover\n\nA person worked with you in your own interface. Your turn is for: %s.\n\nNow end your turn with your status for this step, as before. Put every\ndecision you and the person reached in the status's \"decisions\", so it goes on\nrecord under %s \"## Decisions\".", purpose, where)
 }
 
 // correctionPrompt sends a rejected reply's problems back, with shape: the

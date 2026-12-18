@@ -172,6 +172,9 @@ func TestFixThatFailsSaysWhy(t *testing.T) {
 	if len(*calls) != 1 || !a.loopDone || !strings.Contains(a.flash, "fix: https://github.com/o/r/pull/9 is merged") {
 		t.Errorf("calls %v, loop done %v, flash %q", *calls, a.loopDone, a.flash)
 	}
+	if a.detail == nil || a.detail.title != "fix refused" || a.detail.crumb != "fix" {
+		t.Errorf("detail = %+v; want title fix refused, crumb fix", a.detail)
+	}
 }
 
 // :fix reopens only a run that ended ready, and a view that runs no loop
@@ -213,5 +216,23 @@ func TestTheTimelineShowsAReopen(t *testing.T) {
 	lines := navText(a)
 	if !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, "reopened to fix R2-F1") }) {
 		t.Errorf("the timeline:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+// In a branch run, :fix none flashes that the branch conflicts with the base,
+// not a PR.
+func TestFixABranchRunNamesTheBranchConflict(t *testing.T) {
+	f := newFixture(t).shipRun().lowFindings()
+	f.st.Publish = run.PublishBranch
+	f.st.PR = nil
+	f.save()
+	a := New(Options{Dir: f.dir, Foreground: true, Fix: func([]string, string) (string, error) { return "", nil }})
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	a.Update(loopDoneMsg{})
+	if msg := colon(a, "fix none"); msg != "" || a.mode != modeFix {
+		t.Fatalf(":fix none: msg %q, mode %d", msg, a.mode)
+	}
+	if want := "Fix: type what the lead is to do. Enter on an empty line reopens the run only if the branch conflicts with main, for the lead to merge it in. esc drops it."; a.flash != want {
+		t.Errorf("flash %q, want %q", a.flash, want)
 	}
 }

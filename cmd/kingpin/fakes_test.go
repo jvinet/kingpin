@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/review"
 	"github.com/jvinet/kingpin/internal/status"
 )
@@ -170,7 +171,7 @@ func fakeReply(role, prompt string) (string, error) {
 }
 
 var (
-	reviewRound  = regexp.MustCompile(`\), round (\d+)\. A program reads`)
+	reviewRound  = regexp.MustCompile(`round (\d+)\. A program reads`)
 	ledgerEntry  = regexp.MustCompile(`(?m)^   - (R\d+-F\d+) \[`)
 	toFix        = regexp.MustCompile(`(?m)^- (R\d+-F\d+) \[`)
 	reviewFileRE = regexp.MustCompile(`(?m)^- (.+) \(\+\d+/-\d+\)$`)
@@ -256,6 +257,61 @@ func slowOnce(step string) bool {
 	}
 	_ = f.Close()
 	return true
+}
+
+// fakeSSH stands in for ssh when the test binary runs as ssh. It accepts only
+// `ssh -G -- <host>`, logs the arguments, and answers with the host mapped by
+// $FAKE_STATE/ssh-hosts.
+func fakeSSH(args []string) int {
+	logTo("ssh.log", strings.Join(args, " ")+"\n")
+	if len(args) != 3 || args[0] != "-G" || args[1] != "--" {
+		fmt.Fprintln(os.Stderr, "fake ssh: only ssh -G -- <host>")
+		return 255
+	}
+	fmt.Printf("hostname %s\nport 22\n", fakeSSHHost(args[2]))
+	return 0
+}
+
+// fakeSSHHost reads $FAKE_STATE/ssh-hosts, whose lines are <host> <hostname>.
+func fakeSSHHost(host string) string {
+	if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "ssh-hosts")); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if f := strings.Fields(line); len(f) >= 2 && f[0] == host {
+				return strings.ToLower(f[1])
+			}
+		}
+	}
+	return host
+}
+
+// fakeGit stands in for git when the test binary runs as git: it refuses
+// --write-tree as an old git does, answers version, and forwards everything
+// else to $FAKE_REAL_GIT.
+func fakeGit(args []string) int {
+	if slices.Contains(args, "merge-tree") && slices.Contains(args, "--write-tree") {
+		fmt.Fprintln(os.Stderr, "error: unknown option `write-tree'")
+		return 129
+	}
+	if slices.Contains(args, "version") {
+		fmt.Println("git version 2.37.0")
+		return 0
+	}
+	realGit := os.Getenv("FAKE_REAL_GIT")
+	if realGit == "" {
+		fmt.Fprintln(os.Stderr, "fake git: FAKE_REAL_GIT is not set")
+		return 1
+	}
+	cmd := exec.Command(realGit, args...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return ee.ExitCode()
+		}
+		fmt.Fprintln(os.Stderr, "fake git:", err)
+		return 1
+	}
+	return 0
 }
 
 func runGit(args ...string) (string, error) {
@@ -431,9 +487,86 @@ func fakeGH(args []string) int {
 	out := json.NewEncoder(os.Stdout)
 	sub := strings.Join(args[:min(2, len(args))], " ")
 	switch {
+	case sub == "auth status":
+		if !slices.Contains(args, "--json") {
+			fmt.Fprintln(os.Stderr, "You are not logged into any accounts")
+			return 1
+		}
+		outBytes := []byte(`{"hosts":{}}`)
+		if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "gh-auth.json")); err == nil {
+			outBytes = b
+		}
+		_, _ = os.Stdout.Write(outBytes)
+		if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "gh-auth.exit")); err == nil {
+			if code, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && code != 0 {
+				return code
+			}
+		}
+		return 0
 	case sub == "repo view":
+		if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "gh-repo-view.err")); err == nil {
+			_, _ = os.Stderr.Write(b)
+			return 1
+		}
+		git := os.Getenv("FAKE_REAL_GIT")
+		if git == "" {
+			git = "git"
+		}
+		remoteLines, _ := exec.Command(git, "config", "--get-regexp", `^remote\..*\.url$`).Output()
+		authHosts := map[string]json.RawMessage{}
+		if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "gh-auth.json")); err == nil {
+			var auth struct {
+				Hosts map[string]json.RawMessage `json:"hosts"`
+			}
+			if json.Unmarshal(b, &auth) == nil && auth.Hosts != nil {
+				authHosts = auth.Hosts
+			}
+		}
+		known := false
+		for _, line := range strings.Split(string(remoteLines), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 2 {
+				continue
+			}
+			host := fakeSSHHost(github.HostOf(fields[1]))
+			if host == "ssh.github.com" {
+				host = "github.com"
+			}
+			if host == "github.com" {
+				known = true
+				break
+			}
+			if _, ok := authHosts[host]; ok && host != "" {
+				known = true
+				break
+			}
+		}
+		if !known {
+			fmt.Fprintln(os.Stderr, "none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`")
+			return 1
+		}
 		_ = out.Encode(map[string]any{"nameWithOwner": "o/r", "defaultBranchRef": map[string]any{"name": "main"},
 			"viewerDefaultMergeMethod": "SQUASH", "squashMergeAllowed": true})
+	case sub == "issue view":
+		repo := flagValue(args, "--repo")
+		if repo != "o/r" {
+			fmt.Fprintf(os.Stderr, "GraphQL: Could not resolve to a Repository with the name '%s'.\n", repo)
+			return 1
+		}
+		n, _ := strconv.Atoi(args[2])
+		state := "OPEN"
+		if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "gh-issue-state")); err == nil {
+			if s := strings.TrimSpace(string(b)); s != "" {
+				state = s
+			}
+		}
+		_ = out.Encode(map[string]any{
+			"number": n,
+			"title":  "Add the feature",
+			"body":   "The repository needs feature.txt.",
+			"url":    fmt.Sprintf("https://github.com/o/r/issues/%d", n),
+			"state":  state,
+		})
 	case sub == "pr merge":
 		return fakeMerge(st, args)
 	case sub == "pr list":

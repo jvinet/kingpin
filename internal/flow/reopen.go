@@ -129,6 +129,8 @@ func CanReopen(st *run.State) string {
 	switch {
 	case st.Merged != nil && st.PR != nil:
 		return fmt.Sprintf("run %s's PR is merged (%s), so there is nothing to reopen", st.Handle(), st.PR.URL)
+	case st.Merged != nil:
+		return fmt.Sprintf("run %s is merged (%s into %s on origin), so there is nothing to reopen", st.Handle(), st.Branch, st.Merged.Base)
 	case st.Status != run.Ended:
 		return fmt.Sprintf("run %s has not ended, so there is nothing to reopen: %s goes on with it, and its lead fixes what blocks", st.Handle(), ResumeCommand(st))
 	case !st.Ready:
@@ -143,6 +145,7 @@ type Reopened struct {
 	Request  string           // what the person asked, or ""
 	Base     string           // the base branch
 	Conflict string           // the base branch's commit the PR conflicts with, or ""
+	NoPR     bool             // the run has no pull request
 }
 
 // String says what the lead does, after "the lead": "fixes R2-F1 [low],
@@ -156,7 +159,11 @@ func (r Reopened) String() string {
 		does = append(does, "does what you asked")
 	}
 	if r.Conflict != "" {
-		does = append(does, fmt.Sprintf("merges %s in, which the PR conflicts with", r.Base))
+		who := "the PR"
+		if r.NoPR {
+			who = "the branch"
+		}
+		does = append(does, fmt.Sprintf("merges %s in, which %s conflicts with", r.Base, who))
 	}
 	switch len(does) {
 	case 0:
@@ -171,14 +178,18 @@ func (r Reopened) String() string {
 // what a person decided after reading the last review: fix the findings they
 // picked (PickFindings), though those do not block; do what they
 // asked, request, when it is not ""; and merge the base branch in when the
-// PR now conflicts with it, which Reopen asks GitHub itself. Reopen records
+// PR now conflicts with it, which Reopen asks GitHub itself. In a run with no
+// pull request, it reads origin's branch instead (branchReopenable): it
+// refuses when origin's base already holds the reviewed commit or origin's
+// branch moved, and fetches the reviewed commit when it is missing;
+// merge-tree on the primary checkout decides the conflict. Reopen records
 // what the person asked among the run's decisions, as a person's decision,
-// which goes into the PR's "## Decisions" with the fix. The caller holds
-// the run's lock, and st is the run's state, with any limit the person
-// changed. Reopen changes nothing until the PR is open and still at the
-// commit that the review read, there is something for the lead to do, and
-// the worktree is back on that commit. It then writes the run, stopped at
-// step Fix, for a loop to go on with, and returns what the lead does.
+// which goes into the PR's or description's "## Decisions" with the fix. The
+// caller holds the run's lock, and st is the run's state, with any limit the
+// person changed. Reopen changes nothing until the PR or origin's branch
+// passes those checks, there is something for the lead to do, and the
+// worktree is back on the reviewed commit. It then writes the run, stopped
+// at step Fix, for a loop to go on with, and returns what the lead does.
 func Reopen(ctx context.Context, dir *run.Dir, st *run.State, deps Deps, words []string, request string) (Reopened, error) {
 	if why := CanReopen(st); why != "" {
 		return Reopened{}, fmt.Errorf("%s", why)
@@ -191,7 +202,7 @@ func Reopen(ctx context.Context, dir *run.Dir, st *run.State, deps Deps, words [
 	if err != nil {
 		return Reopened{}, err
 	}
-	r := Reopened{Picked: picked, Request: strings.TrimSpace(request), Base: st.Base}
+	r := Reopened{Picked: picked, Request: strings.TrimSpace(request), Base: st.Base, NoPR: st.NoPR()}
 	if err := l.reopen(ctx, &r); err != nil {
 		return Reopened{}, err
 	}
@@ -200,28 +211,35 @@ func Reopen(ctx context.Context, dir *run.Dir, st *run.State, deps Deps, words [
 
 func (l *Loop) reopen(ctx context.Context, r *Reopened) error {
 	st := l.st
-	if st.PR == nil {
-		return fmt.Errorf("run %s has no pull request", st.Handle())
+	var err error
+	if st.NoPR() {
+		if berr := l.branchReopenable(ctx); berr != nil {
+			return berr
+		}
+	} else {
+		if st.PR == nil {
+			return fmt.Errorf("run %s has no pull request", st.Handle())
+		}
+		pr, err := l.deps.GitHub.PR(ctx, st.PR.Number)
+		if err != nil {
+			return fmt.Errorf("reading %s: %w", st.PR.URL, err)
+		}
+		if !strings.EqualFold(pr.State, "open") {
+			return fmt.Errorf("%s is %s, so there is nothing to fix", st.PR.URL, strings.ToLower(pr.State))
+		}
+		if pr.HeadRefOid != st.Reviewed {
+			return fmt.Errorf("%s's head is %s, and round %d's review read %s: a fix starts from the code that review read. kingpin review %d starts a new run on the PR as it is now",
+				st.PR.URL, short(pr.HeadRefOid), st.Round, short(st.Reviewed), st.PR.Number)
+		}
 	}
-	pr, err := l.deps.GitHub.PR(ctx, st.PR.Number)
-	if err != nil {
-		return fmt.Errorf("reading %s: %w", st.PR.URL, err)
-	}
-	if !strings.EqualFold(pr.State, "open") {
-		return fmt.Errorf("%s is %s, so there is nothing to fix", st.PR.URL, strings.ToLower(pr.State))
-	}
-	if pr.HeadRefOid != st.Reviewed {
-		return fmt.Errorf("%s's head is %s, and round %d's review read %s: a fix starts from the code that review read. kingpin review %d starts a new run on the PR as it is now",
-			st.PR.URL, short(pr.HeadRefOid), st.Round, short(st.Reviewed), st.PR.Number)
-	}
-	// A pull request that ended ready can conflict with its base branch
-	// since: a person reopens it to have the lead merge the base in.
+	// A run that ended ready can conflict with its base branch since: a
+	// person reopens it to have the lead merge the base in.
 	if r.Conflict, err = l.conflict(ctx, sleepFor); err != nil {
 		return err
 	}
 	if len(r.Picked) == 0 && r.Request == "" && r.Conflict == "" {
 		return fmt.Errorf("there is nothing for the lead to do: you picked no finding of round %d's review and asked for nothing, and %s merges cleanly into %s. "+
-			"Say what the lead is to do: what you type after :fix, or --message with kingpin resume --fix none", st.Round, st.PR.URL, st.Base)
+			"Say what the lead is to do: what you type after :fix, or --message with kingpin resume --fix none", st.Round, l.prURL(), st.Base)
 	}
 	_, statErr := os.Stat(st.Worktree)
 	made := statErr != nil
@@ -243,6 +261,9 @@ func (l *Loop) reopen(ctx context.Context, r *Reopened) error {
 			// remove it.
 			why += "; " + RemoveWorktreeIfDone(ctx, st, l.deps)
 		}
+		if st.NoPR() {
+			return fmt.Errorf("%s. A fix starts clean, from the commit that review read: move what differs out of the worktree, to a branch of its own or a stash, leave the worktree at %s with nothing uncommitted, and reopen the run again", why, short(st.Reviewed))
+		}
 		return fmt.Errorf("%s. A fix starts clean, from the commit that review read: commit, push or remove what differs, or start a new run with kingpin review %d", why, st.PR.Number)
 	}
 	rev, err := l.findings(st.Round)
@@ -260,8 +281,12 @@ func (l *Loop) reopen(ctx context.Context, r *Reopened) error {
 	st.Reopened = &review.Ready{Round: st.Round, Commit: st.Reviewed}
 	if r.Request != "" {
 		st.Request = &run.Request{Round: st.Round, Text: r.Request}
+		found := "the pull request"
+		if st.NoPR() {
+			found = "the branch"
+		}
 		st.Decisions = append(st.Decisions, run.Decision{
-			Decision: fmt.Sprintf("After round %d's review found the pull request ready, a person asked for this: %s", st.Round, r.Request),
+			Decision: fmt.Sprintf("After round %d's review found %s ready, a person asked for this: %s", st.Round, found, r.Request),
 			By:       run.ByPerson,
 		})
 	}
@@ -286,11 +311,63 @@ func (l *Loop) reopen(ctx context.Context, r *Reopened) error {
 		text = "a person " + strings.Join(what, "; and ")
 	}
 	if r.Conflict != "" {
-		text += fmt.Sprintf("; %s conflicts with %s at %s, so the lead merges it in", st.PR.URL, st.Base, short(r.Conflict))
+		text += fmt.Sprintf("; %s conflicts with %s at %s, so the lead merges it in", l.prURL(), st.Base, short(r.Conflict))
 	}
 	l.event(harness.Event{Kind: KindReopened, Text: text})
 	if made {
 		l.info("made the worktree %s again, on origin's %s at %s", st.Worktree, st.Branch, short(head))
+	}
+	return nil
+}
+
+// branchReopenable checks that a branch run can be reopened from origin: the
+// base does not already hold the reviewed commit, origin's branch is at that
+// commit, and the commit is in the primary checkout where merge-tree needs
+// it.
+func (l *Loop) branchReopenable(ctx context.Context) error {
+	st := l.st
+	g := l.deps.Git(st.Repo)
+	if err := g.Fetch(ctx, st.Base); err != nil {
+		return fmt.Errorf("fetching %s to reopen the run: %w", st.Base, err)
+	}
+	base, err := g.Resolve(ctx, l.baseRef())
+	if err != nil {
+		return fmt.Errorf("%s names no commit after a fetch: %v", l.baseRef(), err)
+	}
+	if base == "" {
+		return fmt.Errorf("%s names no commit after a fetch", l.baseRef())
+	}
+	// Check the base before the branch: a branch that was merged and then
+	// deleted would otherwise read as a branch that is gone.
+	if _, err := g.Resolve(ctx, st.Reviewed); err == nil {
+		in, err := g.IsAncestor(ctx, st.Reviewed, l.baseRef())
+		if err != nil {
+			return err
+		}
+		if in {
+			return fmt.Errorf("origin's %s already holds %s, the commit round %d's review read: %s is merged, so there is nothing to fix",
+				st.Base, short(st.Reviewed), st.Round, st.Branch)
+		}
+	}
+	at, err := g.RemoteSHA(ctx, st.Branch)
+	if err != nil {
+		return err
+	}
+	switch {
+	case at == "":
+		return fmt.Errorf("origin has no branch %s: a fix starts from %s, the commit round %d's review read, on origin's %s. git push origin %s:refs/heads/%s puts it back",
+			st.Branch, short(st.Reviewed), st.Round, st.Branch, st.Reviewed, st.Branch)
+	case at != st.Reviewed:
+		return fmt.Errorf("origin's %s is at %s, and round %d's review read %s: a fix starts from the code that review read. git push --force-with-lease=refs/heads/%s:%s origin %s:refs/heads/%s puts it back",
+			st.Branch, short(at), st.Round, short(st.Reviewed), st.Branch, at, st.Reviewed, st.Branch)
+	}
+	if _, err := g.Resolve(ctx, st.Reviewed); err != nil {
+		if err := g.Fetch(ctx, st.Branch); err != nil {
+			return fmt.Errorf("fetching origin's %s for the fix: %w", st.Branch, err)
+		}
+		if _, err := g.Resolve(ctx, st.Reviewed); err != nil {
+			return fmt.Errorf("resolving %s, the commit round %d's review read, after fetching origin's %s: %w", short(st.Reviewed), st.Round, st.Branch, err)
+		}
 	}
 	return nil
 }

@@ -1,7 +1,8 @@
 # kingpin
 
 Hand kingpin an issue; get back a CI-green, peer-reviewed pull request ready to
-merge — using whichever coding agents and models fit each role.
+merge — using whichever coding agents and models fit each role. When origin is
+not on GitHub, the run pushes the branch there and opens no pull request.
 
 ## Why kingpin
 
@@ -70,8 +71,11 @@ total      47.4M  222.8k  $18.42
 
 ## Quick start
 
-Requires `git` (2.36 or later to read a repository's `REVIEW.md`), `gh`
-(signed in), and the harnesses your profiles use on `PATH`.
+Requires `git` (2.36 or later to read a repository's `REVIEW.md`; 2.38 or later
+for a run whose origin is not on GitHub, whose `merge-tree` has `--write-tree`
+per git's release notes) and the harnesses your profiles use on `PATH`. `gh`,
+signed in, is needed only for a run that opens a pull request: when origin is
+not on GitHub, kingpin pushes the branch and opens none.
 
 ```sh
 make install    # installs into ~/.local/bin (override with INSTALL_DIR=<dir>)
@@ -103,8 +107,14 @@ Then run from inside a clone of the repo you want to change:
 kingpin ship 123                 # GitHub issue #123
 kingpin ship --file issue.md     # local issue file
 kingpin ship                     # write the issue in $EDITOR
+kingpin ship --file issue.md --publish branch  # push the branch, no PR
 kingpin review 456               # run review/fix rounds on an existing PR
 ```
+
+`--publish pr` or `--publish branch` chooses how a new run publishes; without
+it kingpin chooses from origin at startup, opening a PR when origin is on GitHub
+and pushing only the branch otherwise. A run with no pull request takes only a
+local issue.
 
 A ready verdict exits `0`; any stop or other end exits `1`.
 
@@ -147,7 +157,7 @@ off a terminal), where `/takeover` and `/cancel` replace the `:` commands.
 | `:round 2`, `:turn 3`, `:brief 1` | Jump directly to a round, turn, or brief |
 | `:takeover` | Open the lead's live session in its own harness until you exit |
 | `:fix [ids\|severity\|none]` | After ready: reopen for findings that did not block (e.g. `:fix R2-F3`, `:fix low`, `:fix`, `:fix none`), an optional extra request, or a base-branch conflict; pushes and reviews the change since the ready verdict (`esc` cancels) |
-| `:merge` | After ready: confirm and merge using your GitHub default method, only while HEAD still matches the reviewed commit and has no conflicts. Never bypasses branch protection; deletes a `ship` branch (`watch` prints `gh pr merge` instead) |
+| `:merge` | After ready: confirm and merge using your GitHub default method for a PR, only while HEAD matches the reviewed commit and has no conflicts; for a run with no PR, push a merge commit kingpin makes to origin's base. Never bypasses branch protection; deletes a `ship` branch (`watch` prints `gh pr merge`, or, for a run with no PR, the commands that merge the branch by hand: `git fetch origin <base> && git checkout <base> && git merge --ff-only origin/<base> && git merge --no-ff <reviewed> && git push origin <base>`) |
 | `:resume [rounds]` | Continue a stopped run in place (`:resume 5` raises `--max-rounds`; at the round limit, bare `:resume` adds 1 round; a queued message goes to the lead's next turn) |
 | `:cancel` / `:q` | Abandon the run / detach and leave the run resumable |
 
@@ -170,6 +180,9 @@ kingpin resume --fix none            # reopen just to merge a conflicted base br
 kingpin cancel                       # abandon a run
 ```
 
+`kingpin status --run <code>` shows the PR URL, or, for a run with no PR, that it
+publishes the branch to origin and, once written, the path of `description.md`.
+
 After a reopen, the review covers the change since the ready verdict — the
 branch's own commits since then and each base-branch merge's conflict resolution,
 named in the prompt with `git log --first-parent --no-merges -p` and
@@ -183,13 +196,17 @@ reviewed again runs `kingpin review <pr>`.
   terminal) keeps the worktree and branch for `kingpin resume`. `kingpin cancel`
   removes the worktree and a `ship` run's local branch unless uncommitted or
   unpushed work exists (and reports what it kept). Origin's branch and the PR
-  stay, and kingpin prints the `gh pr close` command.
-- **Cleanup:** Runs live in `~/.local/state/kingpin/runs/`. Run
-  `kingpin prune --older-than 2w` to delete ended runs older than two weeks. Add
-  `--incomplete` to prune stopped/detached runs too (never active loops, and
-  never worktrees with unpushed work). Use `--dry-run` to preview.
+  stay, and kingpin prints the `gh pr close` command; a run with no PR prints
+  `git push origin --delete <branch>` instead.
+- **Cleanup:** Runs live in `~/.local/state/kingpin/runs/`. A run with no PR
+  keeps its description in `description.md` and each round's comments under
+  `rounds/<n>/comments/` in its run directory. Run `kingpin prune --older-than 2w`
+  to delete ended runs older than two weeks. Add `--incomplete` to prune
+  stopped/detached runs too (never active loops, and never worktrees with unpushed
+  work). Use `--dry-run` to preview.
 - **Help:** `kingpin help` and `kingpin help <command>` show every flag and
-  example.
+  example. The pages cover both ways a run publishes: a PR, or a branch with no
+  PR.
 
 ## Configuration
 

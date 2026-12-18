@@ -233,6 +233,11 @@ func (p *pruner) one(r pruneRun) (pruned, error) {
 		}
 		if r.st.Status == run.Ended {
 			o.notes = endedWorktree(r)
+			if r.st.NoPR() {
+				if note := flow.ClosePRNote(r.st); note != "" {
+					o.notes = append(o.notes, note)
+				}
+			}
 		} else if o.notes, o.kept = p.wouldEnd(r); o.kept {
 			return o, nil
 		}
@@ -260,6 +265,11 @@ func (p *pruner) one(r pruneRun) (pruned, error) {
 	}
 	if r.st.Status == run.Ended {
 		o.notes = endedWorktree(r)
+		if r.st.NoPR() {
+			if note := flow.ClosePRNote(r.st); note != "" {
+				o.notes = append(o.notes, note)
+			}
+		}
 	} else if o.notes, o.kept = p.end(r); o.kept {
 		return o, nil
 	}

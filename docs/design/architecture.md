@@ -402,12 +402,13 @@ default `~/.local/state/kingpin/runs/<run-id>/`. There is no daemon, so any `kin
 process can pick a run up from its directory:
 
 ```
-run.json        issue number (none for a local issue), repo, worktree, branch, PR, role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), and the ready review a person last reopened the run after (reopened)
+run.json        issue number (none for a local issue), repo, worktree, branch, PR, publish, role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), and the ready review a person last reopened the run after (reopened)
 issue.md        the issue's title and body: fetched from GitHub, or as a person wrote it
+description.md  the description of a run with no pull request
 sessions.json   role → harness session ID, and what the session had cost when its last turn finished
 events.jsonl    every normalized event, and every decision kingpin makes
 turns/<n>/      one turn: its role, prompt.md, reply.md, and the harness's stream as it came
-rounds/<n>/     the checks and any check fixes, findings.json (the commit the review read, the findings the full_reviews rule exempts, and, after a reopen, what the review covered and which findings are on older code), the review comment, the fix comment
+rounds/<n>/     the checks and any check fixes, findings.json (the commit the review read, the findings the full_reviews rule exempts, and, after a reopen, what the review covered and which findings are on older code), the review comment, the fix comment; in a run with no pull request, the round's comments under comments/
 questions/<n>/  the lead's questions (questions.json), the answers kingpin took itself in an unattended run (auto.json), and a person's answers (answers.json)
 inbox/          messages, answers and a cancel request from other kingpin processes
 loop.lock       held by the process running the loop, for as long as it runs; holds its PID
@@ -817,7 +818,9 @@ PR always stay: a person may cancel a run to finish its PR by hand. After a canc
 kingpin says how to close a ship run's PR: with
 `gh pr close <url> --delete-branch` once no worktree holds the branch, and with
 `gh pr close <url>` while one does, since gh could not delete a branch that a
-worktree has checked out. Every other stop leaves the run stopped, not ended: its
+worktree has checked out. For a ship run with no PR, it says
+`the branch <branch> stays on origin; to delete it: git push origin --delete
+<branch>`, unless nothing was pushed or the run was merged. Every other stop leaves the run stopped, not ended: its
 worktree, its branch and its sessions stay, `kingpin status` shows it with the
 reason, and `kingpin resume` goes on with it, with new limits or a message for the
 lead when it is given them. Leaving a run, with a second Ctrl-C, `:q` or a closed
@@ -957,7 +960,27 @@ lock, so no other loop can start on the run meanwhile. Once the view's loop has
 returned on a run that only stopped, `:fix` names `:resume`, which goes on with
 it. `kingpin watch` runs no loop, so there `:fix` shows the `kingpin resume`
 command to run instead. The line console exits when its loop returns, so after
-`--plain`, the command is the way.
+`--plain`, the command is the way. A `:fix` whose loop fails to start, after
+the request is typed, opens the whole refusal in a detail, titled `fix refused`,
+besides the one-row flash. A refusal that `:fix` gives before it asks for the
+request, such as a merge under way, a run not ended or not ready, a merged run,
+a bad pick, or under `kingpin watch` the `kingpin resume` command, shows only in
+the one-row status line at the bottom, where the flash goes, and opens no
+detail; a refused `:resume` only flashes.
+
+A run with no pull request reopens from origin's branch instead of a pull
+request. It checks, in order: fetch origin's base and resolve it, and refuse
+when the base already holds the reviewed commit; origin's branch is still at the
+reviewed commit; and the reviewed commit is in the primary checkout, fetching
+origin's branch when it is not. The base check comes first because a branch
+that was merged and then deleted would otherwise read as a branch that is gone.
+The refusals give the git command that puts each back: `git push origin
+<Reviewed>:refs/heads/<branch>` when the branch is gone, and `git push
+--force-with-lease=refs/heads/<branch>:<at> origin <Reviewed>:refs/heads/<branch>`
+when it moved. The conflict comes from `git merge-tree` on the primary checkout,
+with no wait for GitHub. The worktree is made again on origin's branch, and a
+request's decision reads `After round N's review found the branch ready, a person
+asked for this: ...`.
 
 ### A conflict with the base branch
 
@@ -991,6 +1014,10 @@ kingpin checks that the commit's history holds the base branch's commit that it
 fetched, and sends back an answer that does not, or that rejects the item. A
 conflict still there after `--max-check-fixes` fixes in a row stops the run, as a
 failing check does.
+
+A run with no pull request asks git instead, at the same three points, with no
+wait: after a fetch of the base branch, `git merge-tree` says whether the pushed
+commit merges into it (see [Without a pull request](#without-a-pull-request)).
 
 ### Merging after a ready verdict
 
@@ -1050,7 +1077,62 @@ on, for up to a minute, and the process waits for it before it exits, so the run
 records what GitHub did. `kingpin watch` runs no loop, so there `:merge` shows the
 `gh pr merge` command to run, with the reviewed commit, and kingpin records
 nothing. The line console exits when its loop returns, so after `--plain`, that
-command is the way too.
+command is the way too. A `:merge` that fails after its confirmation opens the
+whole refusal in a detail, titled `merge refused`, besides the one-row flash,
+because a refusal can end with the git command that puts origin's branch back,
+which is longer than the row. A refusal that `:merge` gives before it asks,
+such as an argument, a merge under way, a run not ended or not ready, a merged
+run, or under `kingpin watch` a pr run's `gh pr merge` command, shows only in
+the one-row status line at the bottom, where the flash goes, and opens no
+detail.
+
+A run with no pull request has no PR for GitHub to merge: `:merge` has kingpin
+make the merge commit itself and push it to origin's base. It checks, in order:
+
+1. Fetch origin's base and resolve it, and check whether the base already holds
+   the reviewed commit: if both resolve and the reviewed commit is an ancestor
+   of the fetched base, kingpin records the merge as found and stops. This check
+   comes before the branch check because a merge cut short after its push may
+   already have deleted the branch.
+2. Origin's branch is still the commit the last review read. When it moved, the
+   refusal gives the command that puts it back, `git push --force-with-lease=refs/heads/<branch>:<at> origin <Reviewed>:refs/heads/<branch>`, as a reopen's does.
+3. The reviewed commit is present locally, fetching origin's branch when it is
+   not.
+4. `git merge-tree --write-tree` says the reviewed commit merges cleanly into
+   the fetched base; a conflict names `:fix`.
+
+The merge commit's parents are the fetched base commit first and the reviewed
+commit second, never a ref name; its message is `Merge branch '<branch>' into
+<base>`, then a blank line and the lead's `done` title when there is one; its
+author and committer are the ones git uses in the repository. It is signed when
+`commit.gpgSign` is true, as `git merge` would sign it: `git commit-tree`
+ignores only `commit.gpgSign`, though with `-S` it signs with the configured
+key and format, and kingpin passes `-S` when `commit.gpgSign` is true; a
+signing failure stops the merge before anything is pushed, with git's error.
+kingpin pushes it
+to origin's base without force, so a base that moved since the fetch rejects the
+push and kingpin changes nothing; `:merge` again merges onto the new base. It
+then deletes a ship run's branch with `--force-with-lease` at the reviewed
+commit; a failed deletion is a warning, not a failed merge. The run records the
+merge with method `merge`, in `run.json` and as a `MERGE` event. Origin's base
+gets the merge; the local base branch is untouched.
+
+A kill after the merge commit is made but before the push leaves the run
+unmerged, and the next `:merge` makes the merge commit again. A kill after the
+push lands on the already-merged path: the run records the merge with no method
+or commit, and says to delete the branch if it is still on origin; that
+cut-short deletion is not retried. A kill after the deletion records the same
+already-merged state with no hint. `CanMerge` and `CanReopen` refuse a merged
+branch run from `run.json`'s `merged` alone, without git or gh. In `kingpin
+watch`, `:merge` opens the commands that merge the branch by hand in the primary
+checkout, with the reviewed commit, and records nothing.
+
+The test for a base that moves at the push writes a `pre-receive` hook that runs
+`env -u GIT_QUARANTINE_PATH git update-ref refs/heads/main refs/heads/moved`.
+Measured on git 2.56.1, plain `git update-ref` inside a `pre-receive` hook fails
+with "ref updates forbidden inside quarantine environment" and the push goes
+through; with `env -u GIT_QUARANTINE_PATH`, main moves and git rejects the push
+with `(incorrect old value provided)`.
 
 ### Watching and steering a run
 
@@ -1092,7 +1174,9 @@ Watching:
   event says who answered (`Tool`), and only a person's are shown as a person's.
 - `kingpin status` prints a snapshot of each run: the role bindings, the step and
   round, the last event, whether a loop is running, and for a stopped run the
-  reason. The list puts the newest run first, by when each was created, with its
+  reason. For a run with no PR, the `pr` row reads
+  `none: the run publishes <branch> to origin (<origin>)`, and once `description.md`
+  exists a `description` row holds its path. The list puts the newest run first, by when each was created, with its
   code. On a terminal, where `watch` colors its lines, a key is dim, a value is
   plain, and only a run's state is colored, by what it asks of a person: green
   while all is well (a loop runs it, or it ended ready to merge), yellow when it
@@ -1165,7 +1249,9 @@ timeline to choose what that pane shows.
 From top to bottom:
 
 - **The header**: the run's code and kind, then its ID, which a narrow terminal
-  cuts first; the issue, or the PR with the last review's verdict; each role's
+  cuts first; the issue, or the PR with the last review's verdict (in a branch run,
+  its branch on origin with the verdict once it is pushed, and the issue before
+  that); each role's
   profile in the role's color, the limits and the prompt set, where the run stands
   (the running turn and its purpose, the questions it waits on, or how it stopped
   or ended), and on its Cost line, what the run has cost so far. A row too long
@@ -1176,7 +1262,9 @@ From top to bottom:
   request (Setup, Clarify, Implement, Publish), and a group for each round. A group
   lists its turns, each with its role, how it ended or the brief it worked on, and
   how long it took, and between them the events worth a row of their own: checks,
-  a verdict, a push, the PR. Each group shows how far into the run it began.
+  a verdict, a push, the PR (a branch publish, whose text holds ` is on origin` and
+  no pull request number, is labeled `branch on origin`). Each group shows how far
+  into the run it began.
   `z` hides it, with the usage under it, so that the events take the whole width,
   which helps most on a narrow terminal. `[`, `]` and the commands still choose
   what the events show, and the events' title names it.
@@ -1259,7 +1347,8 @@ commands: `round 2`, `turn 3`, `brief 1`, a step's name, `all`, `wrap`, `tools`,
 (see [Restarting a run](#restarting-a-run)), and `q`. `takeover` needs a loop that
 runs: once the view's loop has returned, it says so, and sends no request that a
 later loop would read. `kingpin help` lists the keys on the page of each command
-that opens the view.
+that opens the view. Its pages cover both ways a run publishes: a PR, or a branch
+with no PR.
 
 **Long lines.** Unwrapped, a line too long for the events pane is cut, and a `…`
 takes its last cell. In the events pane, `h` and `l`, or the arrow keys, scroll the
@@ -1314,7 +1403,9 @@ colors, which are Hangman's (`internal/markdown`):
 The text is laid out for the frame's width, and again when the width changes. A
 tool's output and kingpin's own words are shown as they are, since a line of output
 that starts with `#` is no heading, and the events pane's rows show every text as
-it was written.
+it was written. A comment event whose text is a path inside the run directory
+shows that file's text as Markdown, and a branch publish event shows
+`description.md` the same way.
 
 Code is colored as Hangman colors it, by a port of its highlighter
 (`internal/highlight`): a shell command, from the syntax tree of `mvdan.cc/sh`, and
@@ -1600,7 +1691,9 @@ no stream holds a compaction event.
    body, and checks that `closingIssuesReferences` lists the issue. A local issue
    goes into the body instead. Because kingpin opens the PR, it knows its number.
    ship_issue.py has to find the PR an agent opened, among PRs that other sessions
-   open as the same user.
+   open as the same user. A run with no pull request pushes the branch and writes
+   `description.md` instead, and opens no pull request (see
+   [Without a pull request](#without-a-pull-request)).
 5. **Checks.** GitHub registers a push's checks a few seconds after the push
    (measured on 6 pushes, 2026-12-02 to 2026-12-04: the first check
    suite appeared 0 to 2 s after the push, and the first check run started 3 to
@@ -1615,7 +1708,10 @@ no stream holds a compaction event.
    the lead gets turns with the failing checks' names and links instead of a
    review. It fixes them or delegates the fixes, and ends with `fixed`. kingpin
    pushes, posts the map as a comment, and waits again. A PR with no checks goes on
-   to review, and so does one whose checks are still pending at the bound.
+   to review, and so does one whose checks are still pending at the bound. A run
+   with no pull request has no checks: its checks step logs that and goes on at
+   once, and asks git whether the branch merges instead of GitHub (see
+   [Without a pull request](#without-a-pull-request)).
 6. **Review.** One reviewer turn, in a fresh session, under the
    [review contract](#the-review-contract). The reviewer works in the worktree,
    where the code under review is checked out; kingpin checks afterwards that the
@@ -1702,7 +1798,112 @@ The loop treats a local issue like any other, except where GitHub is involved:
 
 Nothing tracks such a PR on an issue tracker, which follows only issues that a PR
 closes. A later `--file-issue` could file the local issue, with its decisions,
-after Clarify; the run would then go on as a GitHub issue run.
+after Clarify; the run would then go on as a GitHub issue run. A run with no pull
+request takes only a local issue.
+
+### Without a pull request
+
+A run publishes in one of three ways, recorded in `run.json` as `publish`: `pr`
+(push the branch and open a pull request on GitHub; a run with no `publish` is
+one), `branch` (push the branch to origin, open no pull request), and `local`
+(not built yet).
+
+A branch run's description is `description.md` in the run directory: the text a
+pull request's body would hold. It is written at Publish, by a fix's correction,
+and as decisions are added. Each write replaces the file by rename, and a write
+that would change nothing is skipped. It is not escaped for GitHub, because a
+worker reads the file as it is (`writeDescription`'s comment), and the view
+shows a placeholder as it was written (`forGitHub`'s comment in `body.go`). The
+view does lay it out as Markdown, in a branch publish event's detail, as the
+section on the detail says.
+
+Each comment kingpin would post goes to `rounds/<n>/comments/<kind>.md`. Its
+marker is how a resumed loop finds it. A comment file is written whole:
+`recordOnce` does not apply the cut that `postOnce` applies to a posted comment,
+which cuts a body longer than `review.MaxComment` (65000 bytes) and ends
+it `(truncated: the whole text is in the run directory)`. The review comment's
+notes are still cut to `review.MaxComment` in every run, branch runs included,
+by `RenderReview`, and end with `(truncated: the whole reply is in the run
+directory)`; `turns/` keeps the whole reply. No other cut applies to a comment
+file. The comment event gives the file's path.
+
+The changed files come from `git diff -M --numstat -z <origin/base>...<head>`. A
+rename is listed once, under its new path, as GitHub lists it. A binary file
+counts 0 and 0. Without `-z`, git prints `old => new` where the path goes.
+
+A branch run has no checks. Its checks step logs `no checks: the run has no pull
+request` at once, and waits no `--checks-settle`.
+
+Whether it merges comes from `git merge-tree --write-tree --no-messages
+<origin/base> <pushed>` after a fetch of the base: exit 0 merges cleanly; exit 1
+with a tree ID on stdout's first line conflicts; anything else stops the run with
+git's error. git 2.56.1 exits 1 with nothing on stdout for a commit it cannot
+read, and 128 for two branches with no common history, both measured on
+2026-12-17. There is no wait.
+
+A branch run never calls `gh`.
+
+In a branch run, no prompt names `gh` or says the run has a pull request. The
+fixed part of every worker's prompt says there is none and forbids opening one,
+and still forbids every outward action. The reviewer's prompt names the branch
+and the base, and quotes the title from the lead's `done` and `description.md`
+under `## The description`; the merge commit carries that title. The lead's fix
+offers the description's correction and quotes the description as it stands. A
+`pr` run's prompts are unchanged, except that `done: no title` replaces
+`done: no PR title` in every run, because `internal/status` does not know how a
+run publishes.
+
+kingpin chooses the way when it creates the run, from origin. It is on GitHub
+when either form of origin's URL, `git config --get remote.origin.url` or
+`git remote get-url origin` with `insteadOf` applied, names `github.com`, or a
+host that gh has an account for. An ssh form's host (the scp-like
+`[user@]host:path`, or a URL whose scheme is `ssh`, `git+ssh` or `ssh+git`) is
+read as gh reads it: kingpin runs `ssh -G -- <host>`, takes its `hostname` line,
+and folds `ssh.github.com` into `github.com`, so an ssh host alias counts as the
+host it names. With no `ssh` on `PATH`, a failing `ssh`, or no `hostname` line,
+the URL's own host is used, and `ssh.github.com` still folds. It decides from
+origin alone and never asks `gh repo view`, which answers about whichever of the
+checkout's remotes gh picks: with origin on another host and a second remote on
+`github.com`, gh 2.107.0 printed the second remote's repository (measured
+2026-12-17). When origin is on GitHub and gh cannot read the repository (another
+account, an expired token, an organization's SSO), `ship` and `review` stop
+with gh's own error from `gh repo view`, before a run is created; they do not
+fall back to a branch run. It asks gh only when gh is on `PATH`, never about
+`github.com` and never about an origin that names no host, such as a path, and
+asks a host by `auth status --hostname <host> --json hosts`, with the evidence
+in `HasAccount`'s comment. When gh is there but answers with no such JSON, the
+run is refused, naming `--publish`; with `--publish pr` it is not refused, because
+kingpin takes the person's word and makes a pr run. Any other origin gives a
+branch run, and no origin is refused with "this repository has no origin:
+kingpin pushes the run's branch to origin, and runs without a remote are not
+built yet". With no gh on `PATH`, an origin on a host other than `github.com`
+still gives a branch run, but its reason, the refusal of `--publish pr` and the
+refusal of `kingpin review` say that gh was not there to ask about the host, and
+name `gh auth login --hostname <host>`, where `<host>` is origin's host as
+resolved above; an origin with no host reads as not on GitHub.
+
+`--publish pr|branch` on `ship` chooses instead. `--publish branch` calls gh for
+nothing; `--publish pr` with an origin not on GitHub is a usage error naming
+origin's URL. An origin on `github.com` with no gh on `PATH` is refused, naming
+both ways out: install and sign in with gh, or use `--publish branch`. `resume`
+uses the way the run recorded, and a run with no `publish` is a pr run.
+
+A branch run takes a local issue only. Its base is `--base`, or origin's HEAD
+(`git ls-remote --symref origin HEAD`, which answered `ref: refs/heads/trunk` in
+a clone with no `origin/HEAD`, measured 2026-12-17), and it is refused with no
+HEAD, naming `--base`. kingpin tries `git merge-tree --write-tree HEAD HEAD` as
+it creates a branch run, and refuses with git's version and git's error when it
+fails: merge-tree's `--write-tree` came in git 2.38 per git's release notes, not
+measured here, and a HEAD that names no commit fails the same probe (git 2.56.1
+on 2026-12-17 printed `merge-tree: HEAD - not something we can merge`, exit 1).
+`kingpin review` is refused when origin is not on GitHub; when
+gh fails to answer, the error names `gh auth status --hostname <host>`. The
+banner says which way the run publishes, and why.
+
+kingpin records and shows origin's URL with its credentials removed: all of an
+http(s) URL's userinfo, which can be a token on its own, and another scheme's
+password. So a token in origin's URL reaches no banner, error, run file or
+prompt.
 
 ### Reviewing an existing PR: `kingpin review <pr>`
 

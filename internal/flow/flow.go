@@ -124,6 +124,34 @@ type Git interface {
 	FileAt(ctx context.Context, ref, path string) (string, error)
 	// Change returns what the branch's own commits changed from commit from to commit to.
 	Change(ctx context.Context, from, to string) (git.Change, error)
+	// MergeTree merges head into base without touching a checkout and returns
+	// the resulting tree and whether the merge is clean. A conflict is not an
+	// error: it returns the conflicted tree with clean false. Any other failure
+	// is an *Error carrying git's stderr, including exit 128 (no common history)
+	// and exit 1 with nothing on stdout. Exit 1 alone does not mean a conflict:
+	// git's manual says a failed command exits with something other than 0 or 1,
+	// but git 2.56.1 exits 1, with nothing on stdout, for a commit it cannot read
+	// (`merge-tree: nosuch - not something we can merge`).
+	MergeTree(ctx context.Context, base, head string) (tree string, clean bool, err error)
+	// DiffFiles returns the files changed between base and head, as git diff -M
+	// --numstat -z reports them. A renamed file is listed once, under its new
+	// path, and a binary file is listed with 0 and 0. Without -z git prints
+	// `old => new` where the path goes.
+	DiffFiles(ctx context.Context, base, head string) ([]review.File, error)
+	// RemoteSHA returns the commit origin's branch points at, or "" when
+	// origin has no such branch.
+	RemoteSHA(ctx context.Context, branch string) (string, error)
+	// CommitTree creates a commit with tree as its tree, parents in the given
+	// order, and message as its message. The author and committer are the ones
+	// git uses in this repository. It returns the new commit's ID.
+	CommitTree(ctx context.Context, tree, message string, parents ...string) (string, error)
+	// PushCommit pushes commit to origin's branch by name. It never forces: git
+	// rejects anything that is not a fast-forward.
+	PushCommit(ctx context.Context, commit, branch string) error
+	// DeleteRemoteBranch deletes origin's branch only while it is at commit at:
+	// the push carries --force-with-lease, so git rejects it (`stale info`) when
+	// the branch is at another commit.
+	DeleteRemoteBranch(ctx context.Context, branch, at string) error
 }
 
 // Deps is what a loop runs against. Tests replace every field.
@@ -470,13 +498,25 @@ func WhyWorktreeStays(ctx context.Context, st *run.State, d Deps) string {
 }
 
 // ClosePRNote tells a person how to close the PR of a ship run they
-// canceled. kingpin leaves the PR open, since a person may cancel a run to
-// finish its PR by hand. A review run's PR was there before the run, so it
-// gets no note, and neither does a run with no PR. Call it after
+// canceled, or how to delete the branch on origin of a ship run with no pull
+// request. kingpin leaves it there, since a person may cancel a run to finish
+// it by hand. A review run's PR or branch was there before the run, so it
+// gets no note; neither does a branch run with nothing on origin, nor one
+// that recorded its merge, even when its branch is still on origin: the
+// merge's own message named the command that deletes it then. Call it after
 // RemoveWorktreeIfDone: while the worktree stays, so does the branch checked
 // out in it, which gh pr close --delete-branch would fail to delete.
 func ClosePRNote(st *run.State) string {
-	if st.Kind == run.KindReview || st.PR == nil || st.PR.URL == "" {
+	if st.Kind == run.KindReview {
+		return ""
+	}
+	if st.NoPR() {
+		if st.Pushed == "" || st.Merged != nil {
+			return ""
+		}
+		return fmt.Sprintf("the branch %s stays on origin; to delete it: git push origin --delete %s", st.Branch, st.Branch)
+	}
+	if st.PR == nil || st.PR.URL == "" {
 		return ""
 	}
 	if _, err := os.Stat(st.Worktree); st.Worktree != "" && err == nil {

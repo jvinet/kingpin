@@ -394,6 +394,9 @@ type Context struct {
 	// after a ready verdict, so that a change the request asks for is stated
 	// there.
 	Request bool
+	// NoPR: the run has no pull request, so its branch is named in place of
+	// the pull request.
+	NoPR bool
 }
 
 // Check validates a reviewer's reply. Problems reject it (the reviewer is
@@ -477,9 +480,12 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 	}
 	for path, n := range covered {
 		if !inPR[path] {
-			if c.Change {
+			switch {
+			case c.Change:
 				w("coverage lists %s, which the change does not touch", path)
-			} else {
+			case c.NoPR:
+				w("coverage lists %s, which the branch does not change", path)
+			default:
 				w("coverage lists %s, which the PR does not change", path)
 			}
 		} else if n != perPath[path] {

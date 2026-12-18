@@ -541,7 +541,7 @@ func (l *Loop) takeover(ctx context.Context, role, purpose string) string {
 	}
 	l.event(harness.Event{Kind: KindTakeover, Role: role, Text: "back from the takeover"})
 	l.forgetNotified()
-	return takeoverPrompt(purpose)
+	return takeoverPrompt(purpose, l.st.NoPR())
 }
 
 func firstLine(s string) string {

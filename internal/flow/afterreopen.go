@@ -29,8 +29,12 @@ func (l *Loop) changeSince(ctx context.Context, round int) *scope {
 	}
 	s, why := l.scopeSince(ctx, *ready)
 	if why != "" {
-		l.warn("review round %d covers the whole pull request, not only the change since round %d's review found it ready: %s",
-			round, ready.Round, why)
+		whole := "pull request"
+		if l.st.NoPR() {
+			whole = "branch"
+		}
+		l.warn("review round %d covers the whole %s, not only the change since round %d's review found it ready: %s",
+			round, whole, ready.Round, why)
 		return nil
 	}
 	return s

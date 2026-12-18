@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -61,13 +62,17 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 		"page/typed":  func(a *App) { press(a, "i"); typeIn(a, strings.Repeat("y", 300)) },
 		"page/read":   func(a *App) { press(a, "i", "esc") },
 		"page/review": func(a *App) { press(a, "i", "enter", "enter") },
+		"merge/refused": func(a *App) {
+			s := "origin's kingpin/123-fix-login-redirect-loop is at aaaaaaaaaa, and round 2's review read bbbbbbbbbb: kingpin merges only the code a review found ready. git push --force-with-lease=refs/heads/kingpin/123-fix-login-redirect-loop:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa origin bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:refs/heads/kingpin/123-fix-login-redirect-loop puts it back"
+			a.Update(mergedMsg{err: errors.New(s + "\n" + strings.Repeat("second line of the refusal ", 8))})
+		},
 	}
 	// The states that open on another run than f's: a question set's text
 	// needs a run whose lead asked, after a long reply, and the question
 	// page one that waits on the answers.
 	reply := strings.Repeat("a long reply, ", 60)
 	answered := newFixture(t).askingAfter(reply).answered(run.Answer{Answer: "b"}, run.Answer{Answer: strings.Repeat("in my own words, ", 30)})
-	on := map[string]*fixture{"questions": answered, "answers": answered}
+	on := map[string]*fixture{"questions": answered, "answers": answered, "merge/refused": branchMergeFixture(t)}
 	asking := newFixture(t).askingAfter(reply)
 	for name := range states {
 		if strings.HasPrefix(name, "page") {
@@ -493,5 +498,67 @@ func TestTheSpinnerIsNeverDimmed(t *testing.T) {
 		if s := sgrBefore(row, "lead> "); !strings.Contains(s, c.prompt) {
 			t.Errorf("%s: the prompt is drawn in %q, want %q:\n%q", c.name, s, c.prompt, row)
 		}
+	}
+}
+
+// A branch run's header shows the issue before the branch is on origin, and
+// the branch on origin after, keeping six rows.
+func TestBranchRunHeader(t *testing.T) {
+	f := newFixture(t).shipRun()
+	f.st.Publish = run.PublishBranch
+	f.st.PR = nil
+	f.st.Pushed = ""
+	f.save()
+	before := f.app(true, 160, 40).sizeHeader()
+	if len(before) != 6 {
+		t.Fatalf("%d header rows, want 6", len(before))
+	}
+	if got := ansi.Strip(before[1]); !strings.HasPrefix(got, "Issue:") || !strings.Contains(got, "#123 Fix the login · round 2: ready-to-merge") {
+		t.Errorf("unpublished branch header row: %q", got)
+	}
+	f.st.Pushed = "abc1234567"
+	f.save()
+	after := f.app(true, 160, 40).sizeHeader()
+	if len(after) != 6 {
+		t.Fatalf("%d header rows, want 6", len(after))
+	}
+	got := ansi.Strip(after[1])
+	if !strings.HasPrefix(got, "Branch:") || !strings.Contains(got, "kingpin/123-fix-login on origin · round 2: ready-to-merge, 0 blocking") {
+		t.Errorf("published branch header row: %q", got)
+	}
+}
+
+// The header shows a PR's number with no issue, and a local issue with no PR,
+// including a branch run before its push.
+func TestTheHeaderWithoutAPRNumberOrWithALocalIssue(t *testing.T) {
+	f := newFixture(t).shipRun()
+	f.st.Issue = nil
+	f.save()
+	if got := ansi.Strip(f.app(true, 160, 40).sizeHeader()[1]); got != "PR:       #9 · round 2: ready-to-merge, 0 blocking" {
+		t.Errorf("a PR with no issue: %q", got)
+	}
+	for _, c := range []struct {
+		name string
+		mod  func(*run.State)
+	}{
+		{"pr run with a local issue", func(st *run.State) {
+			st.PR = nil
+			st.Issue = &run.Issue{Title: "Do X", Local: true}
+		}},
+		{"branch run before its push", func(st *run.State) {
+			st.Publish = run.PublishBranch
+			st.PR = nil
+			st.Pushed = ""
+			st.Issue = &run.Issue{Title: "Do X", Local: true}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newFixture(t).running()
+			c.mod(h.st)
+			h.save()
+			if got := ansi.Strip(h.app(true, 160, 40).sizeHeader()[1]); got != "Issue:    Do X (local)" {
+				t.Errorf("header row = %q, want Issue:    Do X (local)", got)
+			}
+		})
 	}
 }

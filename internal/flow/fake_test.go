@@ -77,10 +77,71 @@ type fakeRepo struct {
 	// ancestorErr makes IsAncestor fail when a is ancestorErrFor.
 	ancestorErrFor string
 	ancestorErr    error
+	// conflict: the branch conflicts with origin's base branch until its
+	// head holds a merge of it.
+	conflict bool
+	// mergeTrees records each MergeTree call as "base head"; mergeTreeErr
+	// makes it fail.
+	mergeTrees   []string
+	mergeTreeErr error
+	// diffFiles is what DiffFiles returns; diffs records each call as "base
+	// head"; diffErr makes DiffFiles fail.
+	diffFiles []review.File
+	diffs     []string
+	diffErr   error
+	// resolveErr makes Resolve("origin/main") fail; resolveEmpty makes it
+	// return no commit and no error. resolveRefErr makes Resolve fail while
+	// ref is resolveRefErrFor.
+	resolveErr       error
+	resolveEmpty     bool
+	resolveRefErrFor string
+	resolveRefErr    error
+	// fetchErr makes Fetch fail; branchFetchErr makes Fetch(branch) fail and
+	// leaves main's fetch alone.
+	fetchErr       error
+	branchFetchErr error
+	// lacking makes Resolve fail for that commit while it is set; a fetch of
+	// the branch clears it and counts branchFetches.
+	lacking       string
+	branchFetches int
+	// parents records the parents each commit made by CommitTree has, and
+	// commitTrees records each CommitTree call; commitTreeErr makes it fail.
+	parents       map[string][]string
+	commitTrees   []commitTreeCall
+	commitTreeErr error
+	// remoteSHAs records each RemoteSHA call; remoteSHAErr makes it fail.
+	remoteSHAs   []string
+	remoteSHAErr error
+	// pushCommits records each PushCommit call; onPushCommit runs first,
+	// outside the lock, as a pre-receive hook would; pushCommitErr makes it
+	// fail.
+	pushCommits   []pushCommitCall
+	onPushCommit  func()
+	pushCommitErr error
+	// deletes records each DeleteRemoteBranch call; deleteRemoteErr makes it
+	// fail.
+	deletes         []deleteRemoteCall
+	deleteRemoteErr error
+}
+
+type commitTreeCall struct {
+	tree, msg string
+	parents   []string
+}
+
+type pushCommitCall struct {
+	commit, branch string
+}
+
+type deleteRemoteCall struct {
+	branch, at string
 }
 
 func newFakeRepo(branch string) *fakeRepo {
-	return &fakeRepo{base: sha("base"), branch: branch, remote: map[string]string{}, pushedAt: map[string]time.Time{}}
+	return &fakeRepo{
+		base: sha("base"), branch: branch, remote: map[string]string{}, pushedAt: map[string]time.Time{},
+		diffFiles: []review.File{{Path: "a.go", Additions: 3}, {Path: "b.go", Additions: 1}},
+	}
 }
 
 func (r *fakeRepo) headLocked() string {
@@ -101,10 +162,21 @@ func (r *fakeRepo) originLocked() string {
 func (r *fakeRepo) Fetch(_ context.Context, branch string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.fetchErr != nil {
+		return r.fetchErr
+	}
 	if branch == "main" {
 		r.fetched = r.originLocked()
 		r.baseHistory = append(r.baseHistory, r.fetched)
+		r.baseHistory = append(r.baseHistory, r.parents[r.fetched]...)
 		r.fetches++
+	}
+	if branch == r.branch {
+		if r.branchFetchErr != nil {
+			return r.branchFetchErr
+		}
+		r.lacking = ""
+		r.branchFetches++
 	}
 	return nil
 }
@@ -112,7 +184,19 @@ func (r *fakeRepo) Fetch(_ context.Context, branch string) error {
 func (r *fakeRepo) Resolve(_ context.Context, ref string) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.lacking != "" && ref == r.lacking {
+		return "", fmt.Errorf("unknown revision %s", ref)
+	}
+	if r.resolveRefErrFor != "" && ref == r.resolveRefErrFor && r.resolveRefErr != nil {
+		return "", r.resolveRefErr
+	}
 	if ref == "origin/main" {
+		if r.resolveErr != nil {
+			return "", r.resolveErr
+		}
+		if r.resolveEmpty {
+			return "", nil
+		}
 		if r.fetched != "" {
 			return r.fetched, nil
 		}
@@ -265,6 +349,104 @@ func (r *fakeRepo) holdsLocked(at, a string) bool {
 		}
 	}
 	return false
+}
+
+// MergeTree merges head into base: clean unless the repo conflicts with the
+// base branch and head does not hold base yet.
+func (r *fakeRepo) MergeTree(_ context.Context, base, head string) (string, bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.mergeTrees = append(r.mergeTrees, base+" "+head)
+	if r.mergeTreeErr != nil {
+		return "", false, r.mergeTreeErr
+	}
+	tree := sha("tree " + base + " " + head)
+	if r.conflict && !r.holdsLocked(head, base) {
+		return tree, false, nil
+	}
+	return tree, true, nil
+}
+
+// DiffFiles returns the files changed between base and head.
+func (r *fakeRepo) DiffFiles(_ context.Context, base, head string) ([]review.File, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.diffs = append(r.diffs, base+" "+head)
+	if r.diffErr != nil {
+		return nil, r.diffErr
+	}
+	return append([]review.File(nil), r.diffFiles...), nil
+}
+
+// RemoteSHA returns origin's branch head, or "" when origin has no such
+// branch.
+func (r *fakeRepo) RemoteSHA(_ context.Context, branch string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.remoteSHAs = append(r.remoteSHAs, branch)
+	if r.remoteSHAErr != nil {
+		return "", r.remoteSHAErr
+	}
+	return r.remote[branch], nil
+}
+
+// CommitTree records a merge commit made from tree with parents.
+func (r *fakeRepo) CommitTree(_ context.Context, tree, message string, parents ...string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := sha("commit " + tree + " " + strings.Join(parents, " "))
+	ps := append([]string(nil), parents...)
+	r.commitTrees = append(r.commitTrees, commitTreeCall{tree: tree, msg: message, parents: ps})
+	if r.commitTreeErr != nil {
+		return "", r.commitTreeErr
+	}
+	if r.parents == nil {
+		r.parents = map[string][]string{}
+	}
+	r.parents[c] = ps
+	return c, nil
+}
+
+// PushCommit pushes commit to origin's branch, rejecting a base branch that
+// moved since the commit's first parent was fetched.
+func (r *fakeRepo) PushCommit(_ context.Context, commit, branch string) error {
+	r.mu.Lock()
+	r.pushCommits = append(r.pushCommits, pushCommitCall{commit: commit, branch: branch})
+	hook := r.onPushCommit
+	r.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pushCommitErr != nil {
+		return r.pushCommitErr
+	}
+	if branch == "main" {
+		ps := r.parents[commit]
+		if len(ps) == 0 || ps[0] != r.originLocked() {
+			return fmt.Errorf("! [remote rejected] %s -> main (incorrect old value provided)", short(commit))
+		}
+		r.origin = commit
+		return nil
+	}
+	r.remote[branch] = commit
+	return nil
+}
+
+// DeleteRemoteBranch deletes origin's branch while it is at at.
+func (r *fakeRepo) DeleteRemoteBranch(_ context.Context, branch, at string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.deletes = append(r.deletes, deleteRemoteCall{branch: branch, at: at})
+	if r.deleteRemoteErr != nil {
+		return r.deleteRemoteErr
+	}
+	if r.remote[branch] != at {
+		return fmt.Errorf("git push --delete %s: stale info", branch)
+	}
+	delete(r.remote, branch)
+	return nil
 }
 
 // mergeOrigin commits a merge of the fetched base branch, once.
@@ -422,6 +604,8 @@ type fakeGH struct {
 	reads   int // reads of a PR
 	// onRead, when set, changes what a read of a PR answers.
 	onRead func(c *github.PR)
+	// prErr makes PR fail.
+	prErr error
 }
 
 // mergeCall is one call of Merge.
@@ -466,6 +650,9 @@ func (g *fakeGH) livePR(p *github.PR) github.PR {
 func (g *fakeGH) PR(_ context.Context, n int) (github.PR, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.prErr != nil {
+		return github.PR{}, g.prErr
+	}
 	for _, p := range g.prs {
 		if p.Number == n {
 			return g.livePR(p), nil
@@ -638,6 +825,9 @@ type world struct {
 	// notifyErr, when set, is what Notify returns once, as a failing notify
 	// command's first failure.
 	notifyErr error
+	// noGH leaves GitHub nil in deps(), so any GitHub call from a branch run
+	// panics in the test.
+	noGH bool
 	// turnCost is what every finished turn costs. spent lists, per role, the
 	// SessionCostUSD that each of its sessions was opened with, one per turn.
 	turnCost float64
@@ -665,8 +855,12 @@ func newWorld(t *testing.T) *world {
 }
 
 func (w *world) deps() Deps {
+	var gh GitHub = w.gh
+	if w.noGH {
+		gh = nil
+	}
 	return Deps{
-		GitHub: w.gh,
+		GitHub: gh,
 		Git:    func(string) Git { return w.repo },
 		RemoveWorktree: func(_ context.Context, _, path string) error {
 			w.mu.Lock()
@@ -779,6 +973,14 @@ func withSidekick(st *run.State) {
 	st.Bindings.Sidekick = &profile.Binding{Name: "side", Profile: harness.Profile{Harness: "hax", Model: "m"}}
 }
 
+// branchRun makes st a run with no pull request.
+func branchRun(st *run.State) {
+	st.Publish = run.PublishBranch
+	st.Slug = ""
+	st.Origin = "ssh://git@example.org/r.git"
+	st.Issue = &run.Issue{Title: "Do X", Local: true}
+}
+
 // loop runs a loop on the run until it stops, ends or crashes.
 func (w *world) loop(ctx context.Context, d *run.Dir) (crashed string, err error) {
 	w.t.Helper()
@@ -800,6 +1002,21 @@ func (w *world) loop(ctx context.Context, d *run.Dir) (crashed string, err error
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Hour)
 	defer cancel()
 	return "", l.Run(ctx)
+}
+
+// merge runs a merge until it finishes or panics at a crash point.
+func (w *world) merge(ctx context.Context, d *run.Dir, st *run.State) (said, crashed string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			cp, ok := r.(crashPanic)
+			if !ok {
+				panic(r)
+			}
+			crashed = cp.point
+		}
+	}()
+	said, err = Merge(ctx, d, st, w.deps())
+	return said, crashed, err
 }
 
 func (w *world) state(d *run.Dir) *run.State {

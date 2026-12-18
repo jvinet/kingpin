@@ -2,6 +2,7 @@ package flow
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -176,7 +177,7 @@ func TestReopenFixesThePickedFindings(t *testing.T) {
 		for _, want := range []string{
 			"picked these\nfindings for you to fix, though they do not block (--block-on med):\n\n- R2-F1 [low] `a.go:5`",
 			"The person left these findings as they are. Do not fix them:\n\n- R2-F2 [nit] `b.go:1`",
-			review.PickedFixRules("origin/main", &review.Ready{Round: 2, Commit: readyCommit}),
+			review.PickedFixRules("origin/main", &review.Ready{Round: 2, Commit: readyCommit}, false),
 			"one entry for each finding the person picked",
 		} {
 			if !strings.Contains(fix, want) {
@@ -318,4 +319,28 @@ func TestReopenRefuses(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A pr run's reopen refuses a missing PR pointer and wraps a failed PR read.
+func TestReopenPRGuards(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		st.PR = nil
+		_, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), "")
+		want := "run " + st.Handle() + " has no pull request"
+		if err == nil || err.Error() != want {
+			t.Errorf("Reopen with no PR = %v, want %q", err, want)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		w.gh.prErr = errors.New("gh read boom")
+		_, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), "")
+		want := "reading " + st.PR.URL + ": gh read boom"
+		if err == nil || err.Error() != want {
+			t.Errorf("Reopen with a failed PR read = %v, want %q", err, want)
+		}
+	})
 }

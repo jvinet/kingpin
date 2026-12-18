@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"io/fs"
 	"math"
 	"os"
 	"os/exec"
@@ -25,6 +26,10 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeGH(os.Args[1:]))
 	case "notify":
 		os.Exit(fakeNotify(os.Args[1:]))
+	case "ssh":
+		os.Exit(fakeSSH(os.Args[1:]))
+	case "git":
+		os.Exit(fakeGit(os.Args[1:]))
 	}
 	// Every fake is this binary. Under -race, a process that exits with status
 	// 0 first sleeps 1s for the race detector (atexit_sleep_ms), and those
@@ -38,8 +43,8 @@ type env struct {
 	primary, origin, state, fakes, bin string
 }
 
-// newEnv makes a repository with a bare origin, puts the fake claude, gh and
-// notify command on PATH, points kingpin's state and config at empty
+// newEnv makes a repository with a bare origin, puts the fake claude, gh,
+// notify and ssh commands on PATH, points kingpin's state and config at empty
 // directories, and runs the test from the primary checkout.
 func newEnv(t *testing.T) *env {
 	t.Helper()
@@ -66,7 +71,7 @@ func newEnv(t *testing.T) *env {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"claude", "gh", "notify"} {
+	for _, name := range []string{"claude", "gh", "notify", "ssh"} {
 		if err := os.Symlink(self, filepath.Join(bin, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -74,6 +79,8 @@ func newEnv(t *testing.T) *env {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	sh(t, base, "git", "init", "--quiet", "--bare", "-b", "main", e.origin)
 	sh(t, base, "git", "clone", "--quiet", e.origin, e.primary)
+	sh(t, e.primary, "git", "config", "remote.origin.url", "https://github.com/o/r.git")
+	sh(t, e.primary, "git", "config", "url."+e.origin+".insteadOf", "https://github.com/o/r.git")
 	if err := os.WriteFile(filepath.Join(e.primary, "README.md"), []byte("# r\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +89,13 @@ func newEnv(t *testing.T) *env {
 	sh(t, e.primary, "git", "push", "--quiet", "origin", "main")
 	t.Chdir(e.primary)
 	return e
+}
+
+// branchOrigin makes origin the bare repository by path, not on GitHub.
+func branchOrigin(t *testing.T, e *env) {
+	t.Helper()
+	sh(t, e.primary, "git", "config", "--unset", "url."+e.origin+".insteadOf")
+	sh(t, e.primary, "git", "config", "remote.origin.url", e.origin)
 }
 
 func sh(t *testing.T, dir string, name string, args ...string) string {
@@ -252,6 +266,36 @@ func TestShipALocalIssueToReady(t *testing.T) {
 		t.Errorf("watch (exit %d):\n%s", code, out)
 	}
 	_ = dir
+}
+
+// An origin ssh alias that ssh -G resolves to github.com is a pr run end to
+// end.
+func TestShipAnSSHHostAliasToReady(t *testing.T) {
+	e := newEnv(t)
+	const alias = "git@github-work:o/r.git"
+	sh(t, e.primary, "git", "config", "--unset", "url."+e.origin+".insteadOf")
+	sh(t, e.primary, "git", "config", "remote.origin.url", alias)
+	sh(t, e.primary, "git", "config", "url."+e.origin+".insteadOf", alias)
+	if err := os.WriteFile(filepath.Join(e.fakes, "ssh-hosts"), []byte("github-work github.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	issue := filepath.Join(t.TempDir(), "issue.md")
+	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet", "--checks-settle", "5s")
+	if code != 0 {
+		claudeLog, _ := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
+		ghLog, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Fatalf("exit %d:\n%s\nclaude calls:\n%s\ngh calls:\n%s", code, out, claudeLog, ghLog)
+	}
+	_, st := onlyRun(t)
+	if st.NoPR() || st.PR == nil || st.Publish != run.PublishPR {
+		t.Errorf("run is publish %q, NoPR %v, PR %+v; want a pr run", st.Publish, st.NoPR(), st.PR)
+	}
+	if want := "opens a pull request on GitHub: origin (" + alias + ") is on GitHub\n"; !strings.Contains(out, want) {
+		t.Errorf("the banner lacks %q:\n%s", want, out)
+	}
 }
 
 func loadGHFrom(t *testing.T, e *env) *ghState {
@@ -533,5 +577,157 @@ func TestCancelAfterThePROpened(t *testing.T) {
 	}
 	if !hasBranch(e.origin, "kingpin/pr") {
 		t.Error("origin's branch is gone")
+	}
+}
+
+// A run with no pull request goes through the whole CLI to a ready verdict:
+// the branch is on origin, the description and the review comment are in the
+// run directory, no gh is called, and what ship, status and watch print names
+// the branch and no pull request.
+func TestShipABranchRunToReady(t *testing.T) {
+	e := newEnv(t)
+	branchOrigin(t, e)
+	issue := filepath.Join(t.TempDir(), "issue.md")
+	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 0 {
+		claudeLog, _ := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
+		t.Fatalf("ship: exit %d:\n%s\nclaude calls:\n%s", code, out, claudeLog)
+	}
+	dir, st := onlyRun(t)
+	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Errorf("a branch run on a path origin called gh:\n%s", b)
+	}
+	if got := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "refs/heads/"+st.Branch); got != st.Reviewed {
+		t.Errorf("origin's branch is at %q, want the reviewed commit %q", got, st.Reviewed)
+	}
+	desc, err := os.ReadFile(dir.File(run.DescriptionFile))
+	if err != nil {
+		t.Fatalf("description.md: %v", err)
+	}
+	if !strings.Contains(string(desc), "Add the feature") {
+		t.Errorf("description.md lacks the issue title:\n%s", desc)
+	}
+	comments, err := filepath.Glob(dir.File("rounds", "1", "comments", "*.md"))
+	if err != nil || len(comments) == 0 {
+		t.Fatalf("no review comment file: %v, %v", comments, err)
+	}
+	comment, err := os.ReadFile(comments[0])
+	if err != nil || !review.HasMarker(string(comment), st.ID, 1, review.KindReview) {
+		t.Errorf("round 1's comment file = %v, %v; want the review's marker", comment, err)
+	}
+	banner := "  publishes the branch to origin, with no pull request: origin (" + e.origin + ") is not on GitHub\n"
+	if !strings.Contains(out, banner) {
+		t.Errorf("ship output lacks the banner %q:\n%s", banner, out)
+	}
+	if want := "ready to merge: " + st.Branch + " on origin, round 1"; !strings.Contains(out, want) {
+		t.Errorf("ship output lacks %q:\n%s", want, out)
+	}
+
+	statusCode, statusOut := kingpin(t, "status", "--run", st.Code)
+	if statusCode != 0 {
+		t.Fatalf("status: exit %d:\n%s", statusCode, statusOut)
+	}
+	if want := "none: the run publishes " + st.Branch + " to origin (" + e.origin + ")"; !strings.Contains(statusOut, want) {
+		t.Errorf("status lacks %q:\n%s", want, statusOut)
+	}
+	descPath := dir.File(run.DescriptionFile)
+	descRow := false
+	for _, line := range strings.Split(statusOut, "\n") {
+		if strings.HasPrefix(line, "description") && strings.Contains(line, descPath) {
+			descRow = true
+		}
+	}
+	if !descRow {
+		t.Errorf("status lacks a description row naming %s:\n%s", descPath, statusOut)
+	}
+
+	watchCode, watchOut := kingpin(t, "watch", "--run", st.Code, "--plain", "--no-follow")
+	if watchCode != 0 {
+		t.Fatalf("watch: exit %d:\n%s", watchCode, watchOut)
+	}
+	for name, text := range map[string]string{"ship": out, "status": statusOut, "watch": watchOut} {
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, "gh ") {
+				t.Errorf("%s output names gh: %q", name, line)
+			}
+			if strings.Contains(line, "pull request") && !strings.Contains(line, "no pull request") {
+				t.Errorf("%s output names a pull request outside the banner: %q", name, line)
+			}
+		}
+	}
+}
+
+// A branch run whose origin URL carries credentials records and shows the
+// URL without them, and the token reaches no output, run file or prompt.
+func TestOriginsCredentialsAreNotRecorded(t *testing.T) {
+	e := newEnv(t)
+	const tok = "https://oauth2:glpat-SECRET@gitlab.example.com/acme/x.git"
+	const redacted = "https://gitlab.example.com/acme/x.git"
+	const secret = "glpat-SECRET"
+	sh(t, e.primary, "git", "config", "--unset", "url."+e.origin+".insteadOf")
+	sh(t, e.primary, "git", "config", "remote.origin.url", tok)
+	sh(t, e.primary, "git", "config", "url."+e.origin+".insteadOf", tok)
+	issue := filepath.Join(t.TempDir(), "issue.md")
+	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 0 {
+		claudeLog, _ := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
+		t.Fatalf("ship: exit %d:\n%s\nclaude calls:\n%s", code, out, claudeLog)
+	}
+	dir, st := onlyRun(t)
+	if st.Origin != redacted {
+		t.Errorf("run.json origin = %q, want %q", st.Origin, redacted)
+	}
+	if !strings.Contains(out, "origin ("+redacted+") is not on GitHub") {
+		t.Errorf("ship output lacks the redacted origin %q:\n%s", redacted, out)
+	}
+	if strings.Contains(out, secret) {
+		t.Errorf("ship output holds the secret:\n%s", out)
+	}
+
+	statusCode, statusOut := kingpin(t, "status", "--run", st.Code)
+	if statusCode != 0 {
+		t.Fatalf("status: exit %d:\n%s", statusCode, statusOut)
+	}
+	if strings.Contains(statusOut, secret) {
+		t.Errorf("status output holds the secret:\n%s", statusOut)
+	}
+	watchCode, watchOut := kingpin(t, "watch", "--run", st.Code, "--plain", "--no-follow")
+	if watchCode != 0 {
+		t.Fatalf("watch: exit %d:\n%s", watchCode, watchOut)
+	}
+	if strings.Contains(watchOut, secret) {
+		t.Errorf("watch output holds the secret:\n%s", watchOut)
+	}
+	if err := filepath.WalkDir(dir.Path, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(string(b), secret) {
+			t.Errorf("run file %s holds the secret", path)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	claudeLog, err := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(claudeLog), secret) {
+		t.Errorf("claude.log holds the secret")
 	}
 }

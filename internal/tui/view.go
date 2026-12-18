@@ -326,26 +326,33 @@ func (a *App) infoLines(w int) []string {
 		return a.st.label.Render(fmt.Sprintf("%-9s", k+":")) + " " + ansi.Truncate(v, room, "…")
 	}
 	val := a.st.value.Render
+	branchOnOrigin := st.NoPR() && st.Pushed != ""
 	what := ""
-	switch {
-	case st.PR != nil && st.Issue != nil && !st.Issue.Local:
-		what = val(fmt.Sprintf("#%d, for issue #%d", st.PR.Number, st.Issue.Number))
-	case st.PR != nil:
-		what = val(fmt.Sprintf("#%d", st.PR.Number))
-	case st.Issue != nil && st.Issue.Local:
-		what = val(safe(st.Issue.Title) + " (local)")
-	case st.Issue != nil:
-		what = val(fmt.Sprintf("#%d %s", st.Issue.Number, safe(st.Issue.Title)))
+	if branchOnOrigin {
+		what = val(st.Branch + " on origin")
+	} else {
+		switch {
+		case st.PR != nil && st.Issue != nil && !st.Issue.Local:
+			what = val(fmt.Sprintf("#%d, for issue #%d", st.PR.Number, st.Issue.Number))
+		case st.PR != nil:
+			what = val(fmt.Sprintf("#%d", st.PR.Number))
+		case st.Issue != nil && st.Issue.Local:
+			what = val(safe(st.Issue.Title) + " (local)")
+		case st.Issue != nil:
+			what = val(fmt.Sprintf("#%d %s", st.Issue.Number, safe(st.Issue.Title)))
+		}
 	}
 	if v := a.verdict(); v != "" {
-		// A review is of the pull request, so its verdict goes on its row.
+		// A review is of the pull request or branch, so its verdict goes on its row.
 		if what != "" {
 			what += a.st.muted.Render(" · ")
 		}
 		what += v
 	}
 	label := "Issue"
-	if st.PR != nil {
+	if branchOnOrigin {
+		label = "Branch"
+	} else if st.PR != nil {
 		label = "PR"
 	}
 	var bound []string
@@ -527,7 +534,7 @@ func helpPanel(foreground bool) chrome.HelpPanel {
 		run = slices.Insert(run, 3,
 			chrome.HelpEntry{Key: "<:>takeover", Desc: "Open a session"},
 			chrome.HelpEntry{Key: "<:>fix", Desc: "Fix after ready"},
-			chrome.HelpEntry{Key: "<:>merge", Desc: "Merge the PR"},
+			chrome.HelpEntry{Key: "<:>merge", Desc: "Merge PR/branch"},
 			chrome.HelpEntry{Key: "<:>resume", Desc: "Resume the run"})
 	}
 	return chrome.HelpPanel{Sections: []chrome.HelpSection{

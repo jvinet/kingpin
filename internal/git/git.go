@@ -1,6 +1,8 @@
 // Package git is the handful of git operations kingpin performs itself: the
 // run's worktree and branch, every push, and the checks it makes on what
-// agents committed.
+// agents committed. It also does what a run with no pull request needs: it
+// reads origin's URLs and HEAD, lists the changed files, checks whether a
+// branch merges, and makes and pushes a merge commit.
 package git
 
 import (
@@ -46,6 +48,20 @@ func (r Repo) Run(ctx context.Context, args ...string) (string, error) {
 		return "", &Error{Args: args, Stderr: errb.String(), Err: err}
 	}
 	return strings.TrimSpace(out.String()), nil
+}
+
+// output runs git with args and returns its stdout untrimmed, also when git
+// fails; the error is an *Error, as Run's is.
+func (r Repo) output(ctx context.Context, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", r.Dir}, args...)...)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	// Never wait on a credential prompt or an editor.
+	cmd.Env = append(cmd.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true")
+	if err := cmd.Run(); err != nil {
+		return out.String(), &Error{Args: args, Stderr: errb.String(), Err: err}
+	}
+	return out.String(), nil
 }
 
 // Primary returns the primary checkout of the repository dir belongs to, even
@@ -442,5 +458,148 @@ func (r Repo) DeleteBranch(ctx context.Context, branch, at string) error {
 		return fmt.Errorf("the branch is at %.7s, not at %.7s, the commit that was checked", tip, at)
 	}
 	_, err = r.Run(ctx, "branch", "--quiet", "-D", branch)
+	return err
+}
+
+// OriginURLs returns origin's configured URL (git config --get
+// remote.origin.url) and effective URL (git remote get-url origin, which
+// applies url.<x>.insteadOf). When origin has no configured URL, both are "".
+func (r Repo) OriginURLs(ctx context.Context) (configured, effective string, err error) {
+	out, err := r.Run(ctx, "config", "--get", "remote.origin.url")
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return "", "", nil
+		}
+		return "", "", err
+	}
+	configured = out
+	effective, err = r.Run(ctx, "remote", "get-url", "origin")
+	if err != nil {
+		return "", "", err
+	}
+	return configured, effective, nil
+}
+
+// RemoteHead returns the branch origin's HEAD points at, or "" when origin's
+// HEAD is detached or origin has none.
+func (r Repo) RemoteHead(ctx context.Context) (string, error) {
+	out, err := r.Run(ctx, "ls-remote", "--symref", "origin", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 3 && fields[0] == "ref:" && strings.HasPrefix(fields[1], "refs/heads/") && fields[2] == "HEAD" {
+			return strings.TrimPrefix(fields[1], "refs/heads/"), nil
+		}
+	}
+	return "", nil
+}
+
+// MergeTree merges head into base without touching a checkout and returns
+// the resulting tree and whether the merge is clean. A conflict is not an
+// error: it returns the conflicted tree with clean false. Any other failure
+// is an *Error carrying git's stderr, including exit 128 (no common history)
+// and exit 1 with nothing on stdout. Exit 1 alone does not mean a conflict:
+// git's manual says a failed command exits with something other than 0 or 1,
+// but git 2.56.1 exits 1, with nothing on stdout, for a commit it cannot read
+// (`merge-tree: nosuch - not something we can merge`).
+func (r Repo) MergeTree(ctx context.Context, base, head string) (tree string, clean bool, err error) {
+	out, err := r.output(ctx, "merge-tree", "--write-tree", "--no-messages", base, head)
+	first, _, _ := strings.Cut(out, "\n")
+	first = strings.TrimSpace(first)
+	if err == nil {
+		return first, true, nil
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 && isObjectID(first) {
+		return first, false, nil
+	}
+	return "", false, err
+}
+
+// CanWriteTree reports whether this git has merge-tree --write-tree, by
+// merging HEAD with itself. It fails for a git without --write-tree (dated to
+// 2.38 by git's release notes) and for a HEAD that names no commit. The error
+// names git's version, the command's stderr, and both needs.
+func (r Repo) CanWriteTree(ctx context.Context) error {
+	_, err := r.Run(ctx, "merge-tree", "--write-tree", "HEAD", "HEAD")
+	if err == nil {
+		return nil
+	}
+	version, verr := r.Run(ctx, "version")
+	if verr != nil {
+		version = "git (version unknown)"
+	}
+	stderr := ""
+	var ge *Error
+	if errors.As(err, &ge) {
+		stderr = ge.Stderr
+	}
+	return fmt.Errorf("%s: git merge-tree --write-tree HEAD HEAD failed (%s); a run with no pull request needs merge-tree's --write-tree, which git's release notes date to 2.38, and a HEAD that names a commit", version, strings.TrimSpace(stderr))
+}
+
+// DiffFiles returns the files changed between base and head, as git diff -M
+// --numstat -z reports them. A renamed file is listed once, under its new
+// path, and a binary file is listed with 0 and 0. Without -z git prints
+// `old => new` where the path goes.
+func (r Repo) DiffFiles(ctx context.Context, base, head string) ([]review.File, error) {
+	out, err := r.Run(ctx, "diff", "-M", "--numstat", "-z", base+"..."+head)
+	if err != nil {
+		return nil, err
+	}
+	return numstat(out)
+}
+
+// CommitTree creates a commit with tree as its tree, parents in the given
+// order, and message as its message. The author and committer are the ones
+// git uses in this repository. It returns the new commit's ID. It signs the
+// commit when commit.gpgSign is true, as git merge would: commit-tree ignores
+// commit.gpgSign, though with -S it signs with the configured key and format,
+// so CommitTree passes -S when commit.gpgSign is true.
+func (r Repo) CommitTree(ctx context.Context, tree, message string, parents ...string) (string, error) {
+	signed, err := r.signs(ctx)
+	if err != nil {
+		return "", err
+	}
+	args := []string{"commit-tree"}
+	if signed {
+		args = append(args, "-S")
+	}
+	args = append(args, tree)
+	for _, p := range parents {
+		args = append(args, "-p", p)
+	}
+	args = append(args, "-m", message)
+	return r.Run(ctx, args...)
+}
+
+// signs reports whether commit.gpgSign asks git to sign commits in this
+// repository. git commit and git merge read it; git commit-tree does not.
+func (r Repo) signs(ctx context.Context) (bool, error) {
+	out, err := r.Run(ctx, "config", "--type=bool", "--get", "commit.gpgsign")
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return false, nil
+		}
+		return false, fmt.Errorf("reading commit.gpgsign: %w", err)
+	}
+	return out == "true", nil
+}
+
+// PushCommit pushes commit to origin's branch by name. It never forces: git
+// rejects anything that is not a fast-forward.
+func (r Repo) PushCommit(ctx context.Context, commit, branch string) error {
+	_, err := r.Run(ctx, "push", "--quiet", "origin", commit+":refs/heads/"+branch)
+	return err
+}
+
+// DeleteRemoteBranch deletes origin's branch only while it is at commit at:
+// the push carries --force-with-lease, so git rejects it (`stale info`) when
+// the branch is at another commit.
+func (r Repo) DeleteRemoteBranch(ctx context.Context, branch, at string) error {
+	_, err := r.Run(ctx, "push", "--quiet", "--force-with-lease=refs/heads/"+branch+":"+at, "origin", ":refs/heads/"+branch)
 	return err
 }

@@ -60,6 +60,18 @@ const IssueTemplate = "\n\n" + Scissors + `
 # reviewer checks the work against it.
 `
 
+// IssueTemplateNoPR is what `kingpin ship` opens in $EDITOR for a run with no
+// pull request: the same, with the run's description in place of a PR's.
+const IssueTemplateNoPR = "\n\n" + Scissors + `
+# Write the issue above the line: the first line is its title, the rest its
+# body, in Markdown. Everything from the line down is dropped. An empty issue
+# cancels the run.
+#
+# The lead reads it in Clarify and asks about what it leaves open, and kingpin
+# quotes it word for word in the run's description, where the reviewer checks
+# the work against it.
+`
+
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 
 // Slugify makes a branch-safe description of at most limit bytes, cut at a word
@@ -86,6 +98,9 @@ type ShipInput struct {
 	Root       string // where run directories live: run.Root()
 	Primary    string // the primary checkout
 	Slug       string
+	Publish    string
+	PublishWhy string
+	Origin     string
 	Base       string
 	Issue      *github.Issue // nil for a local issue
 	Local      *LocalIssue
@@ -127,6 +142,7 @@ func CreateShip(ctx context.Context, in ShipInput) (*run.Dir, error) {
 	st := &run.State{
 		ID: RunID(repo, desc, in.Now), Kind: run.KindShip, Created: in.Now,
 		Repo: in.Primary, Slug: in.Slug, Base: in.Base, Issue: issue,
+		Publish: in.Publish, PublishWhy: in.PublishWhy, Origin: in.Origin,
 		Worktree: worktree, Branch: branch, Bindings: in.Bindings, Prompts: in.Prompts,
 		Harnesses: in.Harnesses, Limits: in.Limits.WithDefaults(), Unattended: in.Unattended,
 		Status: run.Running, Step: StepSetup,
@@ -165,6 +181,7 @@ func CreateReview(ctx context.Context, in ReviewInput) (*run.Dir, error) {
 		Repo: in.Primary, Slug: in.Slug, Base: in.PR.BaseRefName,
 		Worktree: worktree, Branch: in.PR.HeadRefName,
 		PR:       &run.PR{Number: in.PR.Number, URL: in.PR.URL},
+		Publish:  run.PublishPR,
 		Bindings: in.Bindings, Prompts: in.Prompts, Harnesses: in.Harnesses,
 		Limits: in.Limits.WithDefaults(), Unattended: in.Unattended,
 		Status: run.Running, Step: StepSetup, Round: 1, Pushed: in.PR.HeadRefOid,

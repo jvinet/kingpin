@@ -173,7 +173,16 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter, wi
 			row("issue", st.Issue.Title+" "+st.Issue.URL)
 		}
 	}
-	if st.PR != nil {
+	if st.NoPR() {
+		pr := fmt.Sprintf("none: the run publishes %s to origin", st.Branch)
+		if st.Origin != "" {
+			pr += " (" + st.Origin + ")"
+		}
+		row("pr", pr)
+		if path := dir.File(run.DescriptionFile); fileExists(path) {
+			row("description", path)
+		}
+	} else if st.PR != nil {
 		row("pr", st.PR.URL)
 	}
 	row("worktree", st.Worktree+", branch "+st.Branch)
@@ -586,4 +595,10 @@ func waitEnded(ctx context.Context, dir *run.Dir) int {
 	}
 	fmt.Println("The loop has not ended the run yet: kingpin status shows when it does.")
 	return 0
+}
+
+// fileExists reports whether path exists.
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }

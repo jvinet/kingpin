@@ -51,6 +51,9 @@ type Input struct {
 	// does not block.
 	FullReviews int
 	Previous    []Finding
+	// NoPR: the run has no pull request, so its branch is named in place of
+	// the pull request.
+	NoPR bool
 }
 
 // RenderReview renders the round's review comment.
@@ -59,8 +62,12 @@ func RenderReview(in Input) string {
 	b.WriteString(Marker(in.Run, in.Round, KindReview) + "\n")
 	fmt.Fprintf(&b, "## kingpin review, round %d: %s\n\n", in.Round, in.Verdict.Label())
 	if in.Rev.Change != nil {
-		fmt.Fprintf(&b, "This review covers the change since round %d's review found the pull request ready, at `%s`: %s.\n\n",
-			in.Rev.Change.Round, short(in.Rev.Change.Commit), in.Rev.Change.String())
+		who := "pull request"
+		if in.NoPR {
+			who = "branch"
+		}
+		fmt.Fprintf(&b, "This review covers the change since round %d's review found the %s ready, at `%s`: %s.\n\n",
+			in.Rev.Change.Round, who, short(in.Rev.Change.Commit), in.Rev.Change.String())
 	}
 	b.WriteString("### Findings\n\n")
 	if len(in.Rev.Findings) == 0 {
@@ -187,7 +194,7 @@ func RenderReview(in Input) string {
 // to the commit that fixes it, to the pull request's description, or to the
 // reason for rejecting it. described is what kingpin corrected in the
 // description with the fix's own text, "" when nothing.
-func RenderFix(run string, round int, kind string, title string, fixed status.FixedStatus, from, to, described string) string {
+func RenderFix(run string, round int, kind string, title string, fixed status.FixedStatus, from, to, described string, noPR bool) string {
 	var b strings.Builder
 	b.WriteString(Marker(run, round, kind) + "\n")
 	fmt.Fprintf(&b, "## %s\n\n| Item | Resolution |\n|---|---|\n", title)
@@ -212,7 +219,11 @@ func RenderFix(run string, round int, kind string, title string, fixed status.Fi
 		fmt.Fprintf(&b, "\nPushed `%s..%s`. The next review checks each fix against the code, not against this comment.\n", short(from), short(to))
 	}
 	if described != "" {
-		fmt.Fprintf(&b, "\nkingpin corrected the pull request's description with the lead's text: %s.\n", described)
+		if noPR {
+			fmt.Fprintf(&b, "\nkingpin corrected the description with the lead's text: %s.\n", described)
+		} else {
+			fmt.Fprintf(&b, "\nkingpin corrected the pull request's description with the lead's text: %s.\n", described)
+		}
 	}
 	return b.String()
 }

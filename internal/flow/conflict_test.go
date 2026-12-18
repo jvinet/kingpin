@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/profile"
@@ -23,6 +24,7 @@ var mainMoved = sha("main moved on")
 func moveMain(w *world) {
 	w.repo.mu.Lock()
 	w.repo.origin = mainMoved
+	w.repo.conflict = true
 	w.repo.mu.Unlock()
 	w.gh.mu.Lock()
 	w.gh.conflict = true
@@ -444,6 +446,7 @@ func TestAConflictBeforeTheChecksGoesToTheLead(t *testing.T) {
 func TestAConflictFixMustMergeTheBase(t *testing.T) {
 	for _, c := range []struct {
 		name    string
+		branch  bool
 		fix     func(w *world) status.Fix
 		problem string
 	}{
@@ -453,10 +456,19 @@ func TestAConflictFixMustMergeTheBase(t *testing.T) {
 			fix: func(w *world) status.Fix {
 				return status.Fix{Item: ItemConflict, Commit: w.repo.commit("fix: resolve by hand")[:10]}
 			}},
+		{name: "branch rejected", branch: true, problem: `fixes: "conflict" has no commit: the branch cannot merge while it conflicts with main. Merge origin/main in`,
+			fix: func(*world) status.Fix { return status.Fix{Item: ItemConflict, Rejected: "the conflict is not ours"} }},
+		{name: "branch no merge", branch: true, problem: `fixes: "conflict": HEAD's history does not hold ` + mainMoved[:10] + `, the commit of main that the branch conflicts with`,
+			fix: func(w *world) status.Fix {
+				return status.Fix{Item: ItemConflict, Commit: w.repo.commit("fix: resolve by hand")[:10]}
+			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				w := newWorld(t)
+				if c.branch {
+					w.noGH = true
+				}
 				w.gh.checksFor = passing
 				w.agent.findings = map[int][]review.Finding{1: {}}
 				moveMain(w)
@@ -472,7 +484,11 @@ func TestAConflictFixMustMergeTheBase(t *testing.T) {
 					}
 					return "", false, false
 				}
-				d := w.newRun(nil)
+				d := w.newRun(func(st *run.State) {
+					if c.branch {
+						branchRun(st)
+					}
+				})
 				st := mustLoop(t, w, d)
 				if st.Status != run.Ended || !st.Ready {
 					t.Fatalf("%s: %s", st.Status, st.Reason)
@@ -616,4 +632,50 @@ func TestAConflictStopsAtMaxCheckFixes(t *testing.T) {
 			t.Errorf("error %v, want %q", err, c.want)
 		}
 	}
+}
+
+// A branch run that still conflicts stops at --max-check-fixes naming the
+// branch on origin.
+func TestAConflictStopsAtMaxCheckFixesForABranchRun(t *testing.T) {
+	w := newWorld(t)
+	d := w.newRun(func(st *run.State) {
+		branchRun(st)
+		st.CheckFixes, st.Pushed = st.Limits.MaxCheckFixes, sha("pushed")
+	})
+	l, err := New(d, w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "kingpin/1-do-x on origin still conflicts with main on " + sha("pushed")[:10] + " after 2 fixes in a row (--max-check-fixes 2)"
+	if err := l.toCheckFix(context.Background(), nil, mainMoved); err == nil || err.Error() != want {
+		t.Errorf("error %v, want %q", err, want)
+	}
+}
+
+// A pr run whose verdict changes on a resume records the pull request's
+// conflict line in the verdict comment.
+func TestAChangedPRVerdictRecordsTheConflict(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 1 {
+			t.Fatalf("before the edit: %s round %d: %s", st.Status, st.Round, st.Reason)
+		}
+		st.Status, st.Step, st.Ended, st.Ready = run.Stopped, StepReview, time.Time{}, false
+		if err := d.Save(st); err != nil {
+			t.Fatal(err)
+		}
+		moveMain(w)
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("after the resume: %s: %s", st.Status, st.Reason)
+		}
+		comment := commentOf(w, "round=1 kind=verdict")
+		if want := "The pull request conflicts with main at `" + short(mainMoved) + "`."; !strings.Contains(comment, want) {
+			t.Errorf("round 1's verdict comment lacks %q:\n%s", want, comment)
+		}
+	})
 }

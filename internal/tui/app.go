@@ -23,6 +23,7 @@ import (
 	"github.com/blairham/tuikit/chrome"
 	"github.com/blairham/tuikit/theme"
 	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
@@ -55,9 +56,9 @@ type Options struct {
 	// --max-rounds when that is above 0, and a new loop runs the run. It says
 	// what it did. Nil when the TUI runs no loop.
 	Resume func(maxRounds int) (string, error)
-	// Merge merges the PR of a run that ended ready, in the foreground, once
-	// its loop has returned, for a person who confirmed it. It says what it
-	// did. Nil when the TUI runs no loop.
+	// Merge merges the PR of a run that ended ready, or the branch of a run
+	// with no PR, in the foreground, once its loop has returned, for a person
+	// who confirmed it. It says what it did. Nil when the TUI runs no loop.
 	Merge func() (string, error)
 }
 
@@ -362,7 +363,11 @@ func (a *App) update(msg tea.Msg) tea.Cmd {
 		if msg.err != nil {
 			// No loop started: the run is as the last loop left it.
 			a.loopDone = true
-			a.say(chrome.LevelError, false, "%s: %v", msg.cmd, msg.err)
+			if msg.cmd == "fix" {
+				a.refused("fix", msg.err)
+			} else {
+				a.say(chrome.LevelError, false, "%s: %v", msg.cmd, msg.err)
+			}
 			if a.leaving {
 				return tea.Quit
 			}
@@ -383,7 +388,7 @@ func (a *App) update(msg tea.Msg) tea.Cmd {
 		a.pull()
 		a.loadState()
 		if msg.err != nil {
-			a.say(chrome.LevelError, false, "merge: %v", msg.err)
+			a.refused("merge", msg.err)
 			return nil
 		}
 		a.say(chrome.LevelInfo, false, "%s :q quits.", oneLine(msg.said))
@@ -1325,7 +1330,11 @@ func (a *App) fixCommand(words []string) (string, tea.Cmd) {
 	}
 	a.mode, a.fixing = modeFix, ids
 	if len(picked) == 0 {
-		a.say(chrome.LevelInfo, false, "Fix: type what the lead is to do. Enter on an empty line reopens the run only if the PR conflicts with %s, for the lead to merge it in. esc drops it.", a.state.Base)
+		who := "the PR"
+		if a.state.NoPR() {
+			who = "the branch"
+		}
+		a.say(chrome.LevelInfo, false, "Fix: type what the lead is to do. Enter on an empty line reopens the run only if %s conflicts with %s, for the lead to merge it in. esc drops it.", who, a.state.Base)
 	} else {
 		a.say(chrome.LevelInfo, false, "Fix %s: type anything else the lead is to do, or press Enter on an empty line to reopen the run. esc drops it.", flow.ListFindings(picked))
 	}
@@ -1333,9 +1342,9 @@ func (a *App) fixCommand(words []string) (string, tea.Cmd) {
 }
 
 // startFix reopens the run with the findings :fix picked, off the event
-// loop: it reads the PR on GitHub and makes the worktree again, which takes a
-// moment. From now on the view counts a loop as running, as startResume
-// says.
+// loop: it reads the PR on GitHub, or origin's branch for a run with no PR,
+// and makes the worktree again, which takes a moment. From now on the view
+// counts a loop as running, as startResume says.
 func (a *App) startFix(message string) tea.Cmd {
 	fix, ids := a.opts.Fix, a.fixing
 	a.mode, a.fixing = modeNormal, nil
@@ -1349,39 +1358,105 @@ func (a *App) startFix(message string) tea.Cmd {
 	}
 }
 
-// mergeCommand asks, then merges the PR of a run that ended ready, once the
-// view's loop has returned. A view that runs no loop gives the gh command
-// that does.
+// mergeCommand asks, then merges the PR of a run that ended ready, or the
+// branch of a run with no PR, once the view's loop has returned. A view that
+// runs no loop gives the command that does.
 func (a *App) mergeCommand(words []string) (string, tea.Cmd) {
 	st := a.state
+	noPR := st.NoPR()
 	switch {
 	case len(words) > 0:
+		if noPR {
+			return ":merge takes nothing: a run with no pull request merges with a merge commit", nil
+		}
 		return ":merge takes nothing: it merges by your own default method on GitHub", nil
 	case a.merging:
 		return "the merge is under way", nil
 	case st.Status != run.Ended && a.loopDone && a.opts.Resume != nil:
-		return fmt.Sprintf("run %s has not ended: a PR is merged once a review finds it ready, and %s goes on with the run", st.Handle(), a.resumeWord()), nil
+		what := "PR"
+		if noPR {
+			what = "branch"
+		}
+		return fmt.Sprintf("run %s has not ended: a %s is merged once a review finds it ready, and %s goes on with the run", st.Handle(), what, a.resumeWord()), nil
 	}
 	if why := flow.CanMerge(st); why != "" {
 		return why, nil
 	}
 	if a.opts.Merge == nil {
+		if noPR {
+			text := fmt.Sprintf("kingpin watch runs no loop, so it does not merge. These commands merge %s as round %d's review read it, at %s, with a merge commit. Run them in the primary checkout, `%s`; kingpin records nothing.\n\n```sh\n%s\n```\n",
+				st.Branch, st.Round, shortSHA(st.Reviewed), st.Repo, flow.MergeByHand(st))
+			a.detail = newDetail(&a.st, "merge by hand", "merge", markdownText(&a.st, text))
+			a.say(chrome.LevelInfo, false, "a merge needs the view that runs the run's loop: the commands that merge by hand are open")
+			return "", nil
+		}
 		return fmt.Sprintf("a merge needs the view that runs the run's loop: gh pr merge %s --match-head-commit %s", st.PR.URL, st.Reviewed), nil
 	}
 	if !a.loopDone {
 		return "the loop has not returned yet: try again in a moment", nil
+	}
+	if noPR {
+		a.ask(fmt.Sprintf("Merge %s into %s on origin? kingpin merges only %s, the commit round %d's review read, and pushes the merge commit to origin.",
+			st.Branch, st.Base, shortSHA(st.Reviewed), st.Round), "Merge", a.startMerge)
+		return "", nil
 	}
 	a.ask(fmt.Sprintf("Merge PR #%d into %s? GitHub merges it only at %s, the commit round %d's review read.",
 		st.PR.Number, st.Base, shortSHA(st.Reviewed), st.Round), "Merge", a.startMerge)
 	return "", nil
 }
 
-// startMerge merges off the event loop: it asks GitHub, which takes a
-// moment.
+// refused shows the error of a merge that failed after its confirmation, or of
+// a fix whose loop failed to start after its request was typed, whole in a
+// detail, as well as in the flash, which is one row cut to the terminal's
+// width: a refusal can end with the git command that puts origin's branch
+// back. A refusal that mergeCommand or fixCommand returns becomes the command
+// bar's error, which View draws in the same one-row status line, and opens no
+// detail.
+func (a *App) refused(cmd string, err error) {
+	a.say(chrome.LevelError, false, "%s: %v", cmd, err)
+	a.detail = newDetail(&a.st, cmd+" refused", cmd, func(width int) []string {
+		return wrapAtSpaces(safeTabs(err.Error()), width)
+	})
+}
+
+// wrapAtSpaces lays text out at width cells, breaking each line only at
+// spaces, never at a hyphen as ansi.Wordwrap does, so a git command's
+// arguments stay whole; a word longer than width stays whole for the viewport
+// to wrap.
+func wrapAtSpaces(text string, width int) []string {
+	var out []string
+	for _, line := range strings.Split(text, "\n") {
+		if ansi.StringWidth(line) <= width {
+			out = append(out, line)
+			continue
+		}
+		cur := ""
+		for _, word := range strings.Fields(line) {
+			switch {
+			case cur == "":
+				cur = word
+			case ansi.StringWidth(cur)+1+ansi.StringWidth(word) <= width:
+				cur += " " + word
+			default:
+				out = append(out, cur)
+				cur = word
+			}
+		}
+		out = append(out, cur)
+	}
+	return out
+}
+
+// startMerge merges off the event loop: it asks GitHub for a PR, or makes
+// and pushes a merge commit for a branch, which takes a moment.
 func (a *App) startMerge() (string, tea.Cmd) {
 	merge := a.opts.Merge
 	a.merging = true
-	a.say(chrome.LevelInfo, false, "Merging the PR…")
+	if a.state.NoPR() {
+		a.say(chrome.LevelInfo, false, "Merging the branch…")
+	} else {
+		a.say(chrome.LevelInfo, false, "Merging the PR…")
+	}
 	return "", func() tea.Msg {
 		said, err := merge()
 		return mergedMsg{said: said, err: err}
@@ -1542,7 +1617,11 @@ func (a *App) outcome() string {
 		// longer than the screen is wide, and the header shows it too.
 		var ways []string
 		if a.opts.Merge != nil {
-			ways = append(ways, ":merge merges the PR")
+			if st.NoPR() {
+				ways = append(ways, ":merge merges the branch")
+			} else {
+				ways = append(ways, ":merge merges the PR")
+			}
 		}
 		if a.opts.Fix != nil {
 			ways = append(ways, ":fix reopens it for the lead")

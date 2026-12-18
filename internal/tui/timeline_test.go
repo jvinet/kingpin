@@ -181,3 +181,13 @@ func TestDurationsAndOffsets(t *testing.T) {
 		}
 	}
 }
+
+// A branch run's publish event is labeled "branch on origin".
+func TestTimelineLabelsABranchPublish(t *testing.T) {
+	f := newFixture(t)
+	f.in(flow.StepPublish, 0).log(harness.Event{Kind: flow.KindPR, Text: "kingpin/123-fix-login is on origin, with no pull request; its description is /r/description.md"})
+	tl := timelineOf(t, f)
+	if got := outline(tl); len(got) != 1 || got[0] != "publish: [branch on origin]" {
+		t.Errorf("outline = %q, want [publish: [branch on origin]]", got)
+	}
+}

@@ -563,7 +563,8 @@ func (l *Loop) briefs() string {
 }
 
 // publish pushes the branch and opens the pull request, or finds the one an
-// earlier loop opened.
+// earlier loop opened. In a run with no pull request it pushes the branch and
+// writes description.md instead.
 func (l *Loop) publish(ctx context.Context) error {
 	l.enter(StepPublish)
 	g := l.git()
@@ -573,6 +574,9 @@ func (l *Loop) publish(ctx context.Context) error {
 	}
 	if err := l.push(ctx, head); err != nil {
 		return err
+	}
+	if l.st.NoPR() {
+		return l.publishBranch()
 	}
 	body := forGitHub(l.prBody())
 	gh := l.deps.GitHub
@@ -646,9 +650,18 @@ func (l *Loop) push(ctx context.Context, head string) error {
 }
 
 // checks waits for the pushed commit's checks, and sends failing ones to the
-// lead before any review.
+// lead before any review. In a run with no pull request it writes
+// description.md if a resume came before decisions synced, checks for a
+// conflict with merge-tree, and has no checks to wait for.
 func (l *Loop) checks(ctx context.Context) error {
 	l.enter(StepChecks)
+	if l.st.NoPR() {
+		// A loop killed while it wrote the decisions into the description
+		// writes them here.
+		if err := l.syncDescription(); err != nil {
+			return stopf("writing the description %s: %v", l.descriptionPath(), err)
+		}
+	}
 	// GitHub runs no pull_request workflow on a pull request that conflicts
 	// with its base branch, so its checks would never come: the merge that
 	// resolves the conflict is the next commit, and its checks run then.
@@ -687,7 +700,11 @@ func (l *Loop) toCheckFix(ctx context.Context, failing []review.CheckRun, confli
 		case conflict != "" && len(failing) > 0:
 			what += fmt.Sprintf(", and a conflict with %s,", l.st.Base)
 		case conflict != "":
-			what = "the pull request still conflicts with " + l.st.Base
+			if l.st.NoPR() {
+				what = l.prURL() + " still conflicts with " + l.st.Base
+			} else {
+				what = "the pull request still conflicts with " + l.st.Base
+			}
 		}
 		return stopf("%s on %s after %s in a row (--max-check-fixes %d)",
 			what, short(l.st.Pushed), plural(l.st.CheckFixes, "fix", "fixes"), l.st.Limits.MaxCheckFixes)
@@ -706,8 +723,13 @@ func (l *Loop) toCheckFix(ctx context.Context, failing []review.CheckRun, confli
 
 // waitChecks waits until the PR's head is the pushed commit and a check is
 // listed for it, or --checks-settle has passed with none; then until no check
-// is pending, for at most --checks-wait.
+// is pending, for at most --checks-wait. In a run with no pull request it
+// records that there are no checks and returns at once.
 func (l *Loop) waitChecks(ctx context.Context) ([]review.CheckRun, error) {
+	if l.st.NoPR() {
+		l.event(harness.Event{Kind: KindChecks, Text: "no checks: the run has no pull request"})
+		return nil, l.saveChecks(nil)
+	}
 	gh, n := l.deps.GitHub, l.st.PR.Number
 	settle := l.st.Limits.ChecksSettle.D()
 	deadline := time.Now().Add(settle)
@@ -968,7 +990,7 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 			return err
 		}
 	}
-	body := review.RenderFix(l.st.ID, l.st.Round, kind, title, fs, from, head, described)
+	body := review.RenderFix(l.st.ID, l.st.Round, kind, title, fs, from, head, described, l.st.NoPR())
 	if err := l.postOnce(ctx, l.st.Round, kind, body); err != nil {
 		return err
 	}
@@ -1031,6 +1053,7 @@ func (l *Loop) review(ctx context.Context) error {
 		body := review.RenderReview(review.Input{
 			Run: l.st.ID, Round: round, Rev: rev, Verdict: v, Checks: checks, HeadSHA: l.st.Reviewed,
 			Reviewer: "`" + l.st.Bindings.Reviewer.String() + "`", BlockOn: l.st.Limits.BlockOn, FullReviews: l.fullReviews(), Previous: l.previousFixed(round),
+			NoPR: l.st.NoPR(),
 		})
 		if err := os.WriteFile(filepath.Join(l.Dir.RoundDir(round), "review.md"), []byte(body), 0o600); err != nil {
 			return err
@@ -1047,7 +1070,11 @@ func (l *Loop) review(ctx context.Context) error {
 		body := fmt.Sprintf("%s\n## kingpin: round %d's verdict is now %s\n\nChecks on `%s`: %s\n",
 			review.Marker(l.st.ID, round, "verdict"), round, v.Label(), short(l.st.Reviewed), checksSummary(checks))
 		if v.Conflict != "" {
-			body += fmt.Sprintf("\nThe pull request conflicts with %s at `%s`.\n", l.st.Base, short(v.Conflict))
+			if l.st.NoPR() {
+				body += fmt.Sprintf("\nThe branch conflicts with %s at `%s`.\n", l.st.Base, short(v.Conflict))
+			} else {
+				body += fmt.Sprintf("\nThe pull request conflicts with %s at `%s`.\n", l.st.Base, short(v.Conflict))
+			}
 		}
 		if err := l.postOnce(ctx, round, "verdict", body); err != nil {
 			return err
@@ -1095,7 +1122,7 @@ func (l *Loop) reviewGuide(ctx context.Context) (string, error) {
 // the change since a ready verdict after a reopen, checks its reply against
 // the contract, and checks that it changed nothing.
 func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
-	g, gh, round := l.git(), l.deps.GitHub, l.st.Round
+	g, round := l.git(), l.st.Round
 	if l.st.Turn == nil {
 		head, err := g.Head(ctx)
 		if err != nil {
@@ -1114,21 +1141,44 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 		}
 	}
 	in := review.PromptInput{
-		PR: l.st.PR.Number, URL: l.st.PR.URL, Round: round, Branch: l.st.Branch,
+		Round: round, Branch: l.st.Branch,
 		BaseSHA: l.baseRef(), HeadSHA: l.st.Reviewed, Issue: l.issueRef(),
 		Previous: l.previousFixed(round), BlockOn: l.st.Limits.BlockOn,
 	}
+	if l.st.PR != nil {
+		in.PR, in.URL = l.st.PR.Number, l.st.PR.URL
+	}
+	if l.st.NoPR() {
+		in.NoPR, in.Base = true, l.st.Base
+		if l.st.Done != nil {
+			in.Title = l.st.Done.Title
+		}
+		desc, err := l.Dir.ReadFile(run.DescriptionFile)
+		if err != nil {
+			in.Description = "(description.md is missing from the run directory)"
+		} else {
+			in.Description = string(desc)
+		}
+	}
 	sc := l.changeSince(ctx, round)
-	if sc != nil {
+	switch {
+	case sc != nil:
 		in.Files, in.Change, in.Picked, in.Request = sc.files, &sc.change, sc.picked, sc.request
-	} else {
+	case l.st.NoPR():
+		files, err := g.DiffFiles(ctx, l.baseRef(), l.st.Reviewed)
+		if err != nil {
+			return nil, stopf("listing the files %s changes: %v", l.prURL(), err)
+		}
+		in.Files, in.Request = files, l.requestBefore(round)
+	default:
+		gh := l.deps.GitHub
 		files, err := gh.Files(ctx, l.st.PR.Number)
 		if err != nil {
 			return nil, stopf("listing the files %s changes: %v", l.prURL(), err)
 		}
 		in.Files, in.Request = files, l.requestBefore(round)
 	}
-	checks, err := gh.Checks(ctx, l.st.PR.Number)
+	checks, err := l.readChecks(ctx)
 	if err != nil {
 		return nil, stopf("reading the checks on %s: %v", l.prURL(), err)
 	}
@@ -1138,7 +1188,7 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 		paths = append(paths, f.Path)
 	}
 	rctx := review.Context{Round: round, Files: paths, Previous: in.Previous, Change: in.Change != nil,
-		Request: strings.TrimSpace(in.Request) != ""}
+		Request: strings.TrimSpace(in.Request) != "", NoPR: l.st.NoPR()}
 	if in.Guide, err = l.reviewGuide(ctx); err != nil {
 		return nil, err
 	}
@@ -1239,11 +1289,17 @@ func (l *Loop) issueRef() string {
 	st := l.st
 	switch {
 	case st.Issue != nil && st.Issue.Local:
+		if st.NoPR() {
+			return "written for this run and never filed; it is quoted word for word under \"## Issue\" in the description"
+		}
 		return "written for this run and never filed; it is quoted word for word under \"## Issue\" in the pull request's description"
 	case st.Issue != nil && st.Issue.URL != "":
 		return st.Issue.URL + " (read it with `gh issue view " + st.Issue.URL + "`)"
 	case st.Kind == run.KindReview:
 		return "the issues the pull request closes, if any, and its description"
+	}
+	if st.NoPR() {
+		return "the description"
 	}
 	return "the pull request's description"
 }
@@ -1251,7 +1307,7 @@ func (l *Loop) issueRef() string {
 // verdict computes the round's verdict. With no blocking finding but checks
 // still pending, it waits for them first.
 func (l *Loop) verdict(ctx context.Context, rev *review.Reviewed) ([]review.CheckRun, review.Verdict, error) {
-	checks, err := l.deps.GitHub.Checks(ctx, l.st.PR.Number)
+	checks, err := l.readChecks(ctx)
 	if err != nil {
 		return nil, review.Verdict{}, stopf("reading the checks on %s: %v", l.prURL(), err)
 	}
@@ -1296,7 +1352,12 @@ func (l *Loop) decide(ctx context.Context, rev *review.Reviewed, v review.Verdic
 }
 
 // postOnce posts a comment unless one with its marker is already on the PR.
+// In a run with no pull request it writes the comment file in the run
+// directory (recordOnce) instead.
 func (l *Loop) postOnce(ctx context.Context, round int, kind, body string) error {
+	if l.st.NoPR() {
+		return l.recordOnce(round, kind, body)
+	}
 	gh, n := l.deps.GitHub, l.st.PR.Number
 	comments, err := gh.Comments(ctx, n)
 	if err != nil {
@@ -1322,8 +1383,15 @@ func (l *Loop) postOnce(ctx context.Context, round int, kind, body string) error
 	return nil
 }
 
-// syncDecisions writes the run's decisions into the PR description.
+// syncDecisions writes the run's decisions into the PR description. In a run
+// with no pull request it rewrites description.md instead.
 func (l *Loop) syncDecisions(ctx context.Context) {
+	if l.st.NoPR() {
+		if err := l.syncDescription(); err != nil {
+			l.warn("updating the decisions in %s: %v", l.descriptionPath(), err)
+		}
+		return
+	}
 	if l.st.PR == nil || len(l.st.Decisions) == 0 {
 		return
 	}
