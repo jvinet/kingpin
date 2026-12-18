@@ -718,3 +718,228 @@ func TestADismissalWhoseCommentFailsIsPostedOnResume(t *testing.T) {
 		}
 	})
 }
+
+// When the lead's rejection list names a finding twice, the dismissal keeps
+// the first reason, both in hand and recorded on the finding.
+func TestADismissalKeepsTheLeadsFirstReasonForAFindingListedTwice(t *testing.T) {
+	w := newWorld(t)
+	d := w.newRun(func(st *run.State) {
+		st.Step, st.Round, st.Status = StepFix, 1, run.Stopped
+		st.Rejected = &run.Rejected{Round: 1, Turn: 4, Items: []run.Rejection{
+			{Item: "R1-F1", Reason: "first"},
+			{Item: "R1-F1", Reason: "second"},
+		}}
+	})
+	rev := &review.Reviewed{Status: "reviewed", Findings: []review.Finding{
+		{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 3, What: "x"},
+	}}
+	if err := d.WriteJSON(filepath.Join(d.RoundDir(1), "findings.json"), rev); err != nil {
+		t.Fatal(err)
+	}
+	picked, err := Dismiss(d, w.state(d), w.deps(), []string{"R1-F1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(picked) != 1 || picked[0].Reason != "first" {
+		t.Errorf("picked = %+v, want R1-F1 with reason first", picked)
+	}
+	got, err := readFindings(d, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Findings) != 1 || got.Findings[0].Dismissed == nil || got.Findings[0].Dismissed.Reason != "first" {
+		t.Errorf("recorded findings = %+v, want R1-F1 dismissed with reason first", got.Findings)
+	}
+}
+
+// A dismissal's event is filed at the review step of the round, so the
+// timeline puts it with the review it settles.
+func TestADismissalEventIsFiledAtTheReviewStep(t *testing.T) {
+	w := newWorld(t)
+	d := w.newRun(func(st *run.State) {
+		st.Step, st.Round, st.Status = StepFix, 1, run.Stopped
+		st.Rejected = &run.Rejected{Round: 1, Turn: 4, Items: []run.Rejection{{Item: "R1-F1", Reason: "r1"}}}
+	})
+	rev := &review.Reviewed{Status: "reviewed", Findings: []review.Finding{
+		{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 3, What: "x"},
+	}}
+	if err := d.WriteJSON(filepath.Join(d.RoundDir(1), "findings.json"), rev); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Dismiss(d, w.state(d), w.deps(), []string{"R1-F1"}); err != nil {
+		t.Fatal(err)
+	}
+	evs := eventsOf(t, d, KindDismissed)
+	if len(evs) != 1 || evs[0].Step != StepReview || evs[0].Round != 1 {
+		t.Errorf("dismissed events = %+v, want one at step review, round 1", evs)
+	}
+}
+
+// inheritDismissals matches a re-listed finding ID without regard to case.
+func TestInheritDismissalsMatchesAPreviousWithoutRegardToCase(t *testing.T) {
+	w := newWorld(t)
+	d := w.newRun(func(st *run.State) { st.Round = 2 })
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	round1 := &review.Reviewed{Findings: []review.Finding{
+		{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 3, What: "x",
+			Dismissed: &review.Dismissal{At: at, Reason: "the map is made on line 2"}},
+	}}
+	if err := d.WriteJSON(filepath.Join(d.RoundDir(1), "findings.json"), round1); err != nil {
+		t.Fatal(err)
+	}
+	l, err := New(d, w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := &review.Reviewed{Findings: []review.Finding{
+		{ID: "R2-F1", Severity: "med", Path: "a.go", Line: 3, What: "x", Previous: "r1-f1"},
+	}}
+	l.inheritDismissals(rev, 2)
+	got := rev.Findings[0].Dismissed
+	if got == nil || got.Of != "R1-F1" || got.Reason != "the map is made on line 2" {
+		t.Errorf("R2-F1 dismissed = %+v, want a dismissal re-listing R1-F1 with its reason", got)
+	}
+}
+
+// An inherited dismissal carries the time of the dismissal it re-lists.
+func TestAnInheritedDismissalKeepsItsTime(t *testing.T) {
+	w := newWorld(t)
+	d := w.newRun(func(st *run.State) { st.Round = 2 })
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	round1 := &review.Reviewed{Findings: []review.Finding{
+		{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 3, What: "x",
+			Dismissed: &review.Dismissal{At: at, Reason: "the map is made on line 2"}},
+	}}
+	if err := d.WriteJSON(filepath.Join(d.RoundDir(1), "findings.json"), round1); err != nil {
+		t.Fatal(err)
+	}
+	l, err := New(d, w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := &review.Reviewed{Findings: []review.Finding{
+		{ID: "R2-F1", Severity: "med", Path: "a.go", Line: 3, What: "x", Previous: "R1-F1"},
+	}}
+	l.inheritDismissals(rev, 2)
+	got := rev.Findings[0].Dismissed
+	if got == nil || !got.At.Equal(at) {
+		t.Errorf("R2-F1 dismissed = %+v, want its time %v", got, at)
+	}
+}
+
+// A finding that re-lists one finding does not inherit a dismissal recorded
+// on another finding of the same earlier round.
+func TestAReListOfAnotherFindingDoesNotInheritItsDismissal(t *testing.T) {
+	w := newWorld(t)
+	d := w.newRun(func(st *run.State) { st.Round = 2 })
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	round1 := &review.Reviewed{Findings: []review.Finding{
+		{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 3, What: "x",
+			Dismissed: &review.Dismissal{At: at, Reason: "wrong finding"}},
+		{ID: "R1-F2", Severity: "med", Path: "b.go", Line: 5, What: "y"},
+	}}
+	if err := d.WriteJSON(filepath.Join(d.RoundDir(1), "findings.json"), round1); err != nil {
+		t.Fatal(err)
+	}
+	l, err := New(d, w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := &review.Reviewed{Findings: []review.Finding{
+		{ID: "R2-F1", Severity: "med", Path: "b.go", Line: 5, What: "y", Previous: "R1-F2"},
+	}}
+	l.inheritDismissals(rev, 2)
+	if got := rev.Findings[0].Dismissed; got != nil {
+		t.Errorf("R2-F1 inherited a dismissal from another finding: %+v", got)
+	}
+}
+
+// A dismissed finding below the gate gets no "does not block" note in the fix
+// prompt: it ranks below the gate anyway.
+func TestFixPromptDoesNotAnnotateDismissedFindingsBelowTheGate(t *testing.T) {
+	w := newWorld(t)
+	d := w.newRun(func(st *run.State) {
+		st.Round = 2
+		st.Limits.BlockOn = "med"
+	})
+	l, err := New(d, w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	rev := &review.Reviewed{Findings: []review.Finding{
+		{ID: "R2-F1", Severity: "low", Path: "a.go", Line: 3, What: "relit", Previous: "R1-F1",
+			Dismissed: &review.Dismissal{At: at, Reason: "r", Of: "R1-F1"}},
+		{ID: "R2-F2", Severity: "low", Path: "b.go", Line: 5, What: "plain",
+			Dismissed: &review.Dismissal{At: at, Reason: "r"}},
+	}}
+	p := l.fixPrompt(rev, review.Decide(rev, nil, "med"))
+	for _, id := range []string{"R2-F1", "R2-F2"} {
+		line := ""
+		for _, ln := range strings.Split(p, "\n") {
+			if strings.HasPrefix(ln, "- "+id+" ") {
+				line = ln
+			}
+		}
+		if line == "" {
+			t.Fatalf("the fix prompt lacks %s:\n%s", id, p)
+		}
+		if strings.Contains(line, "does not block") || strings.Contains(line, "Do not fix it") {
+			t.Errorf("the below-gate dismissed finding %s is annotated: %q", id, line)
+		}
+	}
+}
+
+// A dismissal whose comment was posted before a crash is not posted again on
+// resume, and the review step records the verdict the dismissal gave the
+// round.
+func TestAResumedDismissalPostsItsCommentOnceAndKeepsItsVerdict(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {
+			{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"},
+		}}
+		rejected := false
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && !rejected && strings.Contains(prompt, "Step: fix the review's findings") {
+				rejected = true
+				return reply("The finding is wrong.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{
+					{Item: "R1-F1", Rejected: "the map is made on line 2"},
+				}}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || st.Rejected == nil {
+			t.Fatalf("before dismissal: %s %+v: %s", st.Status, st.Rejected, st.Reason)
+		}
+		if _, err := Dismiss(d, st, w.deps(), []string{"R1-F1"}); err != nil {
+			t.Fatal(err)
+		}
+		w.points = nil
+		w.crashAt = 3
+		crashed, err := w.loop(t.Context(), d)
+		if crashed != "comment:after" {
+			t.Fatalf("crashed at %q, err %v; want comment:after", crashed, err)
+		}
+		w.crashAt = 0
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 1 {
+			t.Fatalf("after resume: %s ready=%v round=%d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		if st.Verdict != readyLabel {
+			t.Errorf("Verdict after dismissal = %q, want %q", st.Verdict, readyLabel)
+		}
+		n := 0
+		for _, c := range w.gh.comments {
+			if strings.Contains(c.Body, "## kingpin: a person dismissed findings of round 1's review") {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("%d dismissal comments, want 1: they were posted twice", n)
+		}
+	})
+}

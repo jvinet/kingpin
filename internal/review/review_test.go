@@ -750,6 +750,26 @@ func TestRenderReviewMarksDismissedFindings(t *testing.T) {
 	}
 }
 
+// A dismissed finding below the gate is not marked as not blocking: it ranks
+// below the gate anyway, as an exempt finding there is not marked.
+func TestRenderReviewLeavesABelowGateDismissalUnmarked(t *testing.T) {
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	rev := &Reviewed{Findings: []Finding{
+		{ID: "R3-F1", Severity: "low", Path: "a.go", Line: 3, What: "dismissed low",
+			Dismissed: &Dismissal{At: at, Reason: "not a bug"}},
+	}}
+	body := RenderReview(Input{Run: "r1", Round: 3, FullReviews: 2, BlockOn: "med", Rev: rev,
+		Verdict: Decide(rev, nil, "med"), HeadSHA: "abcdef1234567890", Reviewer: "`rev`"})
+	for _, unwanted := range []string{"(R3-F1, does not block)", "Does not block: a person dismissed", "a person dismissed each"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("review comment for a below-gate dismissal has %q:\n%s", unwanted, body)
+		}
+	}
+	if !strings.Contains(body, "(R3-F1)") {
+		t.Errorf("the below-gate dismissed finding has no plain ID:\n%s", body)
+	}
+}
+
 func TestGateNames(t *testing.T) {
 	for in, want := range map[string]string{"high": "high", "med": "high or med", "low": "high, med or low"} {
 		if got := GateNames(in); got != want {

@@ -1555,3 +1555,32 @@ func TestParseLocalIssueNoPRTemplate(t *testing.T) {
 		t.Errorf("IssueTemplateNoPR names a pull request:\n%s", IssueTemplateNoPR)
 	}
 }
+
+// A rejection whose reason is only whitespace is not a rejection: the entry
+// has a commit already on the branch and no reason to reject the finding.
+func TestAnEntryWithAWhitespaceReasonIsNotARejection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {
+			{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"},
+		}}
+		old := sha("feat: implement X")[:10]
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && strings.Contains(prompt, "## Step: fix the review's findings") {
+				return reply("Fixed.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{
+					{Item: "R1-F1", Commit: old, Rejected: " \t\n"},
+				}}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "made no commit") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if st.Rejected == nil || len(st.Rejected.Items) != 0 {
+			t.Errorf("Rejected = %+v, want no rejected items", st.Rejected)
+		}
+	})
+}

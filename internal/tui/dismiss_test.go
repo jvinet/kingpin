@@ -238,7 +238,9 @@ func TestCutAt(t *testing.T) {
 		want string
 	}{
 		{"short text", 20, "short text"},
+		{"abcdefghij", 10, "abcdefghij"},
 		{"one two three", 10, "one two…"},
+		{"abcde fghij", 6, "abcde…"},
 		{"abcdefghij", 4, "abcd…"},
 	} {
 		if got := cutAt(c.in, c.n); got != c.want {
@@ -291,5 +293,161 @@ func TestADismissalWithNoIDIsLabeledDismissed(t *testing.T) {
 	}
 	if !found {
 		t.Error("no stretch label is exactly dismissed")
+	}
+}
+
+// The timeline names every finding a dismissal event lists, in order.
+func TestTheTimelineNamesEveryDismissedFinding(t *testing.T) {
+	f := newFixture(t).rejected()
+	f.log(harness.Event{Kind: flow.KindDismissed, Text: "a person dismissed R1-F1 [med], R2-F3 [low], which the lead rejected in its fix of round 1's findings"})
+	a := f.app(true, 120, 40)
+	found := false
+	for _, g := range a.tl.groups {
+		for _, r := range g.rows {
+			if a.tl.stretchLabel(r) == "dismissed R1-F1, R2-F3" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no stretch is labeled dismissed R1-F1, R2-F3:\n%s", strings.Join(navText(a), "\n"))
+	}
+}
+
+// The foreground help lists :dismiss with its description.
+func TestTheForegroundHelpListsDismiss(t *testing.T) {
+	found := false
+	for _, s := range helpPanel(true).Sections {
+		for _, e := range s.Entries {
+			if e.Key == "<:>dismiss" && e.Desc == "Dismiss finding" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("the foreground help lacks :dismiss: %+v", helpPanel(true).Sections)
+	}
+}
+
+// The foreground's key help names dismiss among the colon commands.
+func TestTheForegroundKeyHelpNamesDismiss(t *testing.T) {
+	found := false
+	for _, k := range Keys(true) {
+		if k.Keys == ":" && strings.Contains(k.Does, "dismiss") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("Keys(true) colon help lacks dismiss: %+v", Keys(true))
+	}
+}
+
+// In the foreground the view holds the run's lock itself, and after its loop
+// has returned it can still dismiss: the lock is its own loop's, not another.
+func TestDismissWorksWhileTheViewHoldsTheRunLock(t *testing.T) {
+	f := newFixture(t).rejected()
+	a, _ := dismissApp(t, f, nil)
+	a.Update(loopDoneMsg{})
+	lock, err := f.dir.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	a.loadState()
+	if msg, _ := colonCmd(a, "dismiss R1-F1"); msg != "" || !a.modal.Active() {
+		t.Fatalf(":dismiss with the view holding the lock: error %q, modal %v", msg, a.modal.Active())
+	}
+	drain(a, update(a, keyMsg("esc")))
+}
+
+// A dismissal forgets the error of the loop before it, so the view no longer
+// says that the old loop failed.
+func TestADismissalClearsTheLastLoopsError(t *testing.T) {
+	f := newFixture(t).rejected()
+	a, _ := dismissApp(t, f, nil)
+	a.Update(loopDoneMsg{err: errors.New("the old loop failed")})
+	colon(a, "dismiss R1-F1")
+	cmd := update(a, keyMsg("y"))
+	if cmd == nil {
+		t.Fatal("yes did not start a dismissal")
+	}
+	if out := a.outcome(); strings.Contains(out, "The loop failed") || !strings.Contains(out, ":dismiss <findings|all>") {
+		t.Errorf("outcome after dismissing: %q", out)
+	}
+}
+
+// A dismissal reads the inbox before it says what it carries, so a message
+// queued outside the view is counted and logged.
+func TestADismissalSeesAMessageQueuedOutsideTheView(t *testing.T) {
+	f := newFixture(t).rejected()
+	a, _ := dismissApp(t, f, nil)
+	a.Update(loopDoneMsg{})
+	if err := f.dir.Post(run.Message{Kind: run.MsgSteer, Text: "use the fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	colon(a, "dismiss R1-F1")
+	cmd := update(a, keyMsg("y"))
+	if cmd == nil {
+		t.Fatal("yes did not start a dismissal")
+	}
+	if want := "Dismissing R1-F1, with 1 message for the lead…"; a.flash != want {
+		t.Errorf("flash = %q, want %q", a.flash, want)
+	}
+}
+
+// :dismiss suggestions appear only for a run whose rejected fix can be
+// dismissed, once no loop runs it: not on another stop, not while the
+// foreground loop has not returned, and not while a watched loop runs.
+func TestDismissSuggestionsWaitForADismissableStoppedRun(t *testing.T) {
+	dismiss := func([]string) (string, error) { return "", nil }
+	hasDismiss := func(a *App) bool {
+		return slices.ContainsFunc(a.suggestCommands(""), func(c string) bool {
+			return strings.HasPrefix(c, "dismiss")
+		})
+	}
+	f := newFixture(t).stoppedAtTheLimit()
+	a := New(Options{Dir: f.dir, Foreground: true, Dismiss: dismiss})
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	a.Update(loopDoneMsg{})
+	if hasDismiss(a) {
+		t.Errorf("a run stopped at --max-rounds suggests dismiss: %v", a.suggestCommands(""))
+	}
+	foreground := newFixture(t).rejected()
+	af := New(Options{Dir: foreground.dir, Foreground: true, Dismiss: dismiss})
+	af.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	if hasDismiss(af) {
+		t.Errorf("a foreground view whose loop has not returned suggests dismiss: %v", af.suggestCommands(""))
+	}
+	watched := newFixture(t).rejected()
+	aw := New(Options{Dir: watched.dir, Foreground: false, Dismiss: dismiss})
+	aw.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	lock, err := watched.dir.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	aw.loadState()
+	if hasDismiss(aw) {
+		t.Errorf("a watched run with a loop running suggests dismiss: %v", aw.suggestCommands(""))
+	}
+}
+
+// The outcome offers :dismiss only when the run can be dismissed and the view
+// has a loop that runs it.
+func TestOutcomeOffersDismissOnlyWhenTheRunCanBeDismissed(t *testing.T) {
+	dismiss := func([]string) (string, error) { return "", nil }
+	f := newFixture(t).stoppedAtTheLimit()
+	a := New(Options{Dir: f.dir, Foreground: true, Dismiss: dismiss})
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	a.Update(loopDoneMsg{})
+	if out := a.outcome(); strings.Contains(out, ":dismiss <findings|all>") {
+		t.Errorf("outcome for a stop at --max-rounds offers dismiss: %q", out)
+	}
+	noLoop := newFixture(t).rejected()
+	b := New(Options{Dir: noLoop.dir, Foreground: true})
+	b.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	b.Update(loopDoneMsg{})
+	if out := b.outcome(); strings.Contains(out, ":dismiss <findings|all>") {
+		t.Errorf("outcome with no Dismiss option offers dismiss: %q", out)
 	}
 }

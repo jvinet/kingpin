@@ -84,6 +84,11 @@ func TestResumeDismissAcceptsTheLeadsRejection(t *testing.T) {
 		t.Errorf("--dismiss empty: exit %d:\n%s", code, out)
 	}
 	unchanged(t)
+	if code, out := kingpin(t, "resume", "--run", st.Code, "--dismiss", "   "); code != 2 ||
+		!strings.Contains(out, "--dismiss takes the findings the lead rejected") {
+		t.Errorf("--dismiss blank: exit %d:\n%s", code, out)
+	}
+	unchanged(t)
 	if code, out := kingpin(t, "resume", "--run", st.Code, "--dismiss", "R1-F1", "--fix", "none"); code != 2 ||
 		!strings.Contains(out, "--dismiss and --fix do not go together") {
 		t.Errorf("--dismiss with --fix: exit %d:\n%s", code, out)

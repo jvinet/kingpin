@@ -1212,3 +1212,90 @@ func TestADecisionOfACheckFixThatPushesNothingReachesThePRBody(t *testing.T) {
 		}
 	})
 }
+
+// A rerun that never starts leaves the run at the checks step, even when the
+// wait for it began during the review's verdict.
+func TestRerunDidNotStartLeavesTheRunAtChecks(t *testing.T) {
+	w := newWorld(t)
+	d := checksRun(t, w)
+	st := w.state(d)
+	st.Step = StepReview
+	st.Rerun = &run.Rerun{Turn: 1, Checks: []run.RerunCheck{{Name: "ci", Link: oldCI, Run: 11, Attempt: 1}}}
+	l, err := newLoop(d, st, w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.rerunDidNotStart([]run.RerunCheck{{Name: "ci", Link: oldCI, Run: 11, Attempt: 1}}); err == nil {
+		t.Fatal("rerunDidNotStart returned nil")
+	}
+	got, err := d.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Step != StepChecks || got.Rerun != nil {
+		t.Errorf("after rerunDidNotStart: step %q, Rerun %+v; want step checks and Rerun nil", got.Step, got.Rerun)
+	}
+}
+
+// A new check fix turn records its own rerun request, replacing one left by
+// an earlier turn.
+func TestANewFixTurnRecordsItsOwnRerunRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d := checksRun(t, w)
+		st := w.state(d)
+		st.Failing = []review.CheckRun{{Name: "ci", Bucket: review.BucketFail, Link: oldCI}}
+		st.Turn = &run.Turn{N: 2, Role: profile.Lead}
+		st.Step = StepCheckFix
+		st.Rerun = &run.Rerun{Turn: 1, Checks: []run.RerunCheck{{Name: "lint", Link: oldLint, Run: 12, Attempt: 1}}}
+		l, err := newLoop(d, st, w.deps())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, unsent, err := l.rerunFailing(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if unsent != nil {
+			t.Errorf("unsent = %v, want nil", unsent)
+		}
+		want := run.RerunCheck{Name: "ci", Link: oldCI, Run: 11, Attempt: 1}
+		if l.st.Rerun == nil || l.st.Rerun.Turn != 2 || len(l.st.Rerun.Checks) != 1 || l.st.Rerun.Checks[0] != want {
+			t.Errorf("Rerun = %+v, want turn 2 with %+v", l.st.Rerun, want)
+		}
+		if calls := w.gh.rerunCalls(); !slices.Equal(calls, []int64{11}) {
+			t.Errorf("rerunCalls = %v, want [11]", calls)
+		}
+	})
+}
+
+// Two rejected checks of one workflow run share one request, and a refusal of
+// that request is reported once.
+func TestARefusedRequestForOneWorkflowRunIsMadeOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		const job2 = "https://github.com/o/r/actions/runs/11/job/2"
+		w.gh.checksFor = func(_ string, _ time.Duration) []review.CheckRun {
+			return []review.CheckRun{
+				{Name: "ci", Bucket: review.BucketFail, Link: oldCI},
+				{Name: "lint", Bucket: review.BucketFail, Link: job2},
+			}
+		}
+		w.gh.rerunErr = errors.New("HTTP 403: refused")
+		rejectCheckFixes(w)
+		d := checksRun(t, w)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || st.Step != StepChecks {
+			t.Fatalf("%s at %s: %s", st.Status, st.Step, st.Reason)
+		}
+		if calls := w.gh.rerunCalls(); !slices.Equal(calls, []int64{11}) {
+			t.Errorf("rerunCalls = %v, want [11]", calls)
+		}
+		if n := strings.Count(st.Reason, "GitHub did not run"); n != 1 {
+			t.Errorf("reason reports the refusal %d times, want once: %q", n, st.Reason)
+		}
+		if st.Rerun != nil {
+			t.Errorf("Rerun = %+v, want nil", st.Rerun)
+		}
+	})
+}
