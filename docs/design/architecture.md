@@ -402,7 +402,7 @@ default `~/.local/state/kingpin/runs/<run-id>/`. There is no daemon, so any `kin
 process can pick a run up from its directory:
 
 ```
-run.json        issue number (none for a local issue), repo, worktree, branch, PR, publish, role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), the ready review a person last reopened the run after (reopened), the checks kingpin asked GitHub to run again (rerun), the rejections of a fix that made no commit (rejected), and a person's dismissals waiting for the review step (dismissal)
+run.json        issue number (none for a local issue), repo, worktree, branch, base (the base branch), PR, publish (pr, branch or local), base_why (for a local run, why kingpin chose the base), role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), the ready review a person last reopened the run after (reopened), the checks kingpin asked GitHub to run again (rerun), the rejections of a fix that made no commit (rejected), and a person's dismissals waiting for the review step (dismissal)
 issue.md        the issue's title and body: fetched from GitHub, or as a person wrote it
 description.md  the description of a run with no pull request
 sessions.json   role → harness session ID, and what the session had cost when its last turn finished
