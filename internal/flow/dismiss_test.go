@@ -943,3 +943,126 @@ func TestAResumedDismissalPostsItsCommentOnceAndKeepsItsVerdict(t *testing.T) {
 		}
 	})
 }
+
+// --dismiss all takes every finding the lead rejected, not only one.
+func TestPickDismissedAllReturnsEveryRejectedFinding(t *testing.T) {
+	w := newWorld(t)
+	d := w.newRun(func(st *run.State) {
+		st.Step, st.Round, st.Status = StepFix, 1, run.Stopped
+		st.Rejected = &run.Rejected{Round: 1, Turn: 4, Items: []run.Rejection{
+			{Item: "R1-F1", Reason: "r1"},
+			{Item: "R1-F2", Reason: "r2"},
+		}}
+	})
+	rev := &review.Reviewed{Status: "reviewed", Findings: []review.Finding{
+		{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 3, What: "x"},
+		{ID: "R1-F2", Severity: "med", Path: "b.go", Line: 5, What: "y"},
+	}}
+	if err := d.WriteJSON(filepath.Join(d.RoundDir(1), "findings.json"), rev); err != nil {
+		t.Fatal(err)
+	}
+	picked, err := PickDismissed(d, w.state(d), []string{"all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []RejectedFinding{
+		{Finding: rev.Findings[0], Reason: "r1"},
+		{Finding: rev.Findings[1], Reason: "r2"},
+	}
+	if !slices.EqualFunc(picked, want, func(a, b RejectedFinding) bool {
+		return a.Finding.ID == b.Finding.ID && a.Reason == b.Reason
+	}) {
+		t.Errorf("picked = %+v, want R1-F1 and R1-F2 with their reasons", picked)
+	}
+}
+
+// Dismissing two findings together marks both dismissed in findings.json.
+func TestDismissMarksEveryPickedFindingDismissed(t *testing.T) {
+	w := newWorld(t)
+	d := w.newRun(func(st *run.State) {
+		st.Step, st.Round, st.Status = StepFix, 1, run.Stopped
+		st.Rejected = &run.Rejected{Round: 1, Turn: 4, Items: []run.Rejection{
+			{Item: "R1-F1", Reason: "r1"},
+			{Item: "R1-F2", Reason: "r2"},
+		}}
+	})
+	rev := &review.Reviewed{Status: "reviewed", Findings: []review.Finding{
+		{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 3, What: "x"},
+		{ID: "R1-F2", Severity: "med", Path: "b.go", Line: 5, What: "y"},
+	}}
+	if err := d.WriteJSON(filepath.Join(d.RoundDir(1), "findings.json"), rev); err != nil {
+		t.Fatal(err)
+	}
+	picked, err := Dismiss(d, w.state(d), w.deps(), []string{"R1-F1", "R1-F2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(picked) != 2 {
+		t.Fatalf("picked = %+v, want both findings", picked)
+	}
+	got, err := readFindings(d, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"r1", "r2"} {
+		if got.Findings[i].Dismissed == nil || got.Findings[i].Dismissed.Reason != want {
+			t.Errorf("%s dismissed = %+v, want reason %q", got.Findings[i].ID, got.Findings[i].Dismissed, want)
+		}
+	}
+}
+
+// After a reopen, every finding that re-lists a dismissed finding inherits the
+// dismissal, not only the first.
+func TestAReopenInheritsEveryDismissedFinding(t *testing.T) {
+	w := newWorld(t)
+	d := w.newRun(func(st *run.State) { st.Round = 2 })
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	round1 := &review.Reviewed{Findings: []review.Finding{
+		{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 3, What: "x",
+			Dismissed: &review.Dismissal{At: at, Reason: "first reason"}},
+		{ID: "R1-F2", Severity: "med", Path: "b.go", Line: 5, What: "y",
+			Dismissed: &review.Dismissal{At: at, Reason: "second reason"}},
+	}}
+	if err := d.WriteJSON(filepath.Join(d.RoundDir(1), "findings.json"), round1); err != nil {
+		t.Fatal(err)
+	}
+	l, err := New(d, w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := &review.Reviewed{Findings: []review.Finding{
+		{ID: "R2-F1", Severity: "med", Path: "a.go", Line: 3, What: "x", Previous: "R1-F1"},
+		{ID: "R2-F2", Severity: "med", Path: "b.go", Line: 5, What: "y", Previous: "R1-F2"},
+	}}
+	l.inheritDismissals(rev, 2)
+	for i, want := range []struct{ of, reason string }{{"R1-F1", "first reason"}, {"R1-F2", "second reason"}} {
+		got := rev.Findings[i].Dismissed
+		if got == nil || got.Of != want.of || got.Reason != want.reason {
+			t.Errorf("%s dismissed = %+v, want a dismissal of %s with reason %q", rev.Findings[i].ID, got, want.of, want.reason)
+		}
+	}
+}
+
+// The dismissal comment lists every dismissed finding, with each reason.
+func TestDismissalBodyListsEveryDismissedFinding(t *testing.T) {
+	w := newWorld(t)
+	d := w.newRun(nil)
+	l, err := New(d, w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.st.Base, l.st.Reviewed = "main", "1234567890abcdef"
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	rev := &review.Reviewed{Findings: []review.Finding{
+		{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 3, What: "first",
+			Dismissed: &review.Dismissal{At: at, Reason: "first reason"}},
+		{ID: "R1-F2", Severity: "low", Path: "b.go", Line: 5, What: "second",
+			Dismissed: &review.Dismissal{At: at, Reason: "second reason"}},
+	}}
+	body := l.dismissalBody(rev, &run.Dismissal{Round: 1, Turn: 2, Findings: []string{"R1-F1", "R1-F2"}}, review.Verdict{}, nil)
+	for _, want := range []string{"| R1-F1 [med]", "first reason", "| R1-F2 [low]", "second reason"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("dismissal body lacks %q:\n%s", want, body)
+		}
+	}
+}

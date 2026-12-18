@@ -600,7 +600,9 @@ type fakeGH struct {
 	rerunErr   error
 	attemptErr error
 	// rerunErrs fails RerunFailed for one run; rerunErr, when set, fails every run.
-	rerunErrs map[int64]error
+	// attemptErrs fails RunAttempt for one run; attemptErr, when set, fails every run.
+	rerunErrs   map[int64]error
+	attemptErrs map[int64]error
 	// method is MergeMethod's answer; "" is squash. methodErr fails it.
 	method    string
 	methodErr error
@@ -772,6 +774,9 @@ func (g *fakeGH) RunAttempt(_ context.Context, id int64) (int, error) {
 	if g.attemptErr != nil {
 		return 0, g.attemptErr
 	}
+	if err := g.attemptErrs[id]; err != nil {
+		return 0, err
+	}
 	if n := g.attempts[id]; n > 0 {
 		return n, nil
 	}
@@ -899,6 +904,18 @@ func TestFakeGHRunAttemptAndRerunFailed(t *testing.T) {
 	g.mu.Unlock()
 	if age, ok := g.rerunAge(8); !ok || age < time.Hour {
 		t.Fatalf("rerunAge for an hour-old rerun: %v, %v", age, ok)
+	}
+}
+
+// A per-run attempt error fails only that run's RunAttempt.
+func TestFakeGHPerRunAttemptError(t *testing.T) {
+	ctx := context.Background()
+	g := &fakeGH{attemptErrs: map[int64]error{7: fmt.Errorf("run 7 attempt failed")}}
+	if _, err := g.RunAttempt(ctx, 7); err == nil || err.Error() != "run 7 attempt failed" {
+		t.Fatalf("per-run attempt failure: %v", err)
+	}
+	if n, err := g.RunAttempt(ctx, 8); err != nil || n != 1 {
+		t.Fatalf("another run's attempt: %d, %v; want 1, nil", n, err)
 	}
 }
 

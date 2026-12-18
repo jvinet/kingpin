@@ -635,6 +635,46 @@ func TestACheckThatIsNotAnActionsJobStops(t *testing.T) {
 	})
 }
 
+// A check fix that rejects both an Actions job and another app's check sends
+// no rerun request and names only the check it cannot run again.
+func TestARejectedActionsCheckBesideAnotherAppsCheckSendsNoRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		const extLink = "https://ci.example/1"
+		w.gh.checksFor = func(_ string, since time.Duration) []review.CheckRun {
+			bucket := review.BucketPending
+			if since >= time.Minute {
+				bucket = review.BucketFail
+			}
+			return []review.CheckRun{
+				{Name: "ci", Bucket: bucket, Link: oldCI},
+				{Name: "ext", Bucket: bucket, Link: extLink},
+			}
+		}
+		rejectCheckFixes(w)
+		d := checksRun(t, w)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || st.Step != StepChecks {
+			t.Fatalf("%s at %s, want stopped at checks: %s", st.Status, st.Step, st.Reason)
+		}
+		if calls := w.gh.rerunCalls(); len(calls) != 0 {
+			t.Errorf("rerunCalls = %v, want none", calls)
+		}
+		if st.Rerun != nil {
+			t.Errorf("Rerun = %+v, want nil", st.Rerun)
+		}
+		if !strings.Contains(st.Reason, "ext ("+extLink+")") {
+			t.Errorf("reason %q does not name ext (%s)", st.Reason, extLink)
+		}
+		if strings.Contains(st.Reason, "ci (https://github.com") {
+			t.Errorf("reason %q names the Actions check ci as invalid", st.Reason)
+		}
+		if comment := commentContaining(w, "kind=check-fix-t"); !strings.Contains(comment, "kingpin did not run the rejected checks again") {
+			t.Errorf("the check fix comment lacks the rerun refusal:\n%s", comment)
+		}
+	})
+}
+
 func TestARefusedRequestStopsAndQuotesGitHub(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
@@ -1296,6 +1336,93 @@ func TestARefusedRequestForOneWorkflowRunIsMadeOnce(t *testing.T) {
 		}
 		if st.Rerun != nil {
 			t.Errorf("Rerun = %+v, want nil", st.Rerun)
+		}
+	})
+}
+
+// A workflow run already at a higher attempt is skipped, and the next run's
+// request is still sent.
+func TestARerunAlreadySentIsSkippedAndTheNextRunStillSent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d := checksRun(t, w)
+		st := w.state(d)
+		st.Turn = &run.Turn{N: 1, Role: profile.Lead}
+		st.Step = StepCheckFix
+		st.Rerun = &run.Rerun{Turn: 1, Checks: []run.RerunCheck{
+			{Name: "ci", Link: oldCI, Run: 11, Attempt: 1},
+			{Name: "lint", Link: oldLint, Run: 12, Attempt: 1},
+		}}
+		w.gh.attempts = map[int64]int{11: 2}
+		l, err := newLoop(d, st, w.deps())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, unsent, err := l.rerunFailing(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if unsent != nil {
+			t.Errorf("unsent = %v, want nil", unsent)
+		}
+		if calls := w.gh.rerunCalls(); !slices.Equal(calls, []int64{12}) {
+			t.Errorf("rerunCalls = %v, want [12]", calls)
+		}
+	})
+}
+
+// A send-time attempt read failure for one run stops that run's request, and
+// still sends the next run's request.
+func TestARunAttemptErrorStillSendsTheNextRerun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d := checksRun(t, w)
+		st := w.state(d)
+		st.Turn = &run.Turn{N: 1, Role: profile.Lead}
+		st.Step = StepCheckFix
+		st.Rerun = &run.Rerun{Turn: 1, Checks: []run.RerunCheck{
+			{Name: "ci", Link: oldCI, Run: 11, Attempt: 1},
+			{Name: "lint", Link: oldLint, Run: 12, Attempt: 1},
+		}}
+		w.gh.attemptErrs = map[int64]error{11: errors.New("HTTP 502")}
+		l, err := newLoop(d, st, w.deps())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, unsent, err := l.rerunFailing(t.Context())
+		if err == nil || !strings.Contains(err.Error(), "workflow run 11 to run ci again: HTTP 502") {
+			t.Fatalf("rerunFailing error = %v, want the attempt read error for run 11", err)
+		}
+		if !slices.Equal(unsent, []int64{11}) {
+			t.Errorf("unsent = %v, want [11]", unsent)
+		}
+		if calls := w.gh.rerunCalls(); !slices.Equal(calls, []int64{12}) {
+			t.Errorf("rerunCalls = %v, want [12]", calls)
+		}
+	})
+}
+
+// Both checks whose new runs do not start are named in the settle stop.
+func TestTheRerunSettleStopNamesEveryStaleCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = func(_ string, _ time.Duration) []review.CheckRun {
+			return []review.CheckRun{
+				{Name: "ci", Bucket: review.BucketFail, Link: oldCI},
+				{Name: "lint", Bucket: review.BucketFail, Link: oldLint},
+			}
+		}
+		d := rerunRun(t, w,
+			run.RerunCheck{Name: "ci", Link: oldCI, Run: 11, Attempt: 1},
+			run.RerunCheck{Name: "lint", Link: oldLint, Run: 12, Attempt: 1},
+		)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped {
+			t.Fatalf("%s, want stopped: %s", st.Status, st.Reason)
+		}
+		wantPrefix := "GitHub did not start the new run of ci, lint: after --checks-settle 1m0s, the pull request still shows the failed run (" + oldCI + ", " + oldLint + ")"
+		if !strings.HasPrefix(st.Reason, wantPrefix) {
+			t.Errorf("reason %q does not start with %q", st.Reason, wantPrefix)
 		}
 	})
 }

@@ -229,6 +229,54 @@ func TestTheTimelineShowsADismissal(t *testing.T) {
 	}
 }
 
+// The review step's events after a dismissal join the dismissal's stretch,
+// and once the review logs its verdict the stretch takes the verdict's label.
+func TestTheTimelinePutsTheReviewAfterADismissalInItsStretch(t *testing.T) {
+	f := newFixture(t).rejected()
+	f.step, f.round = flow.StepReview, 1
+	f.log(harness.Event{Kind: flow.KindDismissed, Text: "a person dismissed R1-F1 [med], which the lead rejected in its fix of round 1's findings"})
+	f.log(harness.Event{Kind: flow.KindStep, Text: flow.StepReview})
+	f.log(harness.Event{Kind: flow.KindComment, Text: "https://github.com/o/r/pull/9#issuecomment-1"})
+	f.log(harness.Event{Kind: flow.KindVerdict, Text: "round 1: ready-to-merge (0 findings blocking, 1 dismissed by a person; checks: 3 pass)"})
+	a := f.app(true, 120, 40)
+	lines := navText(a)
+	at := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "verdict: ready-to-merge") })
+	stopped := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "stopped:") })
+	if at < 0 || stopped < 0 || at < stopped {
+		t.Errorf("the timeline:\n%s", strings.Join(lines, "\n"))
+	}
+	var row *row
+	for _, g := range a.tl.groups {
+		for _, r := range g.rows {
+			hasDismissed, hasReadyVerdict := false, false
+			for _, i := range r.events {
+				e := a.tl.events[i]
+				if e.Kind == flow.KindDismissed {
+					hasDismissed = true
+				}
+				if e.Kind == flow.KindVerdict && strings.HasPrefix(e.Text, "round 1: ready-to-merge") {
+					hasReadyVerdict = true
+				}
+			}
+			if hasDismissed {
+				if !hasReadyVerdict {
+					t.Errorf("the dismissal's row lacks the ready verdict: events %v", r.events)
+				}
+				row = r
+			}
+			if hasReadyVerdict && !hasDismissed {
+				t.Errorf("the ready verdict is in a row without the dismissal: events %v", r.events)
+			}
+		}
+	}
+	if row == nil {
+		t.Fatal("no row holds both the dismissal and the verdict")
+	}
+	if got := a.tl.stretchLabel(row); got != "verdict: ready-to-merge" {
+		t.Errorf("the stretch label = %q, want verdict: ready-to-merge", got)
+	}
+}
+
 // cutAt leaves short text alone, cuts long text at its last space before n
 // runes, and cuts at n runes when there is no space before it.
 func TestCutAt(t *testing.T) {
