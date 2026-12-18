@@ -77,8 +77,6 @@ func TestRedactURL(t *testing.T) {
 	}
 }
 
-// --publish takes pr or branch; local has its own refusal, and anything
-// else names the value it was given.
 // Both ship and review need a checkout to find the repository's primary
 // checkout.
 func TestShipAndReviewNeedACheckout(t *testing.T) {
@@ -101,6 +99,8 @@ func TestShipAndReviewNeedACheckout(t *testing.T) {
 	}
 }
 
+// --publish takes pr or branch; local has its own refusal, and anything
+// else names the value it was given.
 func TestPublishRefusesLocalAndUnknownWays(t *testing.T) {
 	e := newEnv(t)
 	issue := writeLocalIssue(t)
@@ -305,8 +305,6 @@ func TestAnotherHostIsABranchRun(t *testing.T) {
 	})
 }
 
-// shipWay records origin's URL, and names it in its whys and refusals,
-// with its credentials removed.
 // onGitHub asks gh once about a host that both forms of origin name.
 func TestShipWayAsksGHAboutAHostOnce(t *testing.T) {
 	e := newEnv(t)
@@ -335,6 +333,8 @@ func TestShipWayAsksGHAboutAHostOnce(t *testing.T) {
 	}
 }
 
+// shipWay records origin's URL, and names it in its whys and refusals,
+// with its credentials removed.
 func TestShipWayRedactsOrigin(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)

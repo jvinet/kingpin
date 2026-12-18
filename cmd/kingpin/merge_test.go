@@ -424,12 +424,11 @@ func TestTheViewRefusesToMergeABranchRun(t *testing.T) {
 // with no method; a branch left on origin is named with the delete command.
 func TestTheViewRecordsABranchMergedByHand(t *testing.T) {
 	for _, c := range []struct {
-		name       string
-		delete     bool
-		wantSuffix string
+		name   string
+		delete bool
 	}{
-		{"branch deleted", true, ""},
-		{"branch still there", false, ""},
+		{"branch deleted", true},
+		{"branch still there", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)
