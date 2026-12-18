@@ -783,7 +783,7 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	for _, f := range rev.Findings {
 		if !f.Blocks(blockOn) && !slices.Contains(picked, f) {
 			below = append(below, f)
-			if (f.Exempt || f.ExemptReopen) && review.Blocks(f.Severity, blockOn) {
+			if (f.Exempt || f.ExemptReopen || f.Dismissed != nil) && review.Blocks(f.Severity, blockOn) {
 				exemptBelow = true
 			}
 		}
@@ -799,10 +799,13 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 		}
 		for _, f := range below {
 			line := findingLine(f)
-			if f.Exempt && review.Blocks(f.Severity, blockOn) {
+			switch {
+			case f.Exempt && review.Blocks(f.Severity, blockOn):
 				line += fmt.Sprintf(" It does not block: it is only a missing test, on code that round %d's review read, and round %d is past --full-reviews %d.", l.st.Round-1, l.st.Round, l.fullReviews())
-			} else if f.ExemptReopen && review.Blocks(f.Severity, blockOn) {
+			case f.ExemptReopen && review.Blocks(f.Severity, blockOn):
 				line += fmt.Sprintf(" It does not block: it is %s, not on the change since.", rev.OlderNote(f))
+			case f.Dismissed != nil && review.Blocks(f.Severity, blockOn):
+				line += " It does not block: a person accepted your rejection of it. Do not fix it."
 			}
 			b.WriteString(line + "\n")
 		}

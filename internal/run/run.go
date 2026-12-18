@@ -239,8 +239,11 @@ type State struct {
 	// reason. A person can rule for the lead on its findings (kingpin resume
 	// --dismiss, or :dismiss in the view). kingpin sets it at that stop, and
 	// clears it when a fix pushes a commit or a person dismisses findings.
-	Rejected     *Rejected `json:"rejected,omitempty"`
-	ClarifyTasks int       `json:"clarify_tasks,omitempty"` // delegations made before Implement began
+	Rejected *Rejected `json:"rejected,omitempty"`
+	// Dismissal is the findings a person dismissed whose comment the review
+	// step has yet to post. It is nil otherwise.
+	Dismissal    *Dismissal `json:"dismissal,omitempty"`
+	ClarifyTasks int        `json:"clarify_tasks,omitempty"` // delegations made before Implement began
 	// OpenPieces are the pieces the plan gives the sidekick, by their numbers
 	// from 1, that are neither briefed to a done report nor kept by the lead,
 	// in the plan's order. In Implement, kingpin asks the lead for the first
@@ -311,6 +314,14 @@ type Rejected struct {
 type Rejection struct {
 	Item   string `json:"item"`
 	Reason string `json:"reason"`
+}
+
+// Dismissal is a person's ruling for the lead on findings it rejected in a
+// fix that made no commit.
+type Dismissal struct {
+	Round    int      `json:"round"`    // the round whose review the findings are in
+	Turn     int      `json:"turn"`     // the fix's turn; it names the comment
+	Findings []string `json:"findings"` // by their IDs
 }
 
 // Publishes is how the run publishes: Publish, or PublishPR for a run recorded before kingpin recorded it.

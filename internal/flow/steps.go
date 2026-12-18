@@ -1300,6 +1300,14 @@ func (l *Loop) review(ctx context.Context) error {
 		if err := l.save(); err != nil {
 			return err
 		}
+	} else if d := l.st.Dismissal; d != nil && d.Round == round {
+		if err := l.postOnce(ctx, round, fmt.Sprintf("dismissed-t%d", d.Turn), l.dismissalBody(rev, d, v, checks)); err != nil {
+			return err
+		}
+		l.st.Verdict, l.st.Dismissal = v.Label(), nil
+		if err := l.save(); err != nil {
+			return err
+		}
 	} else if v.Label() != l.st.Verdict {
 		// A resumed run whose checks have moved since its review was posted.
 		body := fmt.Sprintf("%s\n## kingpin: round %d's verdict is now %s\n\nChecks on `%s`: %s\n",
@@ -1325,6 +1333,9 @@ func (l *Loop) review(ctx context.Context) error {
 	}
 	if n := len(v.ExemptReopen); n > 0 {
 		text += fmt.Sprintf(", %d not blocking after the reopen", n)
+	}
+	if n := len(v.Dismissed); n > 0 {
+		text += fmt.Sprintf(", %d dismissed by a person", n)
 	}
 	text += "; checks: " + checksSummary(checks)
 	if v.Conflict != "" {
@@ -1493,7 +1504,9 @@ func readFindings(d *run.Dir, round int) (*review.Reviewed, error) {
 
 // previousFixed returns the findings the previous round's fix was for: its
 // blocking findings, and those a person picked after a ready verdict. They
-// are the ledger the reviewer re-checks against the current code.
+// are the ledger the reviewer re-checks against the current code. A finding
+// a person dismissed is left out, even one they picked: it does not block,
+// and the next review does not check it again.
 func (l *Loop) previousFixed(round int) []review.Finding {
 	if round <= 1 {
 		return nil
@@ -1504,7 +1517,7 @@ func (l *Loop) previousFixed(round int) []review.Finding {
 	}
 	var out []review.Finding
 	for _, f := range prev.Findings {
-		if f.Blocks(l.st.Limits.BlockOn) || slices.Contains(l.st.Picked, f.ID) {
+		if f.Dismissed == nil && (f.Blocks(l.st.Limits.BlockOn) || slices.Contains(l.st.Picked, f.ID)) {
 			out = append(out, f)
 		}
 	}
