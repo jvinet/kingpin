@@ -994,3 +994,14 @@ func TestALocalRunsCancelNote(t *testing.T) {
 		t.Errorf("ClosePRNote(branch) = %q; want %q", got, want)
 	}
 }
+
+// A local run's fixed part speaks of no PR, never a pull request.
+func TestLocalFixedPartAvoidsPullRequest(t *testing.T) {
+	got := kingpinDoesLocal("main")
+	if strings.Contains(got, "pull request") {
+		t.Errorf("kingpinDoesLocal names a pull request:\n%s", got)
+	}
+	if !strings.Contains(got, "This run has no remote") || !strings.Contains(got, "the base branch, main, included") {
+		t.Errorf("kingpinDoesLocal lacks its local facts:\n%s", got)
+	}
+}
