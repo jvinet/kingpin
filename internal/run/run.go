@@ -238,7 +238,9 @@ type State struct {
 	// that made no commit and stopped the run: each item, with the lead's
 	// reason. A person can rule for the lead on its findings (kingpin resume
 	// --dismiss, or :dismiss in the view). kingpin sets it at that stop, and
-	// clears it when a fix pushes a commit or a person dismisses findings.
+	// clears it when a later fix pushes a commit, when a later fix fixes one
+	// of its items in the PR's description, or when a person dismisses
+	// findings.
 	Rejected *Rejected `json:"rejected,omitempty"`
 	// Dismissal is the findings a person dismissed whose comment the review
 	// step has yet to post. It is nil otherwise.
