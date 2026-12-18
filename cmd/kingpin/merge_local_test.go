@@ -64,6 +64,17 @@ func TestTheViewMergesALocalRun(t *testing.T) {
 			if err := os.WriteFile(notes, []byte("notes\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			readme := filepath.Join(e.primary, "README.md")
+			f, err := os.OpenFile(readme, os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.WriteString("appended line\n"); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
 			fg, lock := openBranchForeground(t, dir)
 			if got, err := fg.baseCheckout(); err != nil || got != e.primary {
 				t.Errorf("baseCheckout = %q, %v; want %q, nil", got, err, e.primary)
@@ -88,11 +99,18 @@ func TestTheViewMergesALocalRun(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(e.primary, "feature.txt")); err != nil {
 				t.Errorf("the primary checkout lacks feature.txt: %v", err)
 			}
-			if status := sh(t, e.primary, "git", "status", "--porcelain"); status != "?? notes.txt" {
-				t.Errorf("the primary checkout's status = %q, want ?? notes.txt", status)
+			statusOut, err := exec.Command("git", "-C", e.primary, "status", "--porcelain").Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := string(statusOut), " M README.md\n?? notes.txt\n"; got != want {
+				t.Errorf("the primary checkout's status = %q, want %q", got, want)
 			}
 			if b, err := os.ReadFile(notes); err != nil || string(b) != "notes\n" {
 				t.Errorf("notes.txt = %q, %v; want notes", b, err)
+			}
+			if b, err := os.ReadFile(readme); err != nil || !strings.Contains(string(b), "appended line\n") {
+				t.Errorf("README.md = %q, %v; want the appended line", b, err)
 			}
 			if hasBranch(e.primary, st.Branch) {
 				t.Errorf("the branch %s is still there", st.Branch)
@@ -251,5 +269,140 @@ func TestTheViewRefusesToMergeALocalRunOverAnUntrackedFile(t *testing.T) {
 	}
 	if merged, _ := dir.Load(); merged.Merged == nil {
 		t.Error("the merge was not recorded after the file was removed")
+	}
+}
+
+// :merge refuses while the primary checkout has a rebase stopped on main,
+// and a resolved rebase continues normally afterward.
+func TestTheViewRefusesToMergeALocalRunDuringARebaseInThePrimary(t *testing.T) {
+	e := newEnv(t)
+	dir, st := localShipToReady(t, e)
+	sh(t, e.primary, "git", "checkout", "--quiet", "-b", "other")
+	readme := filepath.Join(e.primary, "README.md")
+	if err := os.WriteFile(readme, []byte("other side\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, e.primary, "git", "add", "README.md")
+	sh(t, e.primary, "git", "commit", "--quiet", "-m", "other: readme")
+	sh(t, e.primary, "git", "checkout", "--quiet", "main")
+	if err := os.WriteFile(readme, []byte("main side\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, e.primary, "git", "add", "README.md")
+	sh(t, e.primary, "git", "commit", "--quiet", "-m", "main: readme")
+	mainBefore := sh(t, e.primary, "git", "rev-parse", "refs/heads/main")
+	if err := exec.Command("git", "-C", e.primary, "rebase", "other").Run(); err == nil {
+		t.Fatal("git rebase other did not stop on the conflict")
+	}
+	if status := sh(t, e.primary, "git", "status"); !strings.Contains(status, "rebase") {
+		t.Fatalf("git status does not show a rebase in progress:\n%s", status)
+	}
+	fg, lock := openBranchForeground(t, dir)
+	defer lock.Release()
+	if _, err := fg.merge(); err == nil || !strings.Contains(err.Error(), e.primary) || !strings.Contains(err.Error(), "finish or abort what is under way there") {
+		t.Errorf("merge during a rebase in the primary = %v; want an error naming %s and finish or abort what is under way there", err, e.primary)
+	}
+	if got := sh(t, e.primary, "git", "rev-parse", "refs/heads/main"); got != mainBefore {
+		t.Errorf("refs/heads/main moved from %s to %s", mainBefore, got)
+	}
+	if merged, _ := dir.Load(); merged.Merged != nil {
+		t.Errorf("a refused merge recorded %+v", merged.Merged)
+	}
+	if !hasBranch(e.primary, st.Branch) {
+		t.Error("the run's branch was deleted")
+	}
+	if err := os.WriteFile(readme, []byte("resolved\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, e.primary, "git", "add", "README.md")
+	cmd := exec.Command("git", "-C", e.primary, "rebase", "--continue")
+	cmd.Env = append(os.Environ(), "GIT_EDITOR=true")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git rebase --continue: %v: %s", err, out)
+	}
+	if err := exec.Command("git", "-C", e.primary, "merge-base", "--is-ancestor", "other", "refs/heads/main").Run(); err != nil {
+		t.Errorf("refs/heads/main does not have other as an ancestor after the rebase: %v", err)
+	}
+}
+
+// A local run already merged into main by hand, with its branch gone, is
+// recorded as found with no hint.
+func TestTheViewRecordsALocalRunMergedByHand(t *testing.T) {
+	e := newEnv(t)
+	dir, st := localShipToReady(t, e)
+	sh(t, e.primary, "git", "merge", "--no-ff", "-m", "merge by hand", st.Branch)
+	sh(t, e.primary, "git", "branch", "-D", st.Branch)
+	main := sh(t, e.primary, "git", "rev-parse", "refs/heads/main")
+	fg, lock := openBranchForeground(t, dir)
+	defer lock.Release()
+	said, err := fg.merge()
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	if want := st.Branch + " was already merged into main: the run records it."; said != want {
+		t.Errorf("said %q, want %q", said, want)
+	}
+	merged, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if merged.Merged == nil || merged.Merged.Method != "" || merged.Merged.Commit != "" {
+		t.Errorf("recorded merge %+v; want no method or commit", merged.Merged)
+	}
+	if got := sh(t, e.primary, "git", "rev-parse", "refs/heads/main"); got != main {
+		t.Errorf("refs/heads/main moved from %s to %s", main, got)
+	}
+}
+
+// A local run whose worktree was kept with the branch checked out merges
+// into main, then warns that the branch could not be deleted.
+func TestTheViewMergesALocalRunWhoseWorktreeWasKept(t *testing.T) {
+	e := newEnv(t)
+	dir, st := localShipToReady(t, e)
+	oldMain := sh(t, e.primary, "git", "rev-parse", "refs/heads/main")
+	sh(t, e.primary, "git", "worktree", "add", st.Worktree, st.Branch)
+	scratch := filepath.Join(st.Worktree, "scratch.txt")
+	if err := os.WriteFile(scratch, []byte("scratch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fg, lock := openBranchForeground(t, dir)
+	defer lock.Release()
+	said, err := fg.merge()
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	main := sh(t, e.primary, "git", "rev-parse", "refs/heads/main")
+	parents := strings.Fields(sh(t, e.primary, "git", "rev-list", "--parents", "-n", "1", "main"))
+	if len(parents) != 3 || parents[0] != main || parents[1] != oldMain || parents[2] != st.Reviewed {
+		t.Errorf("main's parents = %v; want %s %s %s", parents, main, oldMain, st.Reviewed)
+	}
+	if !strings.Contains(said, " Deleting the branch "+st.Branch+" then failed:") || !strings.Contains(said, "git branch -D "+st.Branch+" deletes it.") {
+		t.Errorf("said %q; want the branch deletion failure and git branch -D hint", said)
+	}
+	evs, err := dir.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var warning string
+	for _, ev := range evs {
+		if ev.Kind == flow.KindWarning && strings.HasPrefix(ev.Text, "deleting the branch "+st.Branch+" after the merge failed:") {
+			warning = ev.Text
+		}
+	}
+	if warning == "" || !strings.Contains(warning, "worktree") {
+		t.Errorf("warning = %q; want deleting the branch failure naming git's worktree reason", warning)
+	}
+	if got := sh(t, e.primary, "git", "rev-parse", "refs/heads/"+st.Branch); got != st.Reviewed {
+		t.Errorf("refs/heads/%s = %q, want %q", st.Branch, got, st.Reviewed)
+	}
+	if b, err := os.ReadFile(scratch); err != nil || string(b) != "scratch\n" {
+		t.Errorf("scratch.txt = %q, %v; want scratch", b, err)
+	}
+	merged, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if merged.Merged == nil || merged.Merged.Method != "merge" {
+		t.Errorf("recorded merge = %+v; want method merge", merged.Merged)
 	}
 }
