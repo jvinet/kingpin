@@ -159,6 +159,14 @@ type Git interface {
 	// the push carries --force-with-lease, so git rejects it (`stale info`) when
 	// the branch is at another commit.
 	DeleteRemoteBranch(ctx context.Context, branch, at string) error
+	// Worktrees lists the repository's worktrees, as git worktree list does.
+	Worktrees(ctx context.Context) ([]git.Worktree, error)
+	// MergeFFOnly fast-forwards the checked-out branch of this checkout to commit.
+	MergeFFOnly(ctx context.Context, commit string) error
+	// ForceBranch runs git branch -f branch commit: with the branch's own tip, it asks git whether a worktree uses the branch.
+	ForceBranch(ctx context.Context, branch, commit string) error
+	// UpdateRef moves ref to newSHA only while it is at oldSHA.
+	UpdateRef(ctx context.Context, ref, newSHA, oldSHA string) error
 }
 
 // Deps is what a loop runs against. Tests replace every field.
