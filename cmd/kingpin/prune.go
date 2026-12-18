@@ -315,7 +315,9 @@ func (p *pruner) end(r pruneRun) (notes []string, keep bool) {
 }
 
 // closeNote is flow.ClosePRNote for a run prune deletes. A worktree that a
-// newer run works in is that run's, so the note names no worktree then.
+// newer run works in is that run's, so clearing it makes ClosePRNote advise
+// closing the PR and deleting this run's branch, not closing the PR alone as
+// it does while this run's worktree holds the branch.
 func closeNote(r pruneRun) string {
 	if r.wtHeir != nil {
 		st := *r.st

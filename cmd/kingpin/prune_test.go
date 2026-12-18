@@ -245,6 +245,57 @@ func TestPruneIncompleteRuns(t *testing.T) {
 	}
 }
 
+// A PR run whose worktree a newer run works in keeps no claim to that
+// worktree, so prune's note closes the PR and deletes the old run's branch.
+func TestPruneAPRRunWhoseWorktreeANewerRunWorksIn(t *testing.T) {
+	p := newPruneEnv(t)
+	e := p.env
+	const url = "https://github.com/o/r/pull/8"
+	newerDir, newerWT := stoppedShipRun(t, e, "r-newer", "kingpin/newer")
+	p.add(&run.State{ID: "r-old-pr", Code: "OLD1", Kind: run.KindShip, Status: run.Stopped, Repo: e.primary, Base: "main",
+		Branch: "kingpin/older", Worktree: newerWT, PR: &run.PR{Number: 8, URL: url}}, 2*week)
+	newer, err := newerDir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer.Code = "NEW2"
+	p.add(newer, time.Hour)
+
+	code, out := kingpin(t, "prune", "--older-than", "1w", "--incomplete", "--dry-run")
+	for _, want := range []string{
+		"would be deleted OLD1 r-old-pr: stopped, last event ",
+		"  the worktree " + newerWT + " would stay for run NEW2, which works in it\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dry run: no %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "the PR "+url+" stays open") || strings.Contains(out, "gh pr close") {
+		t.Errorf("dry run names a PR-closing note for a stopped PR run:\n%s", out)
+	}
+	if code != 0 || !exists(newerWT) || !hasBranch(e.primary, "kingpin/newer") || len(ids(t)) != 2 {
+		t.Fatalf("dry run: exit %d, worktree there %v, branch there %v, runs %v:\n%s",
+			code, exists(newerWT), hasBranch(e.primary, "kingpin/newer"), ids(t), out)
+	}
+
+	code, out = kingpin(t, "prune", "--older-than", "1w", "--incomplete")
+	wantNote := "  the PR " + url + " stays open; to close it and delete its branch: gh pr close " + url + " --delete-branch\n"
+	if code != 0 || !strings.Contains(out, "deleted OLD1 r-old-pr: stopped, last event ") ||
+		!strings.Contains(out, "  left the worktree "+newerWT+" to run NEW2, which works in it\n") ||
+		!strings.Contains(out, wantNote) {
+		t.Errorf("prune: exit %d:\n%s\nwant %q", code, out, wantNote)
+	}
+	if strings.Contains(out, "to close it: gh pr close") {
+		t.Errorf("prune advised closing the PR without deleting its branch:\n%s", out)
+	}
+	if got := ids(t); !slices.Equal(got, []string{"r-newer"}) {
+		t.Errorf("runs left: %v; want r-newer", got)
+	}
+	if !exists(newerWT) || !hasBranch(e.primary, "kingpin/newer") {
+		t.Error("prune removed the newer run's worktree or branch")
+	}
+}
+
 func TestPruneUsage(t *testing.T) {
 	newEnv(t)
 	for _, args := range [][]string{{}, {"7d"}, {"--older-than", "7"}, {"--older-than", "0d"}} {
