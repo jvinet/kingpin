@@ -209,64 +209,66 @@ func TestShipALocalRunToReady(t *testing.T) {
 }
 
 // A second local run given only --worktree still gets a free branch name, so
-// it starts at the base rather than on the earlier run's commits.
+// it starts at the base rather than on the earlier run's commits; its run ID
+// comes from its own Now.
 func TestASecondLocalRunWithAWorktreeStartsAtTheBase(t *testing.T) {
 	e := newEnv(t)
 	sh(t, e.primary, "git", "remote", "remove", "origin")
+	const issueText = "Add the feature\n\nThe repository needs feature.txt.\n"
 	issue := filepath.Join(t.TempDir(), "issue.md")
-	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
+	if err := os.WriteFile(issue, []byte(issueText), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ship := func(extra ...string) {
-		t.Helper()
-		args := append([]string{"ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet"}, extra...)
-		if code, out := kingpin(t, args...); code != 0 {
-			claudeLog, _ := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
-			t.Fatalf("ship: exit %d:\n%s\nclaude calls:\n%s", code, out, claudeLog)
-		}
+	if code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet"); code != 0 {
+		claudeLog, _ := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
+		t.Fatalf("ship: exit %d:\n%s\nclaude calls:\n%s", code, out, claudeLog)
 	}
-	ship()
 	_, first := onlyRun(t)
-	firstBranch, firstReviewed := first.Branch, first.Reviewed
 	if first.Status != run.Ended || !first.Ready {
 		t.Fatalf("first run: %s: %s", first.Status, first.Reason)
 	}
-	// RunID names a run to the second; give the second ship its own second so
-	// it gets its own directory.
-	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(1100 * time.Millisecond)))
+	firstBranch, firstReviewed := first.Branch, first.Reviewed
+	local, err := flow.ParseLocalIssue(issueText, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	secondWT := filepath.Join(t.TempDir(), "second")
-	ship("--worktree", secondWT)
-	ids, err := run.List(run.Root())
-	if err != nil || len(ids) != 2 {
-		t.Fatalf("runs = %v, %v; want two", ids, err)
+	dir, err := flow.CreateShip(t.Context(), flow.ShipInput{
+		Root: run.Root(), Primary: e.primary,
+		Publish: run.PublishLocal, PublishWhy: "this repository has no remote",
+		Base: "main", BaseWhy: first.BaseWhy,
+		Local:    &local,
+		Bindings: first.Bindings, Prompts: first.Prompts, Limits: first.Limits,
+		Worktree: secondWT,
+		Now:      first.Created.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("CreateShip: %v", err)
 	}
-	var second *run.State
-	for _, id := range ids {
-		dir, err := run.Open(run.Root(), id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		st, err := dir.Load()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if st.Created.After(first.Created) {
-			second = st
-		}
+	second, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if second == nil {
-		t.Fatal("no later run found")
-	}
-	if second.Status != run.Ended || !second.Ready {
-		t.Fatalf("second run: %s: %s", second.Status, second.Reason)
+	if _, err := flow.MakeWorktree(t.Context(), second); err != nil {
+		t.Fatalf("MakeWorktree: %v", err)
 	}
 	if second.Branch != firstBranch+"-2" {
 		t.Errorf("second branch = %q, want %q", second.Branch, firstBranch+"-2")
 	}
+	if _, err := os.Stat(secondWT); err != nil {
+		t.Errorf("the second worktree is missing: %v", err)
+	}
+	if got := sh(t, secondWT, "git", "symbolic-ref", "--short", "HEAD"); got != second.Branch {
+		t.Errorf("second worktree is on %q, want %q", got, second.Branch)
+	}
+	if got, want := sh(t, secondWT, "git", "rev-parse", "HEAD"), sh(t, e.primary, "git", "rev-parse", "refs/heads/main"); got != want {
+		t.Errorf("second worktree HEAD = %q, want the base %q", got, want)
+	}
+	if err := exec.Command("git", "-C", secondWT, "merge-base", "--is-ancestor", firstReviewed, "HEAD").Run(); err == nil {
+		t.Errorf("second run holds the first run's reviewed commit %s", firstReviewed[:10])
+	}
 	if got := sh(t, e.primary, "git", "rev-parse", "refs/heads/"+firstBranch); got != firstReviewed {
 		t.Errorf("refs/heads/%s = %q, want %q", firstBranch, got, firstReviewed)
 	}
-	if err := exec.Command("git", "-C", e.primary, "merge-base", "--is-ancestor", firstReviewed, second.Reviewed).Run(); err == nil {
-		t.Errorf("second run holds the first run's reviewed commit %s", firstReviewed[:10])
-	}
+	sh(t, e.primary, "git", "worktree", "remove", "--force", secondWT)
 }
