@@ -1181,9 +1181,13 @@ func (a *App) dismissCommand(words []string) (string, tea.Cmd) {
 func dismissPrompt(round int, picked []flow.RejectedFinding) string {
 	items := make([]string, len(picked))
 	for i, rf := range picked {
-		what := cutAt(oneLine(rf.Finding.What), 80)
-		reason := cutAt(oneLine(rf.Reason), 80)
-		item := fmt.Sprintf("%s [%s] %s. The lead: %s", rf.Finding.ID, rf.Finding.Severity, what, reason)
+		what := cutAt(strings.TrimSuffix(oneLine(rf.Finding.What), "."), 80)
+		reason := cutAt(strings.TrimSuffix(oneLine(rf.Reason), "."), 80)
+		sep := ". "
+		if strings.HasSuffix(what, "…") {
+			sep = " "
+		}
+		item := fmt.Sprintf("%s [%s] %s%sThe lead: %s", rf.Finding.ID, rf.Finding.Severity, what, sep, reason)
 		if !strings.HasSuffix(item, "…") {
 			item += "."
 		}

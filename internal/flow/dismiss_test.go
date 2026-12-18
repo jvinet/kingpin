@@ -535,6 +535,7 @@ func TestAnUnreadableEarlierReviewIsSkippedWithAWarning(t *testing.T) {
 		{ID: "R2-F3", Severity: "med", Path: "c.go", Line: 7, What: "z", Previous: "nonsense"},
 		{ID: "R2-F4", Severity: "med", Path: "d.go", Line: 9, What: "w", Previous: "r1-f1"},
 		{ID: "R2-F5", Severity: "med", Path: "e.go", Line: 11, What: "v", Previous: "R0-F1"},
+		{ID: "R2-F6", Severity: "med", Path: "f.go", Line: 13, What: "u", Previous: "R2-F1"},
 	}}
 	l.inheritDismissals(rev, 2)
 	for _, f := range rev.Findings {

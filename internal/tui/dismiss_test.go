@@ -124,6 +124,33 @@ func TestDismissPromptShowsEachFindingWithTheLeadsReason(t *testing.T) {
 	}
 }
 
+// dismissPrompt removes one trailing full stop from the finding and the
+// lead's reason, omits the separator's stop after an ellipsis, and does not
+// double punctuation.
+func TestDismissPromptDoesNotDoubleAFullStop(t *testing.T) {
+	short := flow.RejectedFinding{
+		Finding: review.Finding{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 3, What: "The map write panics on empty input."},
+		Reason:  "The map is made on line 2.",
+	}
+	long := flow.RejectedFinding{
+		Finding: review.Finding{ID: "R1-F2", Severity: "med", Path: "b.go", Line: 5, What: strings.Repeat("the map write panics on empty input, ", 3) + "and stops."},
+		Reason:  "The map is made on line 2.",
+	}
+	for name, rf := range map[string]flow.RejectedFinding{"short": short, "long": long} {
+		p := dismissPrompt(1, []flow.RejectedFinding{rf})
+		if strings.Contains(p, "..") || strings.Contains(p, "….") {
+			t.Errorf("%s: prompt has doubled punctuation: %q", name, p)
+		}
+		if rf.Finding.What == short.Finding.What {
+			if want := "[med] The map write panics on empty input. The lead: The map is made on line 2. kingpin records"; !strings.Contains(p, want) {
+				t.Errorf("short: prompt lacks %q: %q", want, p)
+			}
+		} else if !strings.Contains(p, "… The lead: ") {
+			t.Errorf("long: prompt lacks %q: %q", "… The lead: ", p)
+		}
+	}
+}
+
 // :dismiss refuses any run that did not stop on a rejected fix, any word that
 // is not a finding the lead rejected, and a view that runs no loop.
 func TestDismissRefuses(t *testing.T) {
