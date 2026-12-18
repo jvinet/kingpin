@@ -151,9 +151,10 @@ func (tl *timeline) add(e harness.Event) int {
 		r = tl.open
 	default:
 		g := tl.group(step, round, e.Time)
-		// A reopen, a dismissal and a merge start a stretch of their own:
-		// the run's end is behind them, in the stretch the ready verdict
-		// names.
+		// A reopen, a dismissal and a merge start a stretch of their own,
+		// apart from the run's end before them. The review step's events
+		// after a dismissal join the dismissal's stretch, and its verdict
+		// then names it.
 		if n := len(g.rows); n > 0 && g.rows[n-1].turn == 0 && e.Kind != flow.KindReopened && e.Kind != flow.KindDismissed && e.Kind != flow.KindMerged {
 			r = g.rows[n-1]
 		} else {

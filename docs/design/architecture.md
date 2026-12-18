@@ -830,7 +830,8 @@ Leaving a run, with a second Ctrl-C, `:q` or a closed
 terminal, is such a stop: to abandon a run, cancel it. A run that ended ready is
 the one ended run that can go on: a person can reopen it, for its lead to fix
 findings that did not block, do what the person asks, or merge the base
-branch in (see the next section), until a person merges its PR (see
+branch in (see [Reopening a run after a ready verdict](#reopening-a-run-after-a-ready-verdict)),
+until a person merges its PR (see
 [Merging after a ready verdict](#merging-after-a-ready-verdict)).
 
 ### Settling a fix that pushes nothing
@@ -863,8 +864,10 @@ A dismissal:
   finding IDs) until the review step has read it;
 - sends the run back to the round's review step, and logs the event `a person
   dismissed <findings>, which the lead rejected in its fix of round <n>'s
-  findings`. It is `DISMISS` in the console, and in the view's timeline a stretch
-  of its own labeled `dismissed R1-F1`.
+  findings`. It is `DISMISS` in the console. In the view's timeline it starts a
+  stretch of its own, labeled `dismissed R1-F1`; the review step's events that
+  follow join that stretch, and once the review step logs its verdict, the
+  stretch takes the verdict's label.
 
 The review step reads the round's findings again and posts a comment,
 `## kingpin: a person dismissed findings of round <n>'s review`. The comment holds

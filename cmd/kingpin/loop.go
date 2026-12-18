@@ -256,7 +256,7 @@ func cmdResume(ctx context.Context, args []string) int {
 	runID := fs.String("run", "", runUsage)
 	message := fs.String("message", "", "A message at the top of the lead's next turn")
 	fix := fs.String("fix", "", "Reopen a ready run, to fix these findings or none")
-	dismiss := fs.String("dismiss", "", "Accept the lead's rejections of these findings, or all")
+	dismiss := fs.String("dismiss", "", "Accept the lead's rejections of findings, or all")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return parsed(err)

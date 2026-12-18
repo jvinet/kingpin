@@ -153,8 +153,8 @@ func TestResumeHelpSaysWhatTheReviewCovers(t *testing.T) {
 			t.Errorf("kingpin resume --help lacks %q:\n%s", want, out)
 		}
 	}
-	if !regexp.MustCompile(`(?m)^  --dismiss <findings> +Accept the lead's rejections of these findings, or`).MatchString(out) ||
-		!strings.Contains(flat, "--dismiss <findings> Accept the lead's rejections of these findings, or all") {
+	if !regexp.MustCompile(`(?m)^  --dismiss <findings> +Accept the lead's rejections of findings, or`).MatchString(out) ||
+		!strings.Contains(flat, "--dismiss <findings> Accept the lead's rejections of findings, or all") {
 		t.Errorf("kingpin resume --help lacks the --dismiss flag with its placeholder and description:\n%s", out)
 	}
 	if !strings.Contains(out, "\n  kingpin resume --run K7QX --dismiss R2-F1\n") {
