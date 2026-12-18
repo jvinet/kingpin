@@ -306,6 +306,61 @@ func TestSSHHostsResolveAsGHResolvesThem(t *testing.T) {
 	})
 }
 
+// ship reads its issue by number or URL in a pr run, and refuses another
+// repository's URL.
+func TestShipReadsItsIssueInAPRRun(t *testing.T) {
+	const flagsLead = "claude:opus:high"
+	const flagsReviewer = "claude:sonnet"
+	t.Run("issue URL, closed", func(t *testing.T) {
+		e := newEnv(t)
+		if err := os.WriteFile(filepath.Join(e.fakes, "gh-issue-state"), []byte("CLOSED\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, out := kingpin(t, "ship", "https://github.com/o/r/issues/5", "--lead", flagsLead, "--reviewer", flagsReviewer)
+		if code != 1 || !strings.Contains(out, "https://github.com/o/r/issues/5 is closed") {
+			t.Errorf("ship: exit %d:\n%s; want exit 1 saying the issue is closed", code, out)
+		}
+		b, err := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		if err != nil || !strings.Contains(string(b), "issue view 5 --repo o/r") {
+			t.Errorf("gh.log = %q, %v; want issue view 5 --repo o/r", b, err)
+		}
+		if ids, _ := run.List(e.state); len(ids) != 0 {
+			t.Errorf("a refused run left run directories: %v", ids)
+		}
+	})
+	t.Run("issue number, closed", func(t *testing.T) {
+		e := newEnv(t)
+		if err := os.WriteFile(filepath.Join(e.fakes, "gh-issue-state"), []byte("CLOSED\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		code, out := kingpin(t, "ship", "5", "--lead", flagsLead, "--reviewer", flagsReviewer)
+		if code != 1 || !strings.Contains(out, "https://github.com/o/r/issues/5 is closed") {
+			t.Errorf("ship: exit %d:\n%s; want exit 1 saying the issue is closed", code, out)
+		}
+		b, err := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		if err != nil || !strings.Contains(string(b), "issue view 5 --repo o/r") {
+			t.Errorf("gh.log = %q, %v; want issue view 5 --repo o/r", b, err)
+		}
+		if ids, _ := run.List(e.state); len(ids) != 0 {
+			t.Errorf("a refused run left run directories: %v", ids)
+		}
+	})
+	t.Run("another repository's URL", func(t *testing.T) {
+		e := newEnv(t)
+		code, out := kingpin(t, "ship", "https://github.com/x/y/issues/5", "--lead", flagsLead, "--reviewer", flagsReviewer)
+		if code != 1 || !strings.Contains(out, "https://github.com/x/y/issues/5 is in x/y, but this checkout is o/r") {
+			t.Errorf("ship: exit %d:\n%s; want exit 1 naming the other repository", code, out)
+		}
+		b, err := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		if err == nil && strings.Contains(string(b), "issue view") {
+			t.Errorf("gh.log = %q; want no issue view", b)
+		}
+		if ids, _ := run.List(e.state); len(ids) != 0 {
+			t.Errorf("a refused run left run directories: %v", ids)
+		}
+	})
+}
+
 func TestAnotherRemoteOnGitHubLeavesOriginOffGitHub(t *testing.T) {
 	ctx := context.Background()
 	for _, name := range []string{"upstream", "mirror"} {

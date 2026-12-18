@@ -547,6 +547,26 @@ func fakeGH(args []string) int {
 		}
 		_ = out.Encode(map[string]any{"nameWithOwner": "o/r", "defaultBranchRef": map[string]any{"name": "main"},
 			"viewerDefaultMergeMethod": "SQUASH", "squashMergeAllowed": true})
+	case sub == "issue view":
+		repo := flagValue(args, "--repo")
+		if repo != "o/r" {
+			fmt.Fprintf(os.Stderr, "GraphQL: Could not resolve to a Repository with the name '%s'.\n", repo)
+			return 1
+		}
+		n, _ := strconv.Atoi(args[2])
+		state := "OPEN"
+		if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "gh-issue-state")); err == nil {
+			if s := strings.TrimSpace(string(b)); s != "" {
+				state = s
+			}
+		}
+		_ = out.Encode(map[string]any{
+			"number": n,
+			"title":  "Add the feature",
+			"body":   "The repository needs feature.txt.",
+			"url":    fmt.Sprintf("https://github.com/o/r/issues/%d", n),
+			"state":  state,
+		})
 	case sub == "pr merge":
 		return fakeMerge(st, args)
 	case sub == "pr list":
