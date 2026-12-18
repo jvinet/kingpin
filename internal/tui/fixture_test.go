@@ -174,7 +174,7 @@ func (f *fixture) rejected() *fixture {
 	reason := "the lead's fix made no commit, so nothing was pushed (3 items rejected: R1-F1, R1-F2, ci); a person settles it: kingpin resume --run K7QX --message '<what to do>' has the lead fix them, and kingpin resume --run K7QX --dismiss <findings|all> accepts the lead's rejections of findings"
 	f.log(harness.Event{Kind: flow.KindStopped, Text: reason})
 	f.st.PR = &run.PR{Number: 9, URL: "https://github.com/o/r/pull/9"}
-	f.st.Status, f.st.Step, f.st.Round = run.Stopped, flow.StepFix, 1
+	f.st.Status, f.st.Step, f.st.Round, f.st.Turns = run.Stopped, flow.StepFix, 1, 3
 	f.st.RoundReviewed, f.st.Verdict = true, "needs-work"
 	f.st.Reason = reason
 	f.st.Rejected = &run.Rejected{Round: 1, Turn: 3, Items: []run.Rejection{

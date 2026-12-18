@@ -21,7 +21,8 @@ type RejectedFinding struct {
 
 // CanDismiss says why a person cannot dismiss findings of a run, or "" when
 // they can: only after a fix of a review's findings that made no commit
-// stopped the run, before any later turn of the lead. The caller holds the
+// stopped the run, before any later turn of the lead: `run.json`'s `turns`
+// still equals the fix's turn that `rejected` records. The caller holds the
 // run's lock, so no loop runs it.
 func CanDismiss(st *run.State) string {
 	if st.Status == run.Ended {
@@ -30,7 +31,7 @@ func CanDismiss(st *run.State) string {
 	if st.Rejected == nil || st.Step != StepFix || st.Rejected.Round != st.Round {
 		return fmt.Sprintf("run %s did not stop on a fix of a review's findings that made no commit, so there is no rejection to accept: %s goes on with it", st.Handle(), ResumeCommand(st, "--run", st.Handle()))
 	}
-	if st.Turn != nil || st.Waiting != nil || st.Task != nil {
+	if st.Turns != st.Rejected.Turn || st.Turn != nil || st.Waiting != nil || st.Task != nil {
 		return fmt.Sprintf("the lead has worked on run %s since its fix made no commit, so its rejections are no longer its last word: %s goes on with it", st.Handle(), ResumeCommand(st, "--run", st.Handle()))
 	}
 	return ""

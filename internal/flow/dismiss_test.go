@@ -216,7 +216,7 @@ func TestDismissRefuses(t *testing.T) {
 		t.Helper()
 		w := newWorld(t)
 		d := w.newRun(func(st *run.State) {
-			st.Step, st.Round, st.Status = StepFix, 1, run.Stopped
+			st.Step, st.Round, st.Status, st.Turns = StepFix, 1, run.Stopped, 4
 			st.Rejected = &run.Rejected{Round: 1, Turn: 4, Items: []run.Rejection{
 				{Item: "R1-F1", Reason: "r1"},
 				{Item: "ci", Reason: "flaky"},
@@ -247,6 +247,7 @@ func TestDismissRefuses(t *testing.T) {
 		{"turn set", func(st *run.State) { st.Turn = &run.Turn{N: 4} }, []string{"R1-F1"}, "has worked on run"},
 		{"waiting set", func(st *run.State) { st.Waiting = &run.Pending{N: 1} }, []string{"R1-F1"}, "has worked on run"},
 		{"task set", func(st *run.State) { st.Task = &run.Task{N: 1} }, []string{"R1-F1"}, "has worked on run"},
+		{"turn count", func(st *run.State) { st.Turns = st.Rejected.Turn + 1 }, []string{"R1-F1"}, "has worked on run"},
 		{"no words", nil, nil, "--dismiss takes the findings to dismiss"},
 		{"finding not rejected", nil, []string{"R1-F2"}, "the lead did not reject R1-F2"},
 		{"check name", nil, []string{"ci"}, `"ci" is not a finding the lead rejected`},
@@ -724,7 +725,7 @@ func TestADismissalWhoseCommentFailsIsPostedOnResume(t *testing.T) {
 func TestADismissalKeepsTheLeadsFirstReasonForAFindingListedTwice(t *testing.T) {
 	w := newWorld(t)
 	d := w.newRun(func(st *run.State) {
-		st.Step, st.Round, st.Status = StepFix, 1, run.Stopped
+		st.Step, st.Round, st.Status, st.Turns = StepFix, 1, run.Stopped, 4
 		st.Rejected = &run.Rejected{Round: 1, Turn: 4, Items: []run.Rejection{
 			{Item: "R1-F1", Reason: "first"},
 			{Item: "R1-F1", Reason: "second"},
@@ -757,7 +758,7 @@ func TestADismissalKeepsTheLeadsFirstReasonForAFindingListedTwice(t *testing.T) 
 func TestADismissalEventIsFiledAtTheReviewStep(t *testing.T) {
 	w := newWorld(t)
 	d := w.newRun(func(st *run.State) {
-		st.Step, st.Round, st.Status = StepFix, 1, run.Stopped
+		st.Step, st.Round, st.Status, st.Turns = StepFix, 1, run.Stopped, 4
 		st.Rejected = &run.Rejected{Round: 1, Turn: 4, Items: []run.Rejection{{Item: "R1-F1", Reason: "r1"}}}
 	})
 	rev := &review.Reviewed{Status: "reviewed", Findings: []review.Finding{
@@ -948,7 +949,7 @@ func TestAResumedDismissalPostsItsCommentOnceAndKeepsItsVerdict(t *testing.T) {
 func TestPickDismissedAllReturnsEveryRejectedFinding(t *testing.T) {
 	w := newWorld(t)
 	d := w.newRun(func(st *run.State) {
-		st.Step, st.Round, st.Status = StepFix, 1, run.Stopped
+		st.Step, st.Round, st.Status, st.Turns = StepFix, 1, run.Stopped, 4
 		st.Rejected = &run.Rejected{Round: 1, Turn: 4, Items: []run.Rejection{
 			{Item: "R1-F1", Reason: "r1"},
 			{Item: "R1-F2", Reason: "r2"},
@@ -980,7 +981,7 @@ func TestPickDismissedAllReturnsEveryRejectedFinding(t *testing.T) {
 func TestDismissMarksEveryPickedFindingDismissed(t *testing.T) {
 	w := newWorld(t)
 	d := w.newRun(func(st *run.State) {
-		st.Step, st.Round, st.Status = StepFix, 1, run.Stopped
+		st.Step, st.Round, st.Status, st.Turns = StepFix, 1, run.Stopped, 4
 		st.Rejected = &run.Rejected{Round: 1, Turn: 4, Items: []run.Rejection{
 			{Item: "R1-F1", Reason: "r1"},
 			{Item: "R1-F2", Reason: "r2"},
@@ -1065,4 +1066,78 @@ func TestDismissalBodyListsEveryDismissedFinding(t *testing.T) {
 			t.Errorf("dismissal body lacks %q:\n%s", want, body)
 		}
 	}
+}
+
+// After a rejection stop, a later -max-tasks stop leaves no turn, wait or
+// task in flight, yet refuses a dismissal: the lead has had a turn since.
+func TestADismissalIsRefusedAfterTheLeadStopsOnMaxTasks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {
+			{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"},
+		}}
+		reject := true
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role != profile.Lead {
+				return "", false, false
+			}
+			if reject && strings.Contains(prompt, "Step: fix the review's findings") {
+				reject = false
+				return reply("The finding is wrong.", status.FixedStatus{Status: "fixed",
+					Fixes: []status.Fix{{Item: "R1-F1", Rejected: "the map is made on line 2"}},
+				}), false, true
+			}
+			if strings.Contains(prompt, "Your fix made no commit") {
+				return reply("Brief: one more part.", map[string]string{"status": "delegate"}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(func(st *run.State) { withSidekick(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "made no commit") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if st.Rejected == nil || st.Rejected.Turn != st.Turns {
+			t.Fatalf("Rejected = %+v, Turns = %d; want rejected turn equal to turns", st.Rejected, st.Turns)
+		}
+		if why := CanDismiss(st); why != "" {
+			t.Fatalf("CanDismiss after the rejection stop = %q, want empty", why)
+		}
+		loaded, err := d.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		loaded.Limits.MaxTasks = loaded.Tasks
+		if err := d.Save(loaded); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "past --max-tasks") || st.Step != StepFix {
+			t.Fatalf("%s at %s: %s", st.Status, st.Step, st.Reason)
+		}
+		if st.Turn != nil || st.Waiting != nil || st.Task != nil {
+			t.Errorf("state left in flight: Turn=%+v Waiting=%+v Task=%+v", st.Turn, st.Waiting, st.Task)
+		}
+		if st.Rejected == nil {
+			t.Error("Rejected = nil, want the rejection kept")
+		}
+		if why := CanDismiss(st); !strings.Contains(why, "has worked on run") {
+			t.Errorf("CanDismiss after the --max-tasks stop = %q, want has worked on run", why)
+		}
+		runBefore, err := os.ReadFile(d.File("run.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Dismiss(d, st, w.deps(), []string{"all"}); err == nil || !strings.Contains(err.Error(), "has worked on run") {
+			t.Errorf("Dismiss after the --max-tasks stop = %v, want has worked on run", err)
+		}
+		runAfter, err := os.ReadFile(d.File("run.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(runAfter) != string(runBefore) {
+			t.Error("a refused dismissal after --max-tasks changed run.json")
+		}
+	})
 }

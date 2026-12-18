@@ -498,4 +498,13 @@ func TestOutcomeOffersDismissOnlyWhenTheRunCanBeDismissed(t *testing.T) {
 	if out := b.outcome(); strings.Contains(out, ":dismiss <findings|all>") {
 		t.Errorf("outcome with no Dismiss option offers dismiss: %q", out)
 	}
+	worked := newFixture(t).rejected()
+	worked.st.Turns = worked.st.Rejected.Turn + 1
+	worked.save()
+	c := New(Options{Dir: worked.dir, Foreground: true, Dismiss: dismiss})
+	c.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	c.Update(loopDoneMsg{})
+	if out := c.outcome(); strings.Contains(out, ":dismiss <findings|all>") {
+		t.Errorf("outcome after the lead has had a turn since the fix offers dismiss: %q", out)
+	}
 }
