@@ -241,7 +241,7 @@ func localBase(ctx context.Context, primary, flagBase string) (base, why string,
 		return "", "", fmt.Errorf("the primary checkout %s has a detached HEAD, so it names no base branch: name it with --base", primary)
 	}
 	if !repo.BranchExists(ctx, b) {
-		return "", "", fmt.Errorf("the branch %s checked out in %s has no commit yet: commit to it first, or name the base branch with --base", b, primary)
+		return "", "", fmt.Errorf("the branch %s checked out in %s has no commit yet: commit to it first", b, primary)
 	}
 	return b, fmt.Sprintf("the branch checked out in %s", primary), nil
 }

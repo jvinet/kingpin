@@ -259,8 +259,9 @@ func TestLocalBase(t *testing.T) {
 		dir := repo(t)
 		sh(t, dir, "git", "checkout", "--orphan", "fresh")
 		_, _, err := localBase(ctx, dir, "")
-		if err == nil || !strings.Contains(err.Error(), "has no commit yet") || !strings.Contains(err.Error(), "--base") {
-			t.Errorf("localBase on an unborn branch = %v; want an error naming has no commit yet and --base", err)
+		want := fmt.Sprintf("the branch fresh checked out in %s has no commit yet: commit to it first", dir)
+		if err == nil || err.Error() != want {
+			t.Errorf("localBase on an unborn branch = %v; want %q", err, want)
 		}
 	})
 	t.Run("not a repository", func(t *testing.T) {
