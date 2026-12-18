@@ -286,6 +286,37 @@ func TestTheViewMergesABranchRun(t *testing.T) {
 	}
 }
 
+// A branch merge signs the merge commit when commit.gpgSign is true, as
+// git merge would.
+func TestTheViewMergesABranchRunSigned(t *testing.T) {
+	e := newEnv(t)
+	branchOrigin(t, e)
+	dir, _ := shipToReady(t)
+	signerDir := t.TempDir()
+	signer := filepath.Join(signerDir, "gpg")
+	script := `#!/bin/sh
+echo "called: $*" >> "$(dirname "$0")/gpg.log"
+cat >/dev/null
+echo "[GNUPG:] SIG_CREATED D 1 8 00 0 FAKE" >&2
+printf -- '-----BEGIN PGP SIGNATURE-----\n\nZmFrZQ==\n-----END PGP SIGNATURE-----\n'
+`
+	if err := os.WriteFile(signer, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, e.primary, "git", "config", "commit.gpgSign", "true")
+	sh(t, e.primary, "git", "config", "gpg.program", signer)
+	sh(t, e.primary, "git", "config", "user.signingkey", "FAKE")
+	fg, lock := openBranchForeground(t, dir)
+	defer lock.Release()
+	if _, err := fg.merge(); err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	out := sh(t, e.primary, "git", "--git-dir", e.origin, "cat-file", "-p", "main")
+	if !strings.Contains(out, "\ngpgsig ") {
+		t.Errorf("origin's main merge commit is not signed:\n%s", out)
+	}
+}
+
 // A branch merge refuses when origin's branch moved or is gone, when the
 // reviewed commit conflicts with origin's base, or when origin's main moves
 // at the push. A refusal changes nothing, and a second merge after the push

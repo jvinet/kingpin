@@ -1043,6 +1043,102 @@ func TestCommitTreeAndPushCommit(t *testing.T) {
 	}
 }
 
+func writeSigner(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "gpg")
+	script := `#!/bin/sh
+echo "called: $*" >> "$(dirname "$0")/gpg.log"
+cat >/dev/null
+echo "[GNUPG:] SIG_CREATED D 1 8 00 0 FAKE" >&2
+printf -- '-----BEGIN PGP SIGNATURE-----\n\nZmFrZQ==\n-----END PGP SIGNATURE-----\n'
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestCommitTreeSigns(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T) (Repo, string, string, string, string) {
+		t.Helper()
+		primary := origin(t)
+		p := Repo{Dir: primary}
+		signerDir := t.TempDir()
+		signer := writeSigner(t, signerDir)
+		run(t, primary, "config", "gpg.program", signer)
+		run(t, primary, "config", "user.signingkey", "FAKE")
+		tree := run(t, primary, "rev-parse", "HEAD^{tree}")
+		parent := run(t, primary, "rev-parse", "HEAD")
+		return p, primary, signerDir, tree, parent
+	}
+	t.Run("unset", func(t *testing.T) {
+		p, primary, signerDir, tree, parent := setup(t)
+		c, err := p.CommitTree(ctx, tree, "msg", parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out := run(t, primary, "cat-file", "-p", c); strings.Contains(out, "\ngpgsig ") {
+			t.Errorf("commit is signed with commit.gpgSign unset:\n%s", out)
+		}
+		if _, err := os.Stat(filepath.Join(signerDir, "gpg.log")); !os.IsNotExist(err) {
+			t.Errorf("the signer ran with commit.gpgSign unset: %v", err)
+		}
+	})
+	t.Run("true", func(t *testing.T) {
+		p, primary, signerDir, tree, parent := setup(t)
+		run(t, primary, "config", "commit.gpgSign", "true")
+		c, err := p.CommitTree(ctx, tree, "msg", parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out := run(t, primary, "cat-file", "-p", c); !strings.Contains(out, "\ngpgsig ") {
+			t.Errorf("commit is not signed with commit.gpgSign true:\n%s", out)
+		}
+		log, err := os.ReadFile(filepath.Join(signerDir, "gpg.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "called: --status-fd=2 -bsau FAKE"; !strings.Contains(string(log), want) {
+			t.Errorf("signer log = %q, want %q", log, want)
+		}
+	})
+	t.Run("false", func(t *testing.T) {
+		p, primary, _, tree, parent := setup(t)
+		run(t, primary, "config", "commit.gpgSign", "false")
+		c, err := p.CommitTree(ctx, tree, "msg", parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out := run(t, primary, "cat-file", "-p", c); strings.Contains(out, "\ngpgsig ") {
+			t.Errorf("commit is signed with commit.gpgSign false:\n%s", out)
+		}
+	})
+	t.Run("maybe", func(t *testing.T) {
+		p, primary, _, tree, parent := setup(t)
+		run(t, primary, "config", "commit.gpgSign", "maybe")
+		c, err := p.CommitTree(ctx, tree, "msg", parent)
+		if err == nil {
+			t.Fatal("CommitTree with commit.gpgSign=maybe succeeded")
+		}
+		if !strings.Contains(err.Error(), "reading commit.gpgsign") || !strings.Contains(err.Error(), "bad boolean config value") {
+			t.Errorf("CommitTree error = %v; want reading commit.gpgsign and bad boolean config value", err)
+		}
+		if c != "" {
+			t.Errorf("CommitTree returned commit %q despite the invalid config", c)
+		}
+	})
+	t.Run("signing fails", func(t *testing.T) {
+		p, primary, _, tree, parent := setup(t)
+		run(t, primary, "config", "commit.gpgSign", "true")
+		run(t, primary, "config", "gpg.program", filepath.Join(t.TempDir(), "missing-gpg"))
+		_, err := p.CommitTree(ctx, tree, "msg", parent)
+		if err == nil || !strings.Contains(err.Error(), "gpg failed to sign the data") {
+			t.Errorf("CommitTree error = %v; want gpg failed to sign the data", err)
+		}
+	})
+}
+
 func TestDeleteRemoteBranch(t *testing.T) {
 	ctx := context.Background()
 	primary := origin(t)

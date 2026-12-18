@@ -554,14 +554,38 @@ func (r Repo) DiffFiles(ctx context.Context, base, head string) ([]review.File, 
 
 // CommitTree creates a commit with tree as its tree, parents in the given
 // order, and message as its message. The author and committer are the ones
-// git uses in this repository. It returns the new commit's ID.
+// git uses in this repository. It returns the new commit's ID. It signs the
+// commit when commit.gpgSign is true, as git merge would: commit-tree reads no
+// signing config, so it passes -S.
 func (r Repo) CommitTree(ctx context.Context, tree, message string, parents ...string) (string, error) {
-	args := []string{"commit-tree", tree}
+	signed, err := r.signs(ctx)
+	if err != nil {
+		return "", err
+	}
+	args := []string{"commit-tree"}
+	if signed {
+		args = append(args, "-S")
+	}
+	args = append(args, tree)
 	for _, p := range parents {
 		args = append(args, "-p", p)
 	}
 	args = append(args, "-m", message)
 	return r.Run(ctx, args...)
+}
+
+// signs reports whether commit.gpgSign asks git to sign commits in this
+// repository. git commit and git merge read it; git commit-tree does not.
+func (r Repo) signs(ctx context.Context) (bool, error) {
+	out, err := r.Run(ctx, "config", "--type=bool", "--get", "commit.gpgsign")
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return false, nil
+		}
+		return false, fmt.Errorf("reading commit.gpgsign: %w", err)
+	}
+	return out == "true", nil
 }
 
 // PushCommit pushes commit to origin's branch by name. It never forces: git
