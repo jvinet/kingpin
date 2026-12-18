@@ -363,41 +363,84 @@ func TestMergeALocalRunRefuses(t *testing.T) {
 // A failure to delete the branch after a local merge to it is a warning, and
 // the merge is recorded.
 func TestMergeALocalRunWarnsWhenBranchDeletionFails(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		w := newWorld(t)
-		d, st := readyLocalRun(t, w)
-		before := localOriginCalls(w)
-		deps := w.deps()
-		deps.DeleteBranch = func(context.Context, string, string, string) error {
-			return errors.New("delete boom")
-		}
-		said, err := Merge(t.Context(), d, st, deps)
-		if err != nil {
-			t.Fatal(err)
-		}
-		wantSuffix := " Deleting the branch kingpin/1-do-x then failed: delete boom; git branch -D kingpin/1-do-x deletes it."
-		if !strings.HasSuffix(said, wantSuffix) {
-			t.Errorf("said %q, want suffix %q", said, wantSuffix)
-		}
-		st = w.state(d)
-		if st.Merged == nil || st.Merged.Method != "merge" {
-			t.Errorf("merged = %+v, want a merge", st.Merged)
-		}
-		warns := eventsOf(t, d, KindWarning)
-		if len(warns) != 1 || warns[0].Text != "deleting the branch kingpin/1-do-x after the merge failed: delete boom" {
-			t.Errorf("warnings = %+v", warns)
-		}
-		checkOriginCallsUnchanged(t, w, before, "merging with a failed branch deletion")
-	})
+	for _, c := range []struct {
+		name            string
+		worktrees       []git.Worktree
+		failWorktreesAt bool // after the base moved, from inside DeleteBranch
+		wantSuffix      string
+	}{
+		{
+			name:       "no worktree",
+			wantSuffix: " Deleting the branch kingpin/1-do-x then failed: delete boom; git branch -D kingpin/1-do-x deletes it.",
+		},
+		{
+			name: "kept worktree",
+			worktrees: []git.Worktree{
+				{Path: "/x/r", Branch: "main"},
+				{Path: "/x/wt", Branch: "kingpin/1-do-x"},
+			},
+			wantSuffix: " Deleting the branch kingpin/1-do-x then failed: delete boom; the worktree /x/wt has it checked out: git worktree remove --force /x/wt && git branch -D kingpin/1-do-x deletes both, and every file in /x/wt that is not committed.",
+		},
+		{
+			name: "primary has it",
+			worktrees: []git.Worktree{
+				{Path: "/x/r", Branch: "kingpin/1-do-x"},
+			},
+			wantSuffix: " Deleting the branch kingpin/1-do-x then failed: delete boom; /x/r has it checked out: check out another branch there, then git branch -D kingpin/1-do-x deletes it.",
+		},
+		{
+			name:            "worktree listing fails after the merge",
+			failWorktreesAt: true,
+			wantSuffix:      " Deleting the branch kingpin/1-do-x then failed: delete boom; git branch -D kingpin/1-do-x deletes it.",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				d, st := readyLocalRun(t, w)
+				w.repo.mu.Lock()
+				w.repo.worktrees = c.worktrees
+				w.repo.mu.Unlock()
+				before := localOriginCalls(w)
+				deps := w.deps()
+				deps.DeleteBranch = func(context.Context, string, string, string) error {
+					if c.failWorktreesAt {
+						w.repo.mu.Lock()
+						w.repo.worktreesErr = errors.New("worktrees boom")
+						w.repo.mu.Unlock()
+					}
+					return errors.New("delete boom")
+				}
+				said, err := Merge(t.Context(), d, st, deps)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.HasSuffix(said, c.wantSuffix) {
+					t.Errorf("said %q, want suffix %q", said, c.wantSuffix)
+				}
+				st = w.state(d)
+				if st.Merged == nil || st.Merged.Method != "merge" {
+					t.Errorf("merged = %+v, want a merge", st.Merged)
+				}
+				warns := eventsOf(t, d, KindWarning)
+				if len(warns) != 1 || warns[0].Text != "deleting the branch kingpin/1-do-x after the merge failed: delete boom" {
+					t.Errorf("warnings = %+v", warns)
+				}
+				checkOriginCallsUnchanged(t, w, before, "merging with a failed branch deletion")
+			})
+		})
+	}
 }
 
 // A local base that already holds the reviewed commit records the merge as
 // found, with a branch-deletion hint only while the branch is there.
 func TestMergeFindsALocalRunMerged(t *testing.T) {
 	for _, c := range []struct {
-		name       string
-		deleted    bool
-		wantSuffix string
+		name         string
+		deleted      bool
+		worktrees    []git.Worktree
+		worktreesErr error
+		wantSuffix   string
 	}{
 		{
 			name:       "branch present",
@@ -406,6 +449,26 @@ func TestMergeFindsALocalRunMerged(t *testing.T) {
 		{
 			name:    "branch gone",
 			deleted: true,
+		},
+		{
+			name: "branch present in a worktree",
+			worktrees: []git.Worktree{
+				{Path: "/x/other", Branch: "topic"},
+				{Path: "/x/wt", Branch: "kingpin/1-do-x"},
+			},
+			wantSuffix: " The branch kingpin/1-do-x is still there: the worktree /x/wt has it checked out: git worktree remove --force /x/wt && git branch -D kingpin/1-do-x deletes both, and every file in /x/wt that is not committed.",
+		},
+		{
+			name: "branch present in the primary checkout",
+			worktrees: []git.Worktree{
+				{Path: "/x/r", Branch: "kingpin/1-do-x"},
+			},
+			wantSuffix: " The branch kingpin/1-do-x is still there: /x/r has it checked out: check out another branch there, then git branch -D kingpin/1-do-x deletes it.",
+		},
+		{
+			name:         "worktree listing fails",
+			worktreesErr: errors.New("worktrees boom"),
+			wantSuffix:   " The branch kingpin/1-do-x is still there: git branch -D kingpin/1-do-x deletes it.",
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -421,6 +484,8 @@ func TestMergeFindsALocalRunMerged(t *testing.T) {
 				w.repo.parents[m] = []string{w.repo.base, st.Reviewed}
 				w.repo.moveLocalBaseLocked(m)
 				w.repo.deleted = c.deleted
+				w.repo.worktrees = c.worktrees
+				w.repo.worktreesErr = c.worktreesErr
 				w.repo.mu.Unlock()
 				commitTrees := len(w.repo.commitTrees)
 				said, err := Merge(t.Context(), d, st, w.deps())

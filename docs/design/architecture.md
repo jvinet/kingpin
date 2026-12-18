@@ -1237,10 +1237,15 @@ a bisect, when `git worktree list` shows it detached; then
 `git update-ref refs/heads/<base> <merge> <old tip>`, which refuses when the base
 moved since kingpin read it. A refusal moves no branch, and `:merge` again merges
 onto the base as it is then. kingpin then deletes the run's branch at the
-reviewed commit; a failure is a warning that gives `git branch -D <branch>`. The
-run records the merge with method `merge`. A kill after the merge commit is made
+reviewed commit; a failure is a warning whose hint gives `git branch -D
+<branch>`. While a worktree has the branch checked out, the hint gives `git
+worktree remove --force <path> && git branch -D <branch>` instead, and says
+that this also deletes every file there that is not committed; when the primary
+checkout has it, it says to check out another branch there first. The run
+records the merge with method `merge`. A kill after the merge commit is made
 leaves the run unmerged; a kill after the base moved lands on the found path,
-which gives `git branch -D <branch>` while the branch is still there. In
+whose hint follows the same worktree and primary rules while the branch is still
+there. In
 `kingpin watch`, `:merge` opens `git checkout <base> && git merge --no-ff
 <Reviewed>`, to run in the primary checkout.
 

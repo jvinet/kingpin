@@ -238,7 +238,7 @@ func (l *Loop) mergeLocal(ctx context.Context) (string, error) {
 	warn := ""
 	if delErr != nil {
 		warn = fmt.Sprintf("deleting the branch %s after the merge failed: %v", st.Branch, delErr)
-		said += fmt.Sprintf(" Deleting the branch %s then failed: %v; git branch -D %s deletes it.", st.Branch, delErr, st.Branch)
+		said += fmt.Sprintf(" Deleting the branch %s then failed: %v; %s.", st.Branch, delErr, branchDeleteHint(ctx, g, st.Branch))
 	}
 	return l.recordMerged(mergedRun{
 		m:        &run.Merge{At: time.Now(), Base: st.Base, Method: "merge", Commit: commit},
@@ -250,15 +250,39 @@ func (l *Loop) mergeLocal(ctx context.Context) (string, error) {
 	})
 }
 
+// branchDeleteHint says how to delete branch: when a worktree has it checked
+// out, git branch -D refuses, so the hint gives git worktree remove --force
+// first; when the primary checkout has it, removing the primary checkout is
+// not an option, so the hint says to check out another branch there. It gives
+// the plain git branch -D when no worktree has the branch or listing the
+// worktrees fails.
+func branchDeleteHint(ctx context.Context, g Git, branch string) string {
+	wts, err := g.Worktrees(ctx)
+	if err != nil {
+		return "git branch -D " + branch + " deletes it"
+	}
+	for i, w := range wts {
+		if w.Branch == branch && i == 0 {
+			return fmt.Sprintf("%s has it checked out: check out another branch there, then git branch -D %s deletes it", w.Path, branch)
+		}
+	}
+	for _, w := range wts {
+		if w.Branch == branch {
+			return fmt.Sprintf("the worktree %s has it checked out: git worktree remove --force %s && git branch -D %s deletes both, and every file in %s that is not committed", w.Path, w.Path, branch, w.Path)
+		}
+	}
+	return "git branch -D " + branch + " deletes it"
+}
+
 // recordLocalFound records a local run whose reviewed commit the local base
-// already holds, with no method or commit, and says whether a ship run's
-// branch is still there.
+// already holds, with no method or commit, and says how to delete a ship
+// run's branch when it is still there.
 func (l *Loop) recordLocalFound(ctx context.Context, g Git) (string, error) {
 	st := l.st
 	what := fmt.Sprintf("%s into %s", st.Branch, st.Base)
 	said := fmt.Sprintf("%s was already merged into %s: the run records it.", st.Branch, st.Base)
 	if at, err := g.Resolve(ctx, "refs/heads/"+st.Branch); err == nil && at != "" {
-		said += fmt.Sprintf(" The branch %s is still there: git branch -D %s deletes it.", st.Branch, st.Branch)
+		said += fmt.Sprintf(" The branch %s is still there: %s.", st.Branch, branchDeleteHint(ctx, g, st.Branch))
 	}
 	return l.recordMerged(mergedRun{
 		m:        &run.Merge{At: time.Now(), Base: st.Base},

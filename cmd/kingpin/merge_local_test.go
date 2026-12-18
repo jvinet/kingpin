@@ -377,8 +377,19 @@ func TestTheViewMergesALocalRunWhoseWorktreeWasKept(t *testing.T) {
 	if len(parents) != 3 || parents[0] != main || parents[1] != oldMain || parents[2] != st.Reviewed {
 		t.Errorf("main's parents = %v; want %s %s %s", parents, main, oldMain, st.Reviewed)
 	}
-	if !strings.Contains(said, " Deleting the branch "+st.Branch+" then failed:") || !strings.Contains(said, "git branch -D "+st.Branch+" deletes it.") {
-		t.Errorf("said %q; want the branch deletion failure and git branch -D hint", said)
+	wtPath := worktreePathForBranch(t, e.primary, st.Branch)
+	if wtPath == "" {
+		t.Fatalf("git worktree list names no worktree for branch %s", st.Branch)
+	}
+	if wtPath != st.Worktree {
+		t.Logf("git worktree list prints %q for branch %s; run.json has %q", wtPath, st.Branch, st.Worktree)
+	}
+	wantHint := "the worktree " + wtPath + " has it checked out: git worktree remove --force " + wtPath + " && git branch -D " + st.Branch + " deletes both, and every file in " + wtPath + " that is not committed."
+	if !strings.Contains(said, " Deleting the branch "+st.Branch+" then failed:") || !strings.HasSuffix(said, " "+wantHint) {
+		t.Errorf("said %q; want the branch deletion failure and hint %q", said, wantHint)
+	}
+	if strings.Contains(said, "; git branch -D ") {
+		t.Errorf("said %q; want no bare git branch -D hint while a worktree holds the branch", said)
 	}
 	evs, err := dir.Events()
 	if err != nil {
@@ -406,6 +417,31 @@ func TestTheViewMergesALocalRunWhoseWorktreeWasKept(t *testing.T) {
 	if merged.Merged == nil || merged.Merged.Method != "merge" {
 		t.Errorf("recorded merge = %+v; want method merge", merged.Merged)
 	}
+	sh(t, e.primary, "git", "worktree", "remove", "--force", wtPath)
+	sh(t, e.primary, "git", "branch", "-D", st.Branch)
+	if hasBranch(e.primary, st.Branch) {
+		t.Errorf("branch %s is still there after the hinted git branch -D", st.Branch)
+	}
+	if _, err := os.Stat(wtPath); !os.IsNotExist(err) {
+		t.Errorf("worktree directory %s is still there after the hinted git worktree remove: %v", wtPath, err)
+	}
+}
+
+// worktreePathForBranch reads git worktree list --porcelain and returns the
+// path of the worktree that has branch checked out.
+func worktreePathForBranch(t *testing.T, dir, branch string) string {
+	t.Helper()
+	var cur, found string
+	for _, line := range strings.Split(sh(t, dir, "git", "worktree", "list", "--porcelain"), "\n") {
+		if path, ok := strings.CutPrefix(line, "worktree "); ok {
+			cur = path
+			continue
+		}
+		if line == "branch refs/heads/"+branch {
+			found = cur
+		}
+	}
+	return found
 }
 
 // baseCheckout refuses once the view is closing.
