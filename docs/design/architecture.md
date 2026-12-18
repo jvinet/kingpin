@@ -1215,12 +1215,11 @@ watch`, `:merge` opens the commands that merge the branch by hand in the primary
 checkout, with the reviewed commit, and records nothing.
 
 A run with no remote merges into the local base branch, and pushes nothing. It
-checks, in order: `refs/heads/<base>` names a commit; the reviewed commit is
-in the repository (otherwise kingpin refuses, as a reopen does, says the run
-cannot be merged, and says that `kingpin ship` starts a new run); and whether it
-already holds the reviewed commit, in which case kingpin records the merge as
-found, as for a branch run; the run's branch is still at the reviewed commit,
-and a refusal
+checks, in order: `refs/heads/<base>` names a commit; the reviewed commit is in
+the repository, or kingpin refuses, as a reopen does, saying the run cannot be
+merged and that `kingpin ship` starts a new run; whether the base already holds
+the reviewed commit, in which case kingpin records the merge as found, as for a
+branch run; the run's branch is still at the reviewed commit, and a refusal
 gives the command that puts it back, as a reopen's does; and
 `git merge-tree --write-tree` says the reviewed commit merges cleanly into the
 base, while a conflict names `:fix`. The merge commit is made as a branch run's
@@ -1240,17 +1239,16 @@ a bisect, when `git worktree list` shows it detached; then
 `git update-ref refs/heads/<base> <merge> <old tip>`, which refuses when the base
 moved since kingpin read it. A refusal moves no branch, and `:merge` again merges
 onto the base as it is then. kingpin then deletes the run's branch at the
-reviewed commit; a failure is a warning whose hint gives `git branch -D
-<branch>`. While a worktree has the branch checked out, the hint gives `git
-worktree remove --force <path> && git branch -D <branch>` instead, and says
-that this also deletes every file there that is not committed; when the primary
-checkout has it, it says to check out another branch there first. The run
-records the merge with method `merge`. A kill after the merge commit is made
-leaves the run unmerged; a kill after the base moved lands on the found path,
-whose hint follows the same worktree and primary rules while the branch is still
-there. In
-`kingpin watch`, `:merge` opens `git checkout <base> && git merge --no-ff
-<Reviewed>`, to run in the primary checkout.
+reviewed commit; a failure is a warning, and its hint gives
+`git branch -D <branch>`. While a worktree has the branch checked out, the hint
+gives `git worktree remove --force <path> && git branch -D <branch>` instead,
+and says that this also deletes every file there that is not committed; when
+the primary checkout has it, the hint says to check out another branch there
+first. The run records the merge with method `merge`. A kill after the merge
+commit is made leaves the run unmerged; a kill after the base moved lands on
+the found path, whose hint follows the same rules while the branch is still
+there. In `kingpin watch`, `:merge` opens `git checkout <base> && git merge
+--no-ff <Reviewed>`, to run in the primary checkout.
 
 The test for a base that moves at the push writes a `pre-receive` hook that runs
 `env -u GIT_QUARANTINE_PATH git update-ref refs/heads/main refs/heads/moved`.
