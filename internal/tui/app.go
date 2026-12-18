@@ -1465,9 +1465,10 @@ func (a *App) fixCommand(words []string) (string, tea.Cmd) {
 }
 
 // startFix reopens the run with the findings :fix picked, off the event
-// loop: it reads the PR on GitHub, or origin's branch for a run with no PR,
-// and makes the worktree again, which takes a moment. From now on the view
-// counts a loop as running, as startResume says.
+// loop: it reads the PR on GitHub, or origin's branch for a run with no PR, or
+// the local branch for a run with no remote, and makes the worktree again,
+// which takes a moment. From now on the view counts a loop as running, as
+// startResume says.
 func (a *App) startFix(message string) tea.Cmd {
 	fix, ids := a.opts.Fix, a.fixing
 	a.mode, a.fixing = modeNormal, nil

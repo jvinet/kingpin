@@ -255,3 +255,66 @@ func TestATagNamedLikeTheBaseIsNotTheBase(t *testing.T) {
 		t.Errorf("MergeTree(%s, %s) = %q, %v, %v; want a clean merge", short(baseSHA), short(c), tree, clean, err)
 	}
 }
+
+func TestRestoreWorktreeForALocalRun(t *testing.T) {
+	ctx := context.Background()
+	isolateGit(t)
+	makeRepo := func(t *testing.T) (primary, branchSHA string) {
+		t.Helper()
+		base := t.TempDir()
+		primary = filepath.Join(base, "repo")
+		if err := os.MkdirAll(primary, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, primary, "init", "--quiet", "-b", "main")
+		if err := os.WriteFile(filepath.Join(primary, "a.txt"), []byte("A\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, primary, "add", "a.txt")
+		runGit(t, primary, "commit", "--quiet", "-m", "A")
+		runGit(t, primary, "checkout", "--quiet", "-b", "kingpin/x")
+		if err := os.WriteFile(filepath.Join(primary, "x.txt"), []byte("X\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, primary, "add", "x.txt")
+		runGit(t, primary, "commit", "--quiet", "-m", "X")
+		branchSHA = runGit(t, primary, "rev-parse", "HEAD")
+		runGit(t, primary, "checkout", "--quiet", "main")
+		runGit(t, primary, "config", "remote.origin.url", filepath.Join(base, "missing.git"))
+		return primary, branchSHA
+	}
+	t.Run("local", func(t *testing.T) {
+		primary, branchSHA := makeRepo(t)
+		wt := filepath.Join(filepath.Dir(primary), "repo-restored")
+		st := &run.State{Kind: run.KindShip, Publish: run.PublishLocal, Repo: primary, Base: "main", Branch: "kingpin/x", Worktree: wt}
+		got, err := RestoreWorktree(ctx, st)
+		if err != nil {
+			t.Fatalf("RestoreWorktree = %v; want nil", err)
+		}
+		if got != branchSHA {
+			t.Errorf("RestoreWorktree returned %q; want %q", got, branchSHA)
+		}
+		if rev := runGit(t, wt, "rev-parse", "HEAD"); rev != branchSHA {
+			t.Errorf("restored worktree HEAD = %q; want %q", rev, branchSHA)
+		}
+		if br := runGit(t, wt, "symbolic-ref", "--short", "HEAD"); br != "kingpin/x" {
+			t.Errorf("restored worktree is on %q; want kingpin/x", br)
+		}
+		runGit(t, primary, "worktree", "remove", "--force", wt)
+		runGit(t, primary, "branch", "-D", "kingpin/x")
+		if _, err := RestoreWorktree(ctx, st); err == nil || !strings.Contains(err.Error(), "the branch kingpin/x is gone: the worktree is made again on it") {
+			t.Errorf("RestoreWorktree with the branch deleted = %v; want the branch is gone error", err)
+		}
+		if _, err := os.Stat(wt); !os.IsNotExist(err) {
+			t.Errorf("a worktree was created after the branch was gone: %v", err)
+		}
+	})
+	t.Run("branch fetches and fails", func(t *testing.T) {
+		primary, _ := makeRepo(t)
+		wt := filepath.Join(filepath.Dir(primary), "repo-restored-branch")
+		st := &run.State{Kind: run.KindShip, Publish: run.PublishBranch, Repo: primary, Base: "main", Branch: "kingpin/x", Worktree: wt}
+		if _, err := RestoreWorktree(ctx, st); err == nil {
+			t.Error("RestoreWorktree for a branch run succeeded with a missing origin; want its fetch to fail")
+		}
+	})
+}

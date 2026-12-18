@@ -1056,6 +1056,19 @@ with no wait for GitHub. The worktree is made again on origin's branch, and a
 request's decision reads `After round N's review found the branch ready, a person
 asked for this: ...`.
 
+A run with no remote reopens from its branch in this repository, with no fetch.
+It checks, in order: `refs/heads/<base>` names a commit; the reviewed commit is
+in the repository, since a fix starts from it; the base does not already hold
+the reviewed commit, or the run is merged and there is nothing to fix; and the
+run's branch is there and still at the reviewed commit. The refusals give the
+command that puts the branch back: `git branch <branch> <Reviewed>` when it is
+gone, and, once what differs is kept on a branch of its own,
+`git branch -f <branch> <Reviewed>` when it moved, or
+`git -C <worktree> reset --keep <Reviewed>` when the worktree the run's end kept
+has it checked out. The conflict comes from `git merge-tree` against the local
+base. The worktree is made again on the branch, and the event reads
+`made the worktree <path> again, on its branch <branch> at <sha>`.
+
 ### A conflict with the base branch
 
 GitHub runs no `pull_request` workflow on a PR that conflicts with its base branch,
@@ -2162,6 +2175,9 @@ changes named. The cancel note, and prune's note for an ended run, give
 `git branch -D <branch>`, with `git worktree remove --force <path>` first while
 the worktree stays. A merged run gets no note. `kingpin prune` deletes the run's
 directory, and with it the description and the comments. The branch stays.
+
+A person reopens a run that ended ready from its branch in this repository (see
+[Reopening a run after a ready verdict](#reopening-a-run-after-a-ready-verdict)).
 
 ### Reviewing an existing PR: `kingpin review <pr>`
 

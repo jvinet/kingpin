@@ -43,6 +43,8 @@ type fakeRepo struct {
 	pushedAt  map[string]time.Time
 	pushes    int  // pushes that moved the remote
 	deleted   bool // the local branch was deleted
+	// branchAt is where refs/heads/<branch> is, "" while it is at the head.
+	branchAt string
 	// unpushedCalls counts every Unpushed call.
 	unpushedCalls int
 	// origin is where origin's base branch is, "" while it is at base; a
@@ -241,6 +243,15 @@ func (r *fakeRepo) Resolve(_ context.Context, ref string) (string, error) {
 	if r.resolveRefErrFor != "" && ref == r.resolveRefErrFor && r.resolveRefErr != nil {
 		return "", r.resolveRefErr
 	}
+	if ref == "refs/heads/"+r.branch {
+		if r.deleted {
+			return "", fmt.Errorf("unknown revision %s", ref)
+		}
+		if r.branchAt != "" {
+			return r.branchAt, nil
+		}
+		return r.headLocked(), nil
+	}
 	if ref == "origin/main" {
 		if r.resolveErr != nil {
 			return "", r.resolveErr
@@ -254,6 +265,9 @@ func (r *fakeRepo) Resolve(_ context.Context, ref string) (string, error) {
 		return r.base, nil
 	}
 	if ref == "refs/heads/main" {
+		if r.resolveEmpty {
+			return "", nil
+		}
 		return r.localBaseLocked(), nil
 	}
 	for _, c := range r.commits {
@@ -1063,13 +1077,17 @@ func TestFakeRepoLocalBase(t *testing.T) {
 	if got, err := r.Resolve(ctx, "refs/heads/main"); err != nil || got != base {
 		t.Fatalf("Resolve(refs/heads/main) = %q, %v; want %q", got, err, base)
 	}
-	// resolveErr and resolveEmpty are for origin/main, not the local branch.
+	// resolveErr is for origin/main, not the local branch; resolveEmpty makes
+	// the local base resolve empty too.
 	r.resolveErr = fmt.Errorf("resolve failed")
-	r.resolveEmpty = true
 	if got, err := r.Resolve(ctx, "refs/heads/main"); err != nil || got != base {
-		t.Fatalf("Resolve(refs/heads/main) with resolveErr/resolveEmpty = %q, %v; want %q, nil", got, err, base)
+		t.Fatalf("Resolve(refs/heads/main) with resolveErr = %q, %v; want %q, nil", got, err, base)
 	}
 	r.resolveErr = nil
+	r.resolveEmpty = true
+	if got, err := r.Resolve(ctx, "refs/heads/main"); err != nil || got != "" {
+		t.Fatalf("Resolve(refs/heads/main) with resolveEmpty = %q, %v; want empty, nil", got, err)
+	}
 	r.resolveEmpty = false
 	moved := sha("moved")
 	r.moveLocalBase(moved)
@@ -1261,6 +1279,28 @@ func TestFakeRepoLocalBase(t *testing.T) {
 	direct.localBase = at
 	if ok, err := direct.IsAncestor(ctx, at, "refs/heads/main"); err != nil || !ok {
 		t.Errorf("IsAncestor(direct local base, refs/heads/main) = %v, %v; want true, nil", ok, err)
+	}
+
+	// The run's branch resolves to the head, branchAt while set, and fails
+	// when deleted; refs/heads/main honors resolveEmpty.
+	br := newFakeRepo("kingpin/x")
+	bc := br.commit("feat: x")
+	if got, err := br.Resolve(ctx, "refs/heads/kingpin/x"); err != nil || got != bc {
+		t.Errorf("Resolve(refs/heads/kingpin/x) = %q, %v; want head %q", got, err, bc)
+	}
+	movedBranch := sha("moved")
+	br.branchAt = movedBranch
+	if got, err := br.Resolve(ctx, "refs/heads/kingpin/x"); err != nil || got != movedBranch {
+		t.Errorf("Resolve(refs/heads/kingpin/x) with branchAt = %q, %v; want %q", got, err, movedBranch)
+	}
+	br.deleted = true
+	if _, err := br.Resolve(ctx, "refs/heads/kingpin/x"); err == nil {
+		t.Error("Resolve(refs/heads/kingpin/x) with deleted = true returned nil error")
+	}
+	br.deleted = false
+	br.resolveEmpty = true
+	if got, err := br.Resolve(ctx, "refs/heads/main"); err != nil || got != "" {
+		t.Errorf("Resolve(refs/heads/main) with resolveEmpty = %q, %v; want empty, nil", got, err)
 	}
 }
 
@@ -1708,7 +1748,7 @@ func (sc *script) noteStep(prompt string) {
 		text = m[1] + "\n" + prompt
 	}
 	for _, s := range []string{"Step: Clarify", "Clarify:", "Step: Implement", "Implement:", "Step: fix the review's findings", "findings (",
-		"Step: do what a person asked", "Step: merge origin/main in", "fix what round", "merge origin/main in to resolve",
+		"Step: do what a person asked", "Step: merge origin/main in", "Step: merge refs/heads/main in", "fix what round", "merge origin/main in to resolve",
 		"Step: fix failing checks", "failing checks (", "the failing checks and the conflict"} {
 		if strings.Contains(text, s) {
 			sc.step = s
@@ -1760,7 +1800,7 @@ func (sc *script) lead(prompt string) string {
 		return reply("Done.", status.DoneStatus{Status: "done", Title: "feat: X", Summary: "Makes X work.",
 			Requirements: []status.Requirement{{Requirement: "X works", Commits: cs, Test: "TestX"}},
 			CodePaths:    new(3), Untested: []status.Untested{}})
-	case "Step: fix the review's findings", "findings (", "Step: do what a person asked", "Step: merge origin/main in", "fix what round", "merge origin/main in to resolve":
+	case "Step: fix the review's findings", "findings (", "Step: do what a person asked", "Step: merge origin/main in", "Step: merge refs/heads/main in", "fix what round", "merge origin/main in to resolve":
 		if r := roundRE.FindStringSubmatch(text); r != nil {
 			sc.fixRound = r[1]
 		}
@@ -1841,7 +1881,7 @@ func (sc *script) extras(text string) []status.Fix {
 		c := sc.w.repo.commit("fix: what the person asked, round " + sc.fixRound)
 		fixes = append(fixes, status.Fix{Item: ItemRequest, Commit: c[:10]})
 	}
-	if strings.Contains(text, "kingpin has fetched") || strings.Contains(text, "("+ItemConflict+")") || strings.Contains(text, ", "+ItemConflict+")") {
+	if strings.Contains(text, "kingpin has fetched") || strings.Contains(text, "git merge refs/heads/") || strings.Contains(text, "("+ItemConflict+")") || strings.Contains(text, ", "+ItemConflict+")") {
 		fixes = append(fixes, status.Fix{Item: ItemConflict, Commit: sc.w.repo.mergeOrigin()[:10]})
 	}
 	return fixes

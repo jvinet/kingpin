@@ -263,14 +263,16 @@ func MakeWorktree(ctx context.Context, st *run.State) (string, error) {
 // again, at the run's path, and returns its HEAD. The run's end removed it,
 // and with a ship run's worktree, its local branch; origin's branch is the
 // PR's, so the worktree is made on it as a review run's is, whatever the
-// run's kind. A worktree that the end kept is checked, not made.
+// run's kind. A local run's worktree is made again on its local branch, with
+// no fetch. A worktree that the end kept is checked, not made.
 func RestoreWorktree(ctx context.Context, st *run.State) (string, error) {
 	return makeWorktree(ctx, st, true)
 }
 
 // makeWorktree makes the run's worktree: on origin's copy of the run's
-// branch, or, for a ship run's first setup, on a new branch from origin's
-// base, or from the local base branch for a local run, with no fetch.
+// branch, or, for a local run, on its local branch with no fetch, or, for a
+// ship run's first setup, on a new branch from origin's base, or from the
+// local base branch for a local run, with no fetch.
 func makeWorktree(ctx context.Context, st *run.State, onOrigin bool) (string, error) {
 	primary, wt := git.Repo{Dir: st.Repo}, git.Repo{Dir: st.Worktree}
 	if _, err := os.Stat(st.Worktree); err == nil {
@@ -291,19 +293,27 @@ func makeWorktree(ctx context.Context, st *run.State, onOrigin bool) (string, er
 	var err error
 	switch {
 	case onOrigin:
-		if err := primary.Fetch(ctx, st.Branch); err != nil {
-			return "", err
-		}
-		remote := "origin/" + st.Branch
-		if primary.BranchExists(ctx, st.Branch) {
-			local, _ := primary.Resolve(ctx, "refs/heads/"+st.Branch)
-			theirs, _ := primary.Resolve(ctx, remote)
-			if local != theirs {
-				return "", fmt.Errorf("the local branch %s is at %s and origin's is at %s: reconcile them first", st.Branch, short(local), short(theirs))
+		if st.Local() {
+			if primary.BranchExists(ctx, st.Branch) {
+				err = primary.AddWorktreeOn(ctx, st.Worktree, st.Branch)
+			} else {
+				return "", fmt.Errorf("the branch %s is gone: the worktree is made again on it", st.Branch)
 			}
-			err = primary.AddWorktreeOn(ctx, st.Worktree, st.Branch)
 		} else {
-			err = primary.AddWorktree(ctx, st.Worktree, st.Branch, remote)
+			if err := primary.Fetch(ctx, st.Branch); err != nil {
+				return "", err
+			}
+			remote := "origin/" + st.Branch
+			if primary.BranchExists(ctx, st.Branch) {
+				local, _ := primary.Resolve(ctx, "refs/heads/"+st.Branch)
+				theirs, _ := primary.Resolve(ctx, remote)
+				if local != theirs {
+					return "", fmt.Errorf("the local branch %s is at %s and origin's is at %s: reconcile them first", st.Branch, short(local), short(theirs))
+				}
+				err = primary.AddWorktreeOn(ctx, st.Worktree, st.Branch)
+			} else {
+				err = primary.AddWorktree(ctx, st.Worktree, st.Branch, remote)
+			}
 		}
 	default:
 		if st.Local() {
