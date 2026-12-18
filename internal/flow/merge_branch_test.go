@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -182,6 +183,51 @@ func TestMergeABranchRunWarnsWhenBranchDeletionFails(t *testing.T) {
 		warn := eventsOf(t, d, KindWarning)
 		if len(warn) != 1 || warn[0].Text != "deleting origin's "+st.Branch+" after the merge failed: delete boom" {
 			t.Errorf("warnings: %+v", warn)
+		}
+	})
+}
+
+// A branch merge whose run.json save fails reports the save error and logs
+// no merged event.
+func TestMergeABranchRunReportsSaveFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyBranchRun(t, w)
+		swapped := false
+		deps := w.deps()
+		deps.Crash = func(point string) {
+			if point != "merge:deleted" || swapped {
+				return
+			}
+			swapped = true
+			path := d.File("run.json")
+			if err := os.Remove(path); err != nil {
+				t.Fatalf("removing run.json: %v", err)
+			}
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatalf("making run.json a directory: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(path, "keep"), []byte("x"), 0o600); err != nil {
+				t.Fatalf("filling run.json's directory: %v", err)
+			}
+		}
+		_, err := Merge(t.Context(), d, st, deps)
+		if err == nil {
+			t.Fatal("Merge succeeded despite the run.json save failure")
+		}
+		if !swapped {
+			t.Fatal("Merge never reached the merge:deleted crash point")
+		}
+		wantPrefix := st.Branch + " into " + st.Base + " is merged, and recording it in run.json failed: "
+		if !strings.HasPrefix(err.Error(), wantPrefix) {
+			t.Errorf("error %q does not start with %q", err, wantPrefix)
+		}
+		inner := errors.Unwrap(err)
+		if inner == nil || err.Error() != wantPrefix+inner.Error() {
+			t.Errorf("error %q is not %q followed by the save error %v", err, wantPrefix, inner)
+		}
+		if n := len(eventsOf(t, d, KindMerged)); n != 0 {
+			t.Errorf("a failed save recorded %d merged events: %+v", n, eventsOf(t, d, KindMerged))
 		}
 	})
 }
