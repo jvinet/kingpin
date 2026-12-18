@@ -1618,3 +1618,94 @@ func TestAMixedRejectionRecordsEveryRejectedFinding(t *testing.T) {
 		}
 	})
 }
+
+// A fix of findings that makes no commit writes its decisions into the PR body
+// when it stops, and they stay there through a dismissal.
+func TestADecisionOfAFixOfFindingsThatStopsReachesThePRBody(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		reject := true
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && reject && strings.Contains(prompt, "Step: fix the review's findings") {
+				reject = false
+				return reply("The finding is wrong.", status.FixedStatus{Status: "fixed",
+					Fixes: []status.Fix{{Item: "R1-F1", Rejected: "the map is made on line 2"}},
+					Decisions: []status.Decision{
+						{Decision: "keep the heading as it is", Why: "the heading is the issue title"},
+					},
+				}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "made no commit") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if body := w.gh.prs[0].Body; !strings.Contains(body, "keep the heading as it is") {
+			t.Errorf("the PR body lacks the fix's decision after the stop:\n%s", body)
+		}
+		if _, err := Dismiss(d, st, w.deps(), []string{"R1-F1"}); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("after dismissal: %s: %s", st.Status, st.Reason)
+		}
+		if body := w.gh.prs[0].Body; !strings.Contains(body, "keep the heading as it is") {
+			t.Errorf("the PR body lacks the fix's decision after the dismissal:\n%s", body)
+		}
+	})
+}
+
+// A fix of findings that makes no commit writes its decisions into
+// description.md in a run with no PR, and they stay there through a dismissal.
+func TestADecisionOfAFixOfFindingsThatStopsReachesTheDescriptionInARunWithNoPR(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {
+			{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"},
+		}}
+		reject := true
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && reject && strings.Contains(prompt, "Step: fix the review's findings") {
+				reject = false
+				return reply("The finding is wrong.", status.FixedStatus{Status: "fixed",
+					Fixes: []status.Fix{{Item: "R1-F1", Rejected: "the map is made on line 2"}},
+					Decisions: []status.Decision{
+						{Decision: "keep the heading as it is", Why: "the heading is the issue title"},
+					},
+				}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(func(st *run.State) { branchRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "made no commit") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		body, err := os.ReadFile(d.File(run.DescriptionFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), "keep the heading as it is") {
+			t.Errorf("description.md lacks the fix's decision after the stop:\n%s", body)
+		}
+		if _, err := Dismiss(d, st, w.deps(), []string{"R1-F1"}); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("after dismissal: %s: %s", st.Status, st.Reason)
+		}
+		body, err = os.ReadFile(d.File(run.DescriptionFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), "keep the heading as it is") {
+			t.Errorf("description.md lacks the fix's decision after the dismissal:\n%s", body)
+		}
+	})
+}

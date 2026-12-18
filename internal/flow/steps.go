@@ -1123,6 +1123,7 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 		if err := l.save(); err != nil {
 			return err
 		}
+		l.syncDecisions(ctx)
 		return stopf("the lead's fix made no commit, so nothing was pushed (%s rejected: %s); a person settles it: "+
 			"kingpin resume --run %s --message '<what to do>' has the lead fix them, "+
 			"and kingpin resume --run %s --dismiss <findings|all> accepts the lead's rejections of findings",
@@ -1262,6 +1263,7 @@ func (l *Loop) afterRerun(ctx context.Context, requested bool, unsent []int64, s
 		return err
 	}
 	if stop != nil {
+		l.syncDecisions(ctx)
 		return stop
 	}
 	if requested {

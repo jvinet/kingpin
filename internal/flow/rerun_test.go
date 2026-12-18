@@ -1426,3 +1426,38 @@ func TestTheRerunSettleStopNamesEveryStaleCheck(t *testing.T) {
 		}
 	})
 }
+
+// A check fix that cannot run its check again still writes the decisions of
+// its fixed status into the PR body when it stops.
+func TestADecisionOfACheckFixThatCannotRunItsCheckAgainReachesThePRBody(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		const link = "https://ci.example/1"
+		w.gh.checksFor = func(_ string, since time.Duration) []review.CheckRun {
+			bucket := review.BucketPending
+			if since >= time.Minute {
+				bucket = review.BucketFail
+			}
+			return []review.CheckRun{{Name: "ext", Bucket: bucket, Link: link}}
+		}
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && strings.Contains(prompt, "## Step: fix failing checks") {
+				return reply("Keep it.", status.FixedStatus{Status: "fixed",
+					Fixes: []status.Fix{{Item: "ext", Rejected: "a flaky test: it passes on main"}},
+					Decisions: []status.Decision{
+						{Decision: "keep ext as it is", Why: "it fails on main too"},
+					},
+				}), false, true
+			}
+			return "", false, false
+		}
+		d := checksRun(t, w)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || st.Step != StepChecks {
+			t.Fatalf("%s at %s, want stopped at checks: %s", st.Status, st.Step, st.Reason)
+		}
+		if body := w.gh.prs[0].Body; !strings.Contains(body, "keep ext as it is") {
+			t.Errorf("the PR body lacks the check fix's decision:\n%s", body)
+		}
+	})
+}
