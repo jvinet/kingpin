@@ -965,7 +965,8 @@ the request is typed, opens the whole refusal in a detail, titled `fix refused`,
 besides the one-row flash. A refusal that `:fix` gives before it asks for the
 request, such as a merge under way, a run not ended or not ready, a merged run,
 a bad pick, or under `kingpin watch` the `kingpin resume` command, shows only in
-the command bar's row, and a refused `:resume` only flashes.
+the one-row status line at the bottom, where the flash goes, and opens no
+detail; a refused `:resume` only flashes.
 
 A run with no pull request reopens from origin's branch instead of a pull
 request. It checks, in order: fetch origin's base and resolve it, and refuse
@@ -1082,7 +1083,8 @@ because a refusal can end with the git command that puts origin's branch back,
 which is longer than the row. A refusal that `:merge` gives before it asks,
 such as an argument, a merge under way, a run not ended or not ready, a merged
 run, or under `kingpin watch` a pr run's `gh pr merge` command, shows only in
-the command bar's row.
+the one-row status line at the bottom, where the flash goes, and opens no
+detail.
 
 A run with no pull request has no PR for GitHub to merge: `:merge` has kingpin
 make the merge commit itself and push it to origin's base. It checks, in order:
