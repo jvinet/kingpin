@@ -1893,6 +1893,13 @@ run <checks> again on <commit>, whose failures the lead rejected`, and goes back
 to the checks step on the same commit, in the same round. A request makes no new
 round.
 
+A check fix for a conflict alone that pushes nothing, because the lead named a
+merge already on the branch while GitHub's conflict status lagged, sends no
+request and adds no note to the fix comment. kingpin logs that the pushed commit
+already holds the base's commit, keeps any request still outstanding, and goes
+back to the checks step, where it asks GitHub about the conflict again.
+`--max-check-fixes` still bounds it.
+
 **Limits.** `CheckFixes` does not change. A check that fails again starts another
 check fix with its new link, and `--max-check-fixes` stops the run as before:
 `still failing after n fixes in a row`. The verdict does not change: it still
@@ -2187,10 +2194,12 @@ The lead's fix can reject a finding, which ship_issue.py's cannot, but a rejecti
 does not close it: if the next reviewer still finds the problem in the code, the
 finding blocks again. So a disagreement between the lead and the reviewer stops the
 run, on a fix of a review's findings that made no commit or at `--max-rounds`, and
-a person settles it, with the worktree and both sessions still there. A person
-settles it either way: `--message` has the lead fix the findings, or `--dismiss`
-(or `:dismiss`) accepts the lead's rejections. A dismissed finding does not block,
-the next Ledger leaves it out, and after a reopen a re-list of it does not block
+a person settles it, with the worktree and both sessions still there. The stop on
+a fix of findings that made no commit is settled either way: `--message` has the
+lead fix the findings, or `--dismiss` (or `:dismiss`) accepts the lead's
+rejections; the `--max-rounds` stop goes on with a higher `--max-rounds`. A
+dismissed finding does not block, the next Ledger leaves it out, and after a
+reopen a re-list of it does not block
 (see [Settling a fix that pushes nothing](#settling-a-fix-that-pushes-nothing)).
 A failing check is no such disagreement: no reviewer takes part, and the check
 settles it by running again
