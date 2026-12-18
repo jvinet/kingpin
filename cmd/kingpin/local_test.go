@@ -172,6 +172,85 @@ func TestPruneALocalRun(t *testing.T) {
 		}
 	})
 
+	t.Run("ended, a newer run works at its worktree path", func(t *testing.T) {
+		p := newPruneEnv(t)
+		e := p.env
+		sh(t, e.primary, "git", "remote", "remove", "origin")
+		sh(t, e.primary, "git", "branch", "kingpin/older", "main")
+		newDir, newWT := stoppedLocalRun(t, e, "r-new", "kingpin/new")
+		newSt, err := newDir.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		newSt.Code = "NEW1"
+		oldDir := p.add(&run.State{ID: "r-old", Code: "OLD1", Kind: run.KindShip, Status: run.Ended, Ready: true,
+			Publish: run.PublishLocal, Branch: "kingpin/older", Worktree: newWT}, 2*week)
+		p.add(newSt, time.Hour)
+		want := "the branch kingpin/older holds the work, and stays; to delete it: git branch -D kingpin/older"
+		for _, args := range [][]string{
+			{"prune", "--older-than", "1w", "--dry-run"},
+			{"prune", "--older-than", "1w"},
+		} {
+			code, out := kingpin(t, args...)
+			if code != 0 || !strings.Contains(out, want) {
+				t.Errorf("%v: exit %d:\n%s\nwant %q", args, code, out, want)
+			}
+			for _, line := range strings.Split(out, "\n") {
+				if strings.Contains(line, "git worktree remove") {
+					t.Errorf("%v: output names git worktree remove: %q", args, line)
+				}
+			}
+		}
+		if _, err := os.Stat(oldDir.Path); !os.IsNotExist(err) {
+			t.Errorf("OLD's run directory is still there: %v", err)
+		}
+		if _, err := os.Stat(newDir.Path); err != nil {
+			t.Errorf("NEW's run directory is gone: %v", err)
+		}
+		if _, err := os.Stat(newWT); err != nil {
+			t.Errorf("NEW's worktree is gone: %v", err)
+		}
+		if !hasBranch(e.primary, "kingpin/older") {
+			t.Error("the branch kingpin/older is gone")
+		}
+	})
+
+	t.Run("stopped, a newer run works at its worktree path", func(t *testing.T) {
+		p := newPruneEnv(t)
+		e := p.env
+		sh(t, e.primary, "git", "remote", "remove", "origin")
+		sh(t, e.primary, "git", "branch", "kingpin/older", "main")
+		newDir, newWT := stoppedLocalRun(t, e, "r-new", "kingpin/new")
+		newSt, err := newDir.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		newSt.Code = "NEW2"
+		oldDir := p.add(&run.State{ID: "r-old", Code: "OLD2", Kind: run.KindShip, Status: run.Stopped,
+			Publish: run.PublishLocal, Branch: "kingpin/older", Worktree: newWT}, 2*week)
+		p.add(newSt, time.Hour)
+		code, out := kingpin(t, "prune", "--older-than", "1w", "--incomplete")
+		for _, want := range []string{
+			"left the worktree " + newWT + " to run NEW2, which works in it",
+			"the branch kingpin/older holds the work, and stays; to delete it: git branch -D kingpin/older",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("prune: exit %d:\n%s\nwant %q", code, out, want)
+			}
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if strings.Contains(line, "git worktree remove") {
+				t.Errorf("prune output names git worktree remove: %q", line)
+			}
+		}
+		if _, err := os.Stat(oldDir.Path); !os.IsNotExist(err) {
+			t.Errorf("OLD's run directory is still there: %v", err)
+		}
+		if _, err := os.Stat(newWT); err != nil {
+			t.Errorf("NEW's worktree is gone: %v", err)
+		}
+	})
+
 	t.Run("ended, merged", func(t *testing.T) {
 		p := newPruneEnv(t)
 		dir := p.add(&run.State{ID: "r-merged", Code: "MRG1", Kind: run.KindShip, Status: run.Ended, Ready: true,

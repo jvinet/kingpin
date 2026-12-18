@@ -234,7 +234,7 @@ func (p *pruner) one(r pruneRun) (pruned, error) {
 		if r.st.Status == run.Ended {
 			o.notes = endedWorktree(r)
 			if r.st.NoPR() {
-				if note := flow.ClosePRNote(r.st); note != "" {
+				if note := closeNote(r); note != "" {
 					o.notes = append(o.notes, note)
 				}
 			}
@@ -266,7 +266,7 @@ func (p *pruner) one(r pruneRun) (pruned, error) {
 	if r.st.Status == run.Ended {
 		o.notes = endedWorktree(r)
 		if r.st.NoPR() {
-			if note := flow.ClosePRNote(r.st); note != "" {
+			if note := closeNote(r); note != "" {
 				o.notes = append(o.notes, note)
 			}
 		}
@@ -305,13 +305,24 @@ func (p *pruner) end(r pruneRun) (notes []string, keep bool) {
 		}
 		notes = append(notes, why)
 	}
-	if note := flow.ClosePRNote(st); note != "" {
+	if note := closeNote(r); note != "" {
 		if r.prHeir != nil {
 			note = fmt.Sprintf("the PR %s stays open: run %s works on it", st.PR.URL, r.prHeir.Handle())
 		}
 		notes = append(notes, note)
 	}
 	return notes, false
+}
+
+// closeNote is flow.ClosePRNote for a run prune deletes. A worktree that a
+// newer run works in is that run's, so the note names no worktree then.
+func closeNote(r pruneRun) string {
+	if r.wtHeir != nil {
+		st := *r.st
+		st.Worktree = ""
+		return flow.ClosePRNote(&st)
+	}
+	return flow.ClosePRNote(r.st)
 }
 
 // wouldEnd says what end would do with a run, and changes nothing. A worker
