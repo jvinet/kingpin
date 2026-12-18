@@ -1213,10 +1213,10 @@ func TestFixThatPushesNothing(t *testing.T) {
 	})
 }
 
-// A rejection that names a commit already on the branch is not recorded as a
-// rejected item: only an item with no commit and not fixed in the description
-// is a rejection.
-func TestARejectionThatNamesAnOldCommitIsNotRecorded(t *testing.T) {
+// An entry that names a commit already on the branch and gives no rejected
+// reason is not recorded as a rejection; only an entry with a rejected reason
+// is.
+func TestAnEntryWithACommitAndNoReasonIsNotARejection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
 		w.gh.checksFor = passing

@@ -1225,7 +1225,7 @@ func (l *Loop) rerunFailing(ctx context.Context) (note string, unsent []int64, e
 	l.crash("rerun:after")
 	if len(texts) > 0 {
 		reason := strings.Join(texts, "; ") + ". Run the failed jobs again on GitHub, or fix what refused the request; a resume then reads the checks on " + short(l.st.Pushed) + " again"
-		return "kingpin did not run the rejected checks again: " + reason, unsent, &Stop{Reason: reason}
+		return "kingpin could not run every rejected check again: " + reason, unsent, &Stop{Reason: reason}
 	}
 	allNames := make([]string, 0, len(l.st.Rerun.Checks))
 	for _, rc := range l.st.Rerun.Checks {

@@ -702,6 +702,13 @@ func TestARequestRefusedForOneRunKeepsTheOther(t *testing.T) {
 		if calls := w.gh.rerunCalls(); !slices.Equal(calls, []int64{11, 12}) {
 			t.Errorf("rerunCalls = %v, want [11, 12]", calls)
 		}
+		comment := commentContaining(w, "kind=check-fix-t")
+		if !strings.Contains(comment, "kingpin could not run every rejected check again: GitHub did not run lint again") {
+			t.Errorf("the check fix comment lacks the partial-refusal note:\n%s", comment)
+		}
+		if strings.Contains(comment, "did not run the rejected checks again") {
+			t.Errorf("the check fix comment uses the single-run note after a partial send:\n%s", comment)
+		}
 		before := len(w.prompts[profile.Lead])
 		w.gh.checksFor = func(_ string, since time.Duration) []review.CheckRun {
 			return []review.CheckRun{
@@ -992,7 +999,7 @@ func TestAnAttemptReadWhenSendingStopsAndKeepsTheRequest(t *testing.T) {
 		if !slices.Equal(unsent, []int64{11}) {
 			t.Errorf("unsent = %v, want [11]", unsent)
 		}
-		if want := "kingpin did not run the rejected checks again: " + err.Error(); note != want {
+		if want := "kingpin could not run every rejected check again: " + err.Error(); note != want {
 			t.Errorf("note = %q, want %q", note, want)
 		}
 		if l.st.Rerun == nil || len(l.st.Rerun.Checks) != 1 || l.st.Rerun.Checks[0].Run != 11 {
