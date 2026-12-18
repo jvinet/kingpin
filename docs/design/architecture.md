@@ -1807,7 +1807,7 @@ section on the detail says.
 Each comment kingpin would post goes to `rounds/<n>/comments/<kind>.md`. Its
 marker is how a resumed loop finds it. A comment file is written whole:
 `recordOnce` does not apply the cut that `postOnce` applies to a posted comment,
-which cuts a body longer than `review.MaxComment` (65000 characters) and ends
+which cuts a body longer than `review.MaxComment` (65000 bytes) and ends
 it `(truncated: the whole text is in the run directory)`. The review comment's
 notes are still cut to `review.MaxComment` in every run, branch runs included,
 by `RenderReview`, and end with `(truncated: the whole reply is in the run
