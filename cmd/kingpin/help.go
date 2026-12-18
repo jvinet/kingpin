@@ -117,7 +117,10 @@ var pages = map[string]page{
 			"until a review finds the PR ready. It never merges on its own: :merge in " +
 			"the view merges the PR when you ask. When origin is not on GitHub, ship " +
 			"pushes the branch to origin and opens no PR, and keeps the description and " +
-			"the review comments in the run directory; --publish chooses instead.",
+			"the review comments in the run directory. With no origin, it pushes " +
+			"nothing: the branch stays in the repository and holds the work, and the " +
+			"base branch is the one checked out in the primary checkout. --publish " +
+			"chooses instead.",
 		groups: []group{
 			{title: "Issue and branch", flags: []string{"file", "base", "publish", "branch", "worktree"}},
 			rolesGroup,

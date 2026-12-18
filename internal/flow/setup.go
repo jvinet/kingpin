@@ -102,6 +102,7 @@ type ShipInput struct {
 	PublishWhy string
 	Origin     string
 	Base       string
+	BaseWhy    string
 	Issue      *github.Issue // nil for a local issue
 	Local      *LocalIssue
 	Bindings   profile.Bindings
@@ -141,7 +142,7 @@ func CreateShip(ctx context.Context, in ShipInput) (*run.Dir, error) {
 	}
 	st := &run.State{
 		ID: RunID(repo, desc, in.Now), Kind: run.KindShip, Created: in.Now,
-		Repo: in.Primary, Slug: in.Slug, Base: in.Base, Issue: issue,
+		Repo: in.Primary, Slug: in.Slug, Base: in.Base, BaseWhy: in.BaseWhy, Issue: issue,
 		Publish: in.Publish, PublishWhy: in.PublishWhy, Origin: in.Origin,
 		Worktree: worktree, Branch: branch, Bindings: in.Bindings, Prompts: in.Prompts,
 		Harnesses: in.Harnesses, Limits: in.Limits.WithDefaults(), Unattended: in.Unattended,

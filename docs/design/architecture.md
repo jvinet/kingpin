@@ -1973,7 +1973,8 @@ request takes only a local issue.
 A run publishes in one of three ways, recorded in `run.json` as `publish`: `pr`
 (push the branch and open a pull request on GitHub; a run with no `publish` is
 one), `branch` (push the branch to origin, open no pull request), and `local`
-(not built yet).
+(push nothing: the run's branch stays in the repository; see [Without a
+remote](#without-a-remote)).
 
 A branch run's description is `description.md` in the run directory: the text a
 pull request's body would hold. It is written at Publish, by a fix's correction,
@@ -2041,15 +2042,14 @@ asks a host by `auth status --hostname <host> --json hosts`, with the evidence
 in `HasAccount`'s comment. When gh is there but answers with no such JSON, the
 run is refused, naming `--publish`; with `--publish pr` it is not refused, because
 kingpin takes the person's word and makes a pr run. Any other origin gives a
-branch run, and no origin is refused with "this repository has no origin:
-kingpin pushes the run's branch to origin, and runs without a remote are not
-built yet". With no gh on `PATH`, an origin on a host other than `github.com`
+branch run, and no origin gives a `local` run. With no gh on `PATH`, an origin
+on a host other than `github.com`
 still gives a branch run, but its reason, the refusal of `--publish pr` and the
 refusal of `kingpin review` say that gh was not there to ask about the host, and
 name `gh auth login --hostname <host>`, where `<host>` is origin's host as
 resolved above; an origin with no host reads as not on GitHub.
 
-`--publish pr|branch` on `ship` chooses instead. `--publish branch` calls gh for
+`--publish pr|branch|local` on `ship` chooses instead. `--publish branch` calls gh for
 nothing; `--publish pr` with an origin not on GitHub is a usage error naming
 origin's URL. An origin on `github.com` with no gh on `PATH` is refused, naming
 both ways out: install and sign in with gh, or use `--publish branch`. `resume`
@@ -2071,6 +2071,26 @@ kingpin records and shows origin's URL with its credentials removed: all of an
 http(s) URL's userinfo, which can be a token on its own, and another scheme's
 password. So a token in origin's URL reaches no banner, error, run file or
 prompt.
+
+### Without a remote
+
+A repository with no origin gives a `local` run. When it has other remotes,
+the reason names them and says kingpin pushes to origin only, so the run pushes
+nothing; with no remote it reads `this repository has no remote`.
+
+`--publish local` makes a run `local` in any repository. kingpin then reads
+nothing from origin, not even its URL, and `run.json` records no `origin`.
+`--publish pr` or `--publish branch` with no origin is a usage error that names
+`--publish local`.
+
+A local run takes a local issue only. Its base is `--base`, which must name a
+local branch, or the branch the primary checkout has checked out. A detached
+HEAD is refused naming `--base`, and so is an unborn branch. `run.json` records
+why as `base_why`: `--base chose it`, or `the branch checked out in <path>`. The
+banner says `keeps the branch in this repository, with no remote: <why>`, and
+names the branch with ` (local)`.
+
+`kingpin review` with no origin is refused: it takes a pull request on GitHub.
 
 ### Reviewing an existing PR: `kingpin review <pr>`
 

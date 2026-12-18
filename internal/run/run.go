@@ -70,7 +70,7 @@ type PR struct {
 const (
 	PublishPR     = "pr"     // push the branch to origin and open a pull request on GitHub
 	PublishBranch = "branch" // push the branch to origin, and open no pull request
-	PublishLocal  = "local"  // push nothing; not built yet
+	PublishLocal  = "local"  // push nothing: the run's branch stays in the repository, with no remote
 )
 
 // DescriptionFile is the description of a run with no pull request, in its directory.
@@ -178,6 +178,9 @@ type State struct {
 	// PublishWhy says why kingpin chose Publish as it created the run, for
 	// the banner of every loop that runs it.
 	PublishWhy string `json:"publish_why,omitempty"`
+	// BaseWhy says why kingpin chose Base as it created a local run, for
+	// the Setup event; empty in other runs.
+	BaseWhy string `json:"base_why,omitempty"`
 	// Origin is origin's URL as configured when the run was created, with
 	// its credentials removed.
 	Origin     string            `json:"origin,omitempty"`
@@ -333,6 +336,10 @@ func (s *State) Publishes() string {
 	}
 	return s.Publish
 }
+
+// Local reports whether the run pushes nothing: its branch stays in the
+// repository, with no remote.
+func (s *State) Local() bool { return s.Publishes() == PublishLocal }
 
 // NoPR reports whether the run opens no pull request.
 func (s *State) NoPR() bool { return s.Publishes() != PublishPR }

@@ -35,6 +35,30 @@ func TestCreateShipRecordsPublish(t *testing.T) {
 	}
 }
 
+// A local run records its base and why, and no origin.
+func TestCreateShipRecordsLocalBase(t *testing.T) {
+	base := t.TempDir()
+	primary := filepath.Join(base, "repo")
+	if err := os.MkdirAll(primary, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := CreateShip(context.Background(), ShipInput{
+		Root: filepath.Join(base, "runs"), Primary: primary, Base: "trunk", BaseWhy: "the branch checked out in /x",
+		Publish: run.PublishLocal, PublishWhy: "this repository has no remote",
+		Local: &LocalIssue{Title: "Do X", Body: "Keep it"}, Prompts: "default", Now: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Publish != run.PublishLocal || st.PublishWhy != "this repository has no remote" || st.Base != "trunk" || st.BaseWhy != "the branch checked out in /x" || st.Origin != "" {
+		t.Errorf("local run fields = publish %q, why %q, base %q, base why %q, origin %q", st.Publish, st.PublishWhy, st.Base, st.BaseWhy, st.Origin)
+	}
+}
+
 // CreateReview writes publish: pr in run.json, not only a field that loads
 // as pr when absent.
 func TestCreateReviewRecordsPublish(t *testing.T) {
