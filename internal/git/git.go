@@ -520,9 +520,9 @@ func (r Repo) MergeTree(ctx context.Context, base, head string) (tree string, cl
 }
 
 // CanWriteTree reports whether this git has merge-tree --write-tree, by
-// merging HEAD with itself. On failure it names git's version and the
-// command's stderr; merge-tree's --write-tree is dated to git 2.38 by git's
-// release notes.
+// merging HEAD with itself. It fails for a git without --write-tree (dated to
+// 2.38 by git's release notes) and for a HEAD that names no commit. The error
+// names git's version, the command's stderr, and both needs.
 func (r Repo) CanWriteTree(ctx context.Context) error {
 	_, err := r.Run(ctx, "merge-tree", "--write-tree", "HEAD", "HEAD")
 	if err == nil {
@@ -537,7 +537,7 @@ func (r Repo) CanWriteTree(ctx context.Context) error {
 	if errors.As(err, &ge) {
 		stderr = ge.Stderr
 	}
-	return fmt.Errorf("%s cannot merge without a checkout: git merge-tree --write-tree HEAD HEAD failed (%s); a run with no pull request needs merge-tree's --write-tree, which git's release notes date to 2.38", version, strings.TrimSpace(stderr))
+	return fmt.Errorf("%s: git merge-tree --write-tree HEAD HEAD failed (%s); a run with no pull request needs merge-tree's --write-tree, which git's release notes date to 2.38, and a HEAD that names a commit", version, strings.TrimSpace(stderr))
 }
 
 // DiffFiles returns the files changed between base and head, as git diff -M

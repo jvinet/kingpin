@@ -921,6 +921,15 @@ func TestCanWriteTree(t *testing.T) {
 		}
 	})
 
+	t.Run("HEAD names no commit", func(t *testing.T) {
+		dir := t.TempDir()
+		run(t, dir, "init", "--quiet", "-b", "main")
+		err := (Repo{Dir: dir}).CanWriteTree(ctx)
+		if err == nil || !strings.Contains(err.Error(), "a HEAD that names a commit") || !strings.Contains(err.Error(), "merge-tree --write-tree HEAD HEAD failed") {
+			t.Errorf("CanWriteTree on an unborn HEAD = %v; want a HEAD that names a commit and the failed probe", err)
+		}
+	})
+
 	t.Run("version fails", func(t *testing.T) {
 		dir := t.TempDir()
 		script := "#!/bin/sh\necho \"fatal: nope\" >&2\nexit 1\n"

@@ -1884,9 +1884,11 @@ A branch run takes a local issue only. Its base is `--base`, or origin's HEAD
 (`git ls-remote --symref origin HEAD`, which answered `ref: refs/heads/trunk` in
 a clone with no `origin/HEAD`, measured 2026-12-17), and it is refused with no
 HEAD, naming `--base`. kingpin tries `git merge-tree --write-tree HEAD HEAD` as
-it creates a branch run, and refuses with git's version when it fails:
-merge-tree's `--write-tree` came in git 2.38 per git's release notes, not
-measured here. `kingpin review` is refused when origin is not on GitHub; when
+it creates a branch run, and refuses with git's version and git's error when it
+fails: merge-tree's `--write-tree` came in git 2.38 per git's release notes, not
+measured here, and a HEAD that names no commit fails the same probe (git 2.56.1
+on 2026-12-17 printed `merge-tree: HEAD - not something we can merge`, exit 1).
+`kingpin review` is refused when origin is not on GitHub; when
 gh fails to answer, the error names `gh auth status --hostname <host>`. The
 banner says which way the run publishes, and why.
 
