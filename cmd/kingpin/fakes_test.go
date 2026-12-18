@@ -115,6 +115,7 @@ func fakeReply(role, prompt string) (string, error) {
 		if m := reviewRound.FindStringSubmatch(prompt); m != nil && m[1] == "1" {
 			// $FAKE_LOW: round 1 finds one low, which does not block at the
 			// default --block-on. $FAKE_MED: one med, which does.
+			// $FAKE_TWO_MED: with $FAKE_MED, a second med on feature.txt:1.
 			// $FAKE_MED_AFTER_REOPEN: a review of the change since a ready
 			// verdict finds one med on feature.txt:1.
 			for _, sev := range []string{"low", "med"} {
@@ -122,6 +123,11 @@ func fakeReply(role, prompt string) (string, error) {
 					rev.Findings = []review.Finding{{Severity: sev, Path: "feature.txt", Line: 1, What: "the line has no full stop",
 						Trigger: "read feature.txt", Consequence: "the sentence never ends"}}
 				}
+			}
+			if os.Getenv("FAKE_TWO_MED") != "" {
+				rev.Findings = append(rev.Findings, review.Finding{
+					Severity: "med", Path: "feature.txt", Line: 1, What: "the line starts with a lower-case letter",
+					Trigger: "read feature.txt", Consequence: "the sentence reads as a fragment"})
 			}
 		}
 		if os.Getenv("FAKE_MED_AFTER_REOPEN") != "" && strings.Contains(prompt, "The change since round") {
@@ -179,7 +185,9 @@ var (
 
 // fakeFix is the lead's fix. A finding the prompt asks it to fix, and a
 // request, get the full stop. A conflict with main gets a merge of
-// origin/main, whose conflicts it settles with the PR's side.
+// origin/main, whose conflicts it settles with the PR's side. With
+// $FAKE_REJECT, the first fix that has findings to fix, no request and no
+// merge rejects them and commits nothing.
 func fakeFix(prompt string) (string, error) {
 	head := func() (string, error) {
 		sha, err := runGit("rev-parse", "--short=10", "HEAD")
@@ -190,8 +198,17 @@ func fakeFix(prompt string) (string, error) {
 	for _, end := range []string{"\nThe person left these findings", "\nThese findings rank below the gate"} {
 		asked, _, _ = strings.Cut(asked, end)
 	}
+	ids := toFix.FindAllStringSubmatch(asked, -1)
+	request := strings.Contains(prompt, "as the item `request`")
+	merge := strings.Contains(prompt, "Merge it in with `git merge origin/main`")
 	var fixes []status.Fix
-	if strings.Contains(prompt, "Merge it in with `git merge origin/main`") {
+	if os.Getenv("FAKE_REJECT") != "" && len(ids) > 0 && !request && !merge && once("reject") {
+		for _, id := range ids {
+			fixes = append(fixes, status.Fix{Item: id[1], Rejected: fakeRejection})
+		}
+		return reply("Rejected.", status.FixedStatus{Status: "fixed", Fixes: fixes}), nil
+	}
+	if merge {
 		if _, err := runGit("merge", "--no-edit", "origin/main"); err != nil {
 			if _, err := runGit("checkout", "--ours", "--", "."); err != nil {
 				return "", err
@@ -206,8 +223,6 @@ func fakeFix(prompt string) (string, error) {
 		}
 		fixes = append(fixes, status.Fix{Item: "conflict", Commit: sha})
 	}
-	ids := toFix.FindAllStringSubmatch(asked, -1)
-	request := strings.Contains(prompt, "as the item `request`")
 	if len(ids) > 0 || request {
 		if err := os.WriteFile("feature.txt", []byte("the feature.\n"), 0o600); err != nil {
 			return "", err
@@ -245,18 +260,25 @@ func leadStep(prompt string) string {
 	return ""
 }
 
+const fakeRejection = "the line is a heading, and a heading takes no full stop"
+
+// once reports whether this call created $FAKE_STATE/name.
+func once(name string) bool {
+	f, err := os.OpenFile(filepath.Join(os.Getenv("FAKE_STATE"), name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return true
+}
+
 // slowOnce reports whether the step's first turn should run until it is
 // stopped: $FAKE_SLOW lists the steps.
 func slowOnce(step string) bool {
 	if step == "" || !slices.Contains(strings.Split(os.Getenv("FAKE_SLOW"), ","), step) {
 		return false
 	}
-	f, err := os.OpenFile(filepath.Join(os.Getenv("FAKE_STATE"), "slow-"+step), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return false
-	}
-	_ = f.Close()
-	return true
+	return once("slow-" + step)
 }
 
 // fakeSSH stands in for ssh when the test binary runs as ssh. It accepts only

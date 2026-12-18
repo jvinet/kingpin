@@ -18,6 +18,7 @@ import (
 	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/notify"
 	"github.com/jvinet/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/review"
 	"github.com/jvinet/kingpin/internal/run"
 	"github.com/jvinet/kingpin/internal/tui"
 )
@@ -255,6 +256,7 @@ func cmdResume(ctx context.Context, args []string) int {
 	runID := fs.String("run", "", runUsage)
 	message := fs.String("message", "", "A message at the top of the lead's next turn")
 	fix := fs.String("fix", "", "Reopen a ready run, to fix these findings or none")
+	dismiss := fs.String("dismiss", "", "Accept the lead's rejections of these findings, or all")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return parsed(err)
@@ -265,6 +267,13 @@ func cmdResume(ctx context.Context, args []string) int {
 	reopen := setFlags(fs)["fix"]
 	if reopen && strings.TrimSpace(*fix) == "" {
 		return usageError("resume", "--fix takes the findings to fix: IDs such as R2-F3, a severity such as low, all, or none")
+	}
+	dismissing := setFlags(fs)["dismiss"]
+	if dismissing && strings.TrimSpace(*dismiss) == "" {
+		return usageError("resume", "--dismiss takes the findings the lead rejected: IDs such as R2-F1, or all")
+	}
+	if dismissing && reopen {
+		return usageError("resume", "--dismiss and --fix do not go together: --dismiss follows a fix that made no commit, and --fix reopens a ready run")
 	}
 	dir, err := findRun(*runID)
 	if err != nil {
@@ -330,6 +339,17 @@ func cmdResume(ctx context.Context, args []string) int {
 			return errf("resume", "%v", err)
 		}
 		fmt.Printf("kingpin: reopened run %s after round %d's review: its lead %s\n", st.Handle(), st.Round, r)
+	} else if dismissing {
+		picked, err := flow.Dismiss(dir, st, flow.Defaults(gh), flow.SplitPicks(*dismiss))
+		if err != nil {
+			lock.Release()
+			return errf("resume", "%v", err)
+		}
+		found := make([]review.Finding, len(picked))
+		for i, rf := range picked {
+			found[i] = rf.Finding
+		}
+		fmt.Printf("kingpin: dismissed %s in run %s, which the lead rejected; the review step reads round %d's findings again\n", flow.ListFindings(found), st.Handle(), st.Round)
 	} else if err := dir.Save(st); err != nil {
 		lock.Release()
 		return errf("resume", "%v", err)
