@@ -186,10 +186,11 @@ func (l *Loop) doneShape() string {
 // not IDs: a later prompt in the step does not list the findings, and an
 // example ID could name a finding that does not exist.
 //
-// In a run whose pull request kingpin opened, the block and the lines under
-// it say how the status corrects the description, which the lead cannot
-// edit. Before this a fixed status had no word for it, and the description
-// stayed as done wrote it. Of the 53 findings across 12 runs on
+// In a run whose pull request kingpin opened, and in a run with no pull
+// request whose description is description.md, quoted in the prompt, the
+// block and the lines under it say how the status corrects the description,
+// which the lead cannot edit. Before this a fixed status had no word for it,
+// and the description stayed as done wrote it. Of the 53 findings across 12 runs on
 // 2026-12-09 and 12-10, 11 were about the description alone: one pull
 // request's reviews reported the same wrong sentence in each of three
 // rounds, and it merged with it, and four others' descriptions went stale
