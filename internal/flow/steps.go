@@ -1034,11 +1034,13 @@ func (l *Loop) fix(ctx context.Context) error {
 // map as a comment. A fix that made no commit is still posted, for its
 // rejections. A check fix that made none asks GitHub to run the rejected
 // checks again (rerunFailing) and goes back to the checks step: a flaky test
-// or an outage passes when it runs again. A fix of a review's findings that
-// made none stops the run: the lead and the reviewer disagree, and a person
-// settles it. It does not stop when the description is where the fix
-// of one of its items is, and the fix changed it: the next review reads the
-// description again.
+// or an outage passes when it runs again. A check fix for a conflict alone
+// that made no commit sends no request and goes back to the checks step,
+// where kingpin asks GitHub about the conflict again. A fix of a review's
+// findings that made none stops the run: the lead and the reviewer disagree,
+// and a person settles it. It does not stop when the description is where the
+// fix of one of its items is, and the fix changed it: the next review reads
+// the description again.
 func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []string, kind, title string, advance func()) error {
 	checkFix := kind == review.KindCheckFix
 	l.addDecisions(fs.Decisions)
@@ -1073,9 +1075,10 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 	}
 	body := review.RenderFix(l.st.ID, l.st.Round, kind, title, fs, from, head, described, l.st.NoPR())
 	rerun := !pushed && !inDescription && checkFix
+	requested := rerun && len(l.st.Failing) > 0
 	var unsent []int64
 	var rerunErr error
-	if rerun {
+	if requested {
 		var note string
 		note, unsent, rerunErr = l.rerunFailing(ctx)
 		body += "\n" + note + "\n"
@@ -1087,7 +1090,7 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 		l.st.Done = done
 	}
 	if rerun {
-		return l.afterRerun(ctx, unsent, rerunErr)
+		return l.afterRerun(ctx, requested, unsent, rerunErr)
 	}
 	if !pushed && !inDescription && l.st.RoundReviewed && l.st.Verdict == readyLabel {
 		// A fix of what a person picked or asked for after a ready verdict,
@@ -1234,11 +1237,14 @@ func (l *Loop) rerunFailing(ctx context.Context) (note string, unsent []int64, e
 
 // afterRerun leaves a check fix that pushed nothing at the checks step, on
 // the same commit, with no new round: the request to run its checks again,
-// or the stop when kingpin could not send it. A workflow run whose request
-// was not sent leaves the request, so a resume does not wait for its new
-// run. CheckFixes does not change: a check that fails again starts another
-// check fix, within --max-check-fixes.
-func (l *Loop) afterRerun(ctx context.Context, unsent []int64, stop error) error {
+// or the stop when kingpin could not send it. A check fix for a conflict
+// alone that made no commit sends no request and keeps any request still
+// outstanding, and goes back to the checks step, where kingpin asks GitHub
+// about the conflict again. A workflow run whose request was not sent leaves
+// the request, so a resume does not wait for its new run. CheckFixes does not
+// change: a check that fails again starts another check fix, within
+// --max-check-fixes.
+func (l *Loop) afterRerun(ctx context.Context, requested bool, unsent []int64, stop error) error {
 	if l.st.Rerun != nil {
 		if len(unsent) > 0 {
 			l.st.Rerun.Checks = slices.DeleteFunc(l.st.Rerun.Checks, func(rc run.RerunCheck) bool {
@@ -1258,13 +1264,17 @@ func (l *Loop) afterRerun(ctx context.Context, unsent []int64, stop error) error
 	if stop != nil {
 		return stop
 	}
-	var recordedNames []string
-	if l.st.Rerun != nil {
-		for _, rc := range l.st.Rerun.Checks {
-			recordedNames = append(recordedNames, rc.Name)
+	if requested {
+		var recordedNames []string
+		if l.st.Rerun != nil {
+			for _, rc := range l.st.Rerun.Checks {
+				recordedNames = append(recordedNames, rc.Name)
+			}
 		}
+		l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("kingpin asked GitHub to run %s again on %s, whose failures the lead rejected", strings.Join(recordedNames, ", "), short(l.st.Pushed))})
+	} else {
+		l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("the lead's fix of the conflict pushed nothing: %s already holds %s of %s, so kingpin asks GitHub about the conflict again", short(l.st.Pushed), short(l.st.Conflict), l.st.Base)})
 	}
-	l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("kingpin asked GitHub to run %s again on %s, whose failures the lead rejected", strings.Join(recordedNames, ", "), short(l.st.Pushed))})
 	l.syncDecisions(ctx)
 	return nil
 }

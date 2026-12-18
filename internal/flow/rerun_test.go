@@ -926,7 +926,7 @@ func TestAnAfterRerunSaveErrorIsReturned(t *testing.T) {
 		if err := os.Mkdir(d.File("run.json"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := l.afterRerun(t.Context(), nil, nil); err == nil {
+		if err := l.afterRerun(t.Context(), false, nil, nil); err == nil {
 			t.Error("afterRerun with an unwritable run.json returned nil")
 		}
 	})
@@ -1095,6 +1095,113 @@ func TestACheckFixThatPushesAFixDoesNotRerun(t *testing.T) {
 		}
 		if st.Rerun != nil {
 			t.Errorf("Rerun = %+v, want nil", st.Rerun)
+		}
+	})
+}
+
+func TestAConflictFixThatPushesNothingKeepsAnOutstandingRerun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		ci := actionsCheck(w, "ci", 11, time.Minute, "fail", "pass")
+		afterConflict := false
+		w.gh.checksFor = func(_ string, since time.Duration) []review.CheckRun {
+			if afterConflict {
+				return []review.CheckRun{{Name: "ci", Bucket: review.BucketPass, Link: newCI}}
+			}
+			return []review.CheckRun{ci(since)}
+		}
+		w.gh.onRead = func(c *github.PR) {
+			if w.gh.attempts[11] >= 2 && !afterConflict {
+				c.Mergeable = github.Conflicting
+			}
+		}
+		var head string
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role != profile.Lead {
+				return "", false, false
+			}
+			switch {
+			case strings.Contains(prompt, "## Step: fix failing checks"):
+				return reply("A flaky test.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{
+					{Item: "ci", Rejected: "a flaky test: it passes on main"},
+				}}), false, true
+			case strings.Contains(prompt, "## Step: merge origin/main in"):
+				afterConflict = true
+				return reply("Already merged.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{
+					{Item: ItemConflict, Commit: head},
+				}}), false, true
+			}
+			return "", false, false
+		}
+		d := checksRun(t, w)
+		head = w.repo.shas()[len(w.repo.shas())-1]
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if calls := w.gh.rerunCalls(); !slices.Equal(calls, []int64{11}) {
+			t.Errorf("rerunCalls = %v, want [11]", calls)
+		}
+		for _, c := range w.gh.comments {
+			if strings.Contains(c.Body, "kingpin asked GitHub to run the failed jobs of  again") {
+				t.Errorf("the fix comment claims a request it did not make:\n%s", c.Body)
+			}
+		}
+		found := false
+		for _, e := range eventsOf(t, d, KindChecks) {
+			if strings.Contains(e.Text, "already holds") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no event says the pushed commit already holds the base's commit: %+v", eventsOf(t, d, KindChecks))
+		}
+		for _, e := range eventsOf(t, d, KindChecks) {
+			if strings.Contains(e.Text, "kingpin asked GitHub to run  again") {
+				t.Errorf("an event claims a request it did not make: %q", e.Text)
+			}
+		}
+		var failingPrompts, conflictPrompts int
+		for _, p := range w.prompts[profile.Lead] {
+			if strings.Contains(p, "## Step: fix failing checks") {
+				failingPrompts++
+			}
+			if strings.Contains(p, "## Step: merge origin/main in") {
+				conflictPrompts++
+			}
+		}
+		if failingPrompts != 1 || conflictPrompts != 1 {
+			t.Errorf("%d check fix prompts for ci and %d conflict prompts, want 1 each", failingPrompts, conflictPrompts)
+		}
+	})
+}
+
+func TestADecisionOfACheckFixThatPushesNothingReachesThePRBody(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		ci := actionsCheck(w, "ci", 11, time.Minute, "fail", "pass")
+		w.gh.checksFor = func(_ string, since time.Duration) []review.CheckRun {
+			return []review.CheckRun{ci(since)}
+		}
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && strings.Contains(prompt, "## Step: fix failing checks") {
+				return reply("A flaky test.", status.FixedStatus{Status: "fixed",
+					Fixes: []status.Fix{{Item: "ci", Rejected: "a flaky test: it passes on main"}},
+					Decisions: []status.Decision{
+						{Decision: "ci's flaky test is tracked upstream", Why: "it fails on main too"},
+					},
+				}), false, true
+			}
+			return "", false, false
+		}
+		d := checksRun(t, w)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 1 {
+			t.Fatalf("%s ready=%v round=%d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		if body := w.gh.prs[0].Body; !strings.Contains(body, "ci's flaky test is tracked upstream") {
+			t.Errorf("the PR body lacks the check fix's decision:\n%s", body)
 		}
 	})
 }
