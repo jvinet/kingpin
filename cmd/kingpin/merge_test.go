@@ -222,6 +222,7 @@ func TestTheViewMergesABranchRun(t *testing.T) {
 	e := newEnv(t)
 	branchOrigin(t, e)
 	dir, st := shipToReady(t)
+	_ = os.Remove(filepath.Join(e.fakes, "gh.log"))
 	primaryMain := sh(t, e.primary, "git", "rev-parse", "main")
 	originMain := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "main")
 	fg, lock := openBranchForeground(t, dir)
@@ -465,6 +466,7 @@ func TestTheViewRecordsABranchMergedByHand(t *testing.T) {
 			e := newEnv(t)
 			branchOrigin(t, e)
 			dir, st := shipToReady(t)
+			_ = os.Remove(filepath.Join(e.fakes, "gh.log"))
 			sh(t, e.primary, "sh", "-c", flow.MergeByHand(st))
 			if c.delete {
 				sh(t, e.primary, "git", "push", "--quiet", "origin", "--delete", st.Branch)

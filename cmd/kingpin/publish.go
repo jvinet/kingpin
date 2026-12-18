@@ -95,9 +95,10 @@ func (e ghHostErr) Error() string {
 func (e ghHostErr) Unwrap() error { return e.err }
 
 // onGitHub reports whether origin is on GitHub: either form names
-// github.com, or a host that gh has an account for. kingpin asks gh about a
-// host only when gh is on PATH, and never about github.com.
-func onGitHub(ctx context.Context, configured, effective string) (bool, error) {
+// github.com, or a host that gh has an account for, or, when neither holds
+// and gh is on PATH, gh repo view in primary finds the repository. kingpin
+// asks gh only when gh is on PATH, and never about github.com.
+func onGitHub(ctx context.Context, primary, configured, effective string) (bool, error) {
 	var hosts []string
 	for _, form := range []string{configured, effective} {
 		h := github.HostOf(form)
@@ -120,6 +121,12 @@ func onGitHub(ctx context.Context, configured, effective string) (bool, error) {
 		if ok {
 			return true, nil
 		}
+	}
+	// gh's own rules are the last word: it resolves an ssh host alias with
+	// ssh -G and folds ssh.github.com into github.com, and the two rules above
+	// cannot. Its failure is the usual answer for an origin off GitHub.
+	if _, err := github.New(ctx, primary); err == nil {
+		return true, nil
 	}
 	return false, nil
 }
@@ -156,7 +163,7 @@ func shipWay(ctx context.Context, primary, flag string) (way, error) {
 	if flag == "branch" {
 		return way{run.PublishBranch, "--publish branch chose it", configured}, nil
 	}
-	on, err := onGitHub(ctx, configured, effective)
+	on, err := onGitHub(ctx, primary, configured, effective)
 	if err != nil {
 		if flag == "pr" {
 			// gh cannot say whether origin's host is a GitHub it has an account

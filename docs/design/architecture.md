@@ -1846,9 +1846,14 @@ run publishes.
 kingpin chooses the way when it creates the run, from origin. It is on GitHub
 when either form of origin's URL, `git config --get remote.origin.url` or
 `git remote get-url origin` with `insteadOf` applied, names `github.com`, or a
-host that gh has an account for. It asks gh only when gh is on `PATH`, never
-about `github.com`, and decides by `auth status --hostname <host> --json hosts`
-alone, with the evidence in `HasAccount`'s comment. When gh is there but answers
+host that gh has an account for, or, as a last check when gh is on `PATH` and
+neither holds, `gh repo view` in the primary checkout finds the repository; gh
+resolves an ssh host alias with `ssh -G` and folds `ssh.github.com` into
+`github.com`, which kingpin's rules do not. For an origin on no host gh knows,
+`gh repo view` fails in about 30 ms (gh 2.107.0, measured 2026-12-17), and the
+run is a branch run. It asks gh only when gh is on `PATH`, never about
+`github.com`, and asks a host by `auth status --hostname <host> --json hosts`,
+with the evidence in `HasAccount`'s comment. When gh is there but answers
 with no such JSON, the run is refused, naming `--publish`; with `--publish pr`
 it is not refused, because kingpin takes the person's word and makes a pr run.
 Any other origin

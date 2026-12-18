@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/review"
 	"github.com/jvinet/kingpin/internal/status"
 )
@@ -478,6 +479,39 @@ func fakeGH(args []string) int {
 		}
 		return 0
 	case sub == "repo view":
+		known := false
+		git := os.Getenv("FAKE_REAL_GIT")
+		if git == "" {
+			git = "git"
+		}
+		remote, _ := exec.Command(git, "config", "--get", "remote.origin.url").Output()
+		host := github.HostOf(strings.TrimSpace(string(remote)))
+		if host == "github.com" {
+			known = true
+		}
+		if host != "" {
+			if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "gh-auth.json")); err == nil {
+				var auth struct {
+					Hosts map[string]json.RawMessage `json:"hosts"`
+				}
+				if json.Unmarshal(b, &auth) == nil && auth.Hosts != nil {
+					if _, ok := auth.Hosts[host]; ok {
+						known = true
+					}
+				}
+			}
+			if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "gh-repo-view-hosts")); err == nil {
+				for _, line := range strings.Split(string(b), "\n") {
+					if strings.TrimSpace(line) == host {
+						known = true
+					}
+				}
+			}
+		}
+		if !known {
+			fmt.Fprintln(os.Stderr, "none of the git remotes configured for this repository point to a known GitHub host. To tell gh about a new GitHub host, please use `gh auth login`")
+			return 1
+		}
 		_ = out.Encode(map[string]any{"nameWithOwner": "o/r", "defaultBranchRef": map[string]any{"name": "main"},
 			"viewerDefaultMergeMethod": "SQUASH", "squashMergeAllowed": true})
 	case sub == "pr merge":

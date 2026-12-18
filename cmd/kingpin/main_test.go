@@ -266,6 +266,35 @@ func TestShipALocalIssueToReady(t *testing.T) {
 	_ = dir
 }
 
+// An origin ssh alias that gh's repo view resolves is a pr run end to end.
+func TestShipAnSSHHostAliasToReady(t *testing.T) {
+	e := newEnv(t)
+	const alias = "git@github-work:o/r.git"
+	sh(t, e.primary, "git", "config", "--unset", "url."+e.origin+".insteadOf")
+	sh(t, e.primary, "git", "config", "remote.origin.url", alias)
+	sh(t, e.primary, "git", "config", "url."+e.origin+".insteadOf", alias)
+	if err := os.WriteFile(filepath.Join(e.fakes, "gh-repo-view-hosts"), []byte("github-work\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	issue := filepath.Join(t.TempDir(), "issue.md")
+	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet", "--checks-settle", "5s")
+	if code != 0 {
+		claudeLog, _ := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
+		ghLog, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Fatalf("exit %d:\n%s\nclaude calls:\n%s\ngh calls:\n%s", code, out, claudeLog, ghLog)
+	}
+	_, st := onlyRun(t)
+	if st.NoPR() || st.PR == nil || st.Publish != run.PublishPR {
+		t.Errorf("run is publish %q, NoPR %v, PR %+v; want a pr run", st.Publish, st.NoPR(), st.PR)
+	}
+	if want := "opens a pull request on GitHub: origin (" + alias + ") is on GitHub\n"; !strings.Contains(out, want) {
+		t.Errorf("the banner lacks %q:\n%s", want, out)
+	}
+}
+
 func loadGHFrom(t *testing.T, e *env) *ghState {
 	t.Helper()
 	t.Setenv("FAKE_STATE", e.fakes)
@@ -550,8 +579,8 @@ func TestCancelAfterThePROpened(t *testing.T) {
 
 // A run with no pull request goes through the whole CLI to a ready verdict:
 // the branch is on origin, the description and the review comment are in the
-// run directory, no gh is called, and what ship, status and watch print names
-// the branch and no pull request.
+// run directory, no gh is called beyond the repo view last check, and what
+// ship, status and watch print names the branch and no pull request.
 func TestShipABranchRunToReady(t *testing.T) {
 	e := newEnv(t)
 	branchOrigin(t, e)
@@ -565,9 +594,12 @@ func TestShipABranchRunToReady(t *testing.T) {
 		t.Fatalf("ship: exit %d:\n%s\nclaude calls:\n%s", code, out, claudeLog)
 	}
 	dir, st := onlyRun(t)
-	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
-		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
-		t.Errorf("a branch run called gh:\n%s", b)
+	if b, err := os.ReadFile(filepath.Join(e.fakes, "gh.log")); err == nil {
+		for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+			if !strings.HasPrefix(line, "repo view ") {
+				t.Errorf("a branch run called gh: %q", line)
+			}
+		}
 	}
 	if got := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "refs/heads/"+st.Branch); got != st.Reviewed {
 		t.Errorf("origin's branch is at %q, want the reviewed commit %q", got, st.Reviewed)

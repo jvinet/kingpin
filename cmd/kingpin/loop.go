@@ -198,7 +198,7 @@ func cmdReview(ctx context.Context, args []string) int {
 	if err != nil {
 		return errf("review", "%v", err)
 	}
-	on, err := onGitHub(ctx, configured, effective)
+	on, err := onGitHub(ctx, primary, configured, effective)
 	if err != nil {
 		var hostErr ghHostErr
 		host := ""

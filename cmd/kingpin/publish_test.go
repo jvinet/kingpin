@@ -240,6 +240,46 @@ func TestTheseOriginsAreOnGitHub(t *testing.T) {
 	}
 }
 
+// gh's own rules find an ssh alias of github.com and ssh.github.com that
+// kingpin's URL host rules miss.
+func TestGHFindsAGitHubOriginTheRulesMiss(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	for _, c := range []struct {
+		name, origin, host string
+	}{
+		{"ssh host alias", "git@github-work:o/r.git", "github-work"},
+		{"ssh.github.com", "ssh://git@ssh.github.com:443/o/r.git", "ssh.github.com"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, name := range []string{"gh-auth.exit", "gh.log"} {
+				_ = os.Remove(filepath.Join(e.fakes, name))
+			}
+			if err := os.WriteFile(filepath.Join(e.fakes, "gh-auth.json"), []byte(`{"hosts":{}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(e.fakes, "gh-repo-view-hosts"), []byte(c.host+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			dir := tempRepoWithOrigin(t, func(d string) {
+				sh(t, d, "git", "config", "remote.origin.url", c.origin)
+			})
+			w, err := shipWay(ctx, dir, "")
+			if err != nil || w.publish != run.PublishPR || w.why != "origin ("+c.origin+") is on GitHub" {
+				t.Errorf("shipWay = %+v, %v; want pr origin %s", w, err, c.origin)
+			}
+			w, err = shipWay(ctx, dir, "pr")
+			if err != nil || w.publish != run.PublishPR {
+				t.Errorf("shipWay --publish pr = %+v, %v; want pr", w, err)
+			}
+			b, err := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+			if err != nil || !strings.Contains(string(b), "repo view") {
+				t.Errorf("gh.log = %q, %v; want a repo view call", b, err)
+			}
+		})
+	}
+}
+
 func TestAnotherHostIsABranchRun(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
@@ -259,6 +299,21 @@ func TestAnotherHostIsABranchRun(t *testing.T) {
 		w, err := shipWay(ctx, repo(t), "")
 		if err != nil || w.publish != run.PublishBranch || w.why != "origin ("+origin+") is not on GitHub" {
 			t.Errorf("shipWay = %+v, %v", w, err)
+		}
+	})
+	t.Run("no account on ghe.example", func(t *testing.T) {
+		resetAuth()
+		const ghe = "https://ghe.example/o/r.git"
+		dir := tempRepoWithOrigin(t, func(d string) {
+			sh(t, d, "git", "config", "remote.origin.url", ghe)
+		})
+		w, err := shipWay(ctx, dir, "")
+		if err != nil || w.publish != run.PublishBranch || w.why != "origin ("+ghe+") is not on GitHub" {
+			t.Errorf("shipWay = %+v, %v; want branch origin %s", w, err, ghe)
+		}
+		b, err := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		if err != nil || !strings.Contains(string(b), "repo view") {
+			t.Errorf("gh.log = %q, %v; want a repo view call", b, err)
 		}
 	})
 	t.Run("account with error state", func(t *testing.T) {
@@ -526,9 +581,38 @@ func TestReviewIsRefusedWithoutGitHub(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "origin ("+e.origin+") is not on GitHub") {
 		t.Errorf("review: exit %d:\n%s; want exit 1 saying origin is not on GitHub", code, out)
 	}
-	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
-		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
-		t.Errorf("review called gh:\n%s", b)
+	b, err := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+	if err != nil || !strings.Contains(string(b), "repo view") {
+		t.Errorf("gh.log = %q, %v; want the repo view last check", b, err)
+	}
+}
+
+// Review reaches a github.com origin and an ssh alias gh's repo view finds,
+// without an "is not on GitHub" refusal.
+func TestReviewReachesGitHubOrigins(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		alias  bool
+		origin string
+	}{
+		{"github.com", false, "https://github.com/o/r.git"},
+		{"ssh alias", true, "git@github-work:o/r.git"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			sh(t, e.primary, "git", "config", "--unset", "url."+e.origin+".insteadOf")
+			sh(t, e.primary, "git", "config", "remote.origin.url", c.origin)
+			if c.alias {
+				sh(t, e.primary, "git", "config", "url."+e.origin+".insteadOf", c.origin)
+				if err := os.WriteFile(filepath.Join(e.fakes, "gh-repo-view-hosts"), []byte("github-work\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			code, out := kingpin(t, "review", "1", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+			if code != 1 || strings.Contains(out, "is not on GitHub") || !strings.Contains(out, "no pull requests found") {
+				t.Errorf("review: exit %d:\n%s; want exit 1 from the missing PR, with no \"is not on GitHub\"", code, out)
+			}
+		})
 	}
 }
 

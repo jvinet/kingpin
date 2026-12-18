@@ -399,6 +399,7 @@ func TestResumeFixABranchRun(t *testing.T) {
 		t.Fatalf("status %s, ready %v, round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
 	}
 	readyCommit := st.Reviewed
+	_ = os.Remove(filepath.Join(e.fakes, "gh.log"))
 
 	code, out := kingpin(t, "resume", "--run", st.Code)
 	if code != 1 || !strings.Contains(out, "or merge main in when the branch conflicts with it") {
@@ -522,6 +523,7 @@ func TestResumeFixRefusesAMovedBranch(t *testing.T) {
 	}
 	dir, st := onlyRun(t)
 	readyCommit := st.Reviewed
+	_ = os.Remove(filepath.Join(e.fakes, "gh.log"))
 	before, err := os.ReadFile(dir.File("run.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -572,6 +574,7 @@ func TestResumeFixNoneMergesMainInWhenTheBranchConflicts(t *testing.T) {
 		t.Fatalf("ship: exit %d:\n%s", code, out)
 	}
 	dir, st := onlyRun(t)
+	_ = os.Remove(filepath.Join(e.fakes, "gh.log"))
 	other := filepath.Join(t.TempDir(), "other")
 	sh(t, e.primary, "git", "clone", "--quiet", e.origin, other)
 	if err := os.WriteFile(filepath.Join(other, "feature.txt"), []byte("main's own feature\n"), 0o600); err != nil {
