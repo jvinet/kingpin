@@ -613,10 +613,16 @@ func (r Repo) DeleteRemoteBranch(ctx context.Context, branch, at string) error {
 // out, to move that branch and that checkout to a merge commit. git keeps an
 // uncommitted change to a file the merge does not touch. git refuses, and
 // moves nothing, when the checkout's own changes would be overwritten (an
-// untracked file in the way, or a change to a file the merge touches), when a
-// merge or a rebase is in progress there, and when the branch cannot
-// fast-forward to the commit. When the branch already holds the commit, git
-// prints `Already up to date.`, exits 0 and moves nothing.
+// untracked file in the way, or a change to a file the merge touches), when
+// the checkout has unmerged files, and when the branch cannot fast-forward to
+// the commit. A conflicted merge and a stopped rebase both leave unmerged
+// files: measured on git 2.56.1, `git merge --ff-only <descendant>` in each
+// exits 128 with `error: Merging is not possible because you have unmerged
+// files.` and `fatal: Exiting because of an unresolved conflict.`, and moves
+// nothing. kingpin does not run it during a rebase: a stopped rebase shows
+// the checkout detached, so BaseCheckout does not pick it, and ForceBranch
+// refuses. When the branch already holds the commit, git prints `Already up
+// to date.`, exits 0 and moves nothing.
 func (r Repo) MergeFFOnly(ctx context.Context, commit string) error {
 	_, err := r.Run(ctx, "merge", "--ff-only", commit)
 	return err

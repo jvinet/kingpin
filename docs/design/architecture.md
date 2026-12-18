@@ -2140,7 +2140,10 @@ nothing from origin, not even its URL, and `run.json` records no `origin`.
 
 A local run takes a local issue only. Its base is `--base`, which must name a
 local branch, or the branch the primary checkout has checked out. A detached
-HEAD is refused naming `--base`, and so is an unborn branch. `run.json` records
+HEAD is refused, naming `--base`: `the primary checkout <path> has a detached
+HEAD, so it names no base branch: name it with --base`. A branch with no commit
+yet is refused, saying to commit to it first: `the branch <branch> checked out
+in <path> has no commit yet: commit to it first`. `run.json` records
 why as `base_why`: `--base chose it`, or `the branch checked out in <path>`. The
 banner says `keeps the branch in this repository, with no remote: <why>`, and
 names the branch with ` (local)`.
