@@ -1108,15 +1108,26 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 			l.prURL(), l.st.Round, l.briefs(), what, plural(len(items), "item", "items"))}
 	}
 	if !pushed && !inDescription {
+		rej := &run.Rejected{Round: l.st.Round, Turn: l.st.Turn.N}
+		for _, f := range fs.Fixes {
+			if r := strings.TrimSpace(f.Rejected); r != "" && f.Commit == "" && !f.Description {
+				rej.Items = append(rej.Items, run.Rejection{Item: f.Item, Reason: r})
+			}
+		}
+		l.st.Rejected = rej
 		l.st.Turn, l.st.CleanAsked = nil, false
 		l.st.LeadInput = nothingPushedPrompt(items)
 		if err := l.save(); err != nil {
 			return err
 		}
-		return stopf("the lead's fix made no commit, so nothing was pushed (%s rejected); a person settles it", plural(len(items), "item", "items"))
+		return stopf("the lead's fix made no commit, so nothing was pushed (%s rejected: %s); a person settles it: "+
+			"kingpin resume --run %s --message '<what to do>' has the lead fix them, "+
+			"and kingpin resume --run %s --dismiss <findings|all> accepts the lead's rejections of findings",
+			plural(len(items), "item", "items"), strings.Join(items, ", "), l.st.Handle(), l.st.Handle())
 	}
 	advance()
 	l.st.Failing, l.st.FixBase, l.st.Conflict = nil, "", ""
+	l.st.Rejected = nil
 	l.st.Turn, l.st.LeadInput, l.st.CleanAsked = nil, "", false
 	l.st.Step = StepChecks
 	if err := l.save(); err != nil {

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -1162,6 +1164,19 @@ func TestFixThatPushesNothing(t *testing.T) {
 		if st.Status != run.Stopped || !strings.Contains(st.Reason, "made no commit") {
 			t.Fatalf("%s: %s", st.Status, st.Reason)
 		}
+		for _, want := range []string{
+			"(1 item rejected: R1-F1)",
+			"kingpin resume --run " + st.Handle() + " --message '<what to do>' has the lead fix them",
+			"--dismiss <findings|all> accepts the lead's rejections of findings",
+		} {
+			if !strings.Contains(st.Reason, want) {
+				t.Errorf("stop reason %q lacks %q", st.Reason, want)
+			}
+		}
+		wantRejected := []run.Rejection{{Item: "R1-F1", Reason: "the map is made on line 2"}}
+		if st.Rejected == nil || st.Rejected.Round != 1 || !slices.Equal(st.Rejected.Items, wantRejected) {
+			t.Errorf("Rejected = %+v, want round 1 with %+v", st.Rejected, wantRejected)
+		}
 		var fixComment string
 		for _, c := range w.gh.comments {
 			if strings.Contains(c.Body, "kind=fix-") {
@@ -1171,15 +1186,62 @@ func TestFixThatPushesNothing(t *testing.T) {
 		if !strings.Contains(fixComment, "rejected: the map is made on line 2") || !strings.Contains(fixComment, "nothing pushed") {
 			t.Errorf("fix comment:\n%s", fixComment)
 		}
+		m := regexp.MustCompile(`kind=fix-t(\d+)`).FindStringSubmatch(fixComment)
+		if m == nil {
+			t.Fatalf("fix comment lacks kind=fix-t<N>:\n%s", fixComment)
+		}
+		turn, err := strconv.Atoi(m[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Rejected == nil || st.Rejected.Turn != turn {
+			t.Errorf("Rejected = %+v, want Turn %d", st.Rejected, turn)
+		}
 		st = mustLoop(t, w, d)
 		if st.Status != run.Ended {
 			t.Fatalf("after resume: %s: %s", st.Status, st.Reason)
+		}
+		if st.Rejected != nil {
+			t.Errorf("after the resume Rejected = %+v, want nil", st.Rejected)
 		}
 		last := w.prompts["lead"][len(w.prompts["lead"])-1]
 		if !strings.Contains(last, "## Your fix made no commit") || !strings.Contains(last, "- R1-F1") ||
 			!strings.Contains(last, "A person can accept your rejection") ||
 			!strings.Contains(last, "Your last fix of the review's findings made no new commit") {
 			t.Errorf("resumed lead prompt:\n%s", last)
+		}
+	})
+}
+
+// A rejection that names a commit already on the branch is not recorded as a
+// rejected item: only an item with no commit and not fixed in the description
+// is a rejection.
+func TestARejectionThatNamesAnOldCommitIsNotRecorded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {
+			{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"},
+			{Severity: "med", Path: "b.go", Line: 5, What: "another bug", Trigger: "empty input", Consequence: "another panic"},
+		}}
+		old := sha("feat: implement X")[:10]
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && strings.Contains(prompt, "## Step: fix the review's findings") {
+				return reply("Fixed.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{
+					{Item: "R1-F1", Rejected: "the map is made on line 2"},
+					{Item: "R1-F2", Commit: old},
+				}}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "made no commit") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		want := []run.Rejection{{Item: "R1-F1", Reason: "the map is made on line 2"}}
+		if st.Rejected == nil || !slices.Equal(st.Rejected.Items, want) {
+			t.Errorf("Rejected.Items = %+v, want %+v", st.Rejected, want)
 		}
 	})
 }

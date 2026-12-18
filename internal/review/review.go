@@ -37,6 +37,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jvinet/kingpin/internal/status"
 )
@@ -98,6 +99,9 @@ type Finding struct {
 	// ExemptReopen: the reopen rule keeps the finding from blocking. kingpin
 	// sets it as it records the review; Check clears what a reviewer gave.
 	ExemptReopen bool `json:"exempt_reopen,omitempty"`
+	// Dismissed: a person ruled for the lead on the finding, which then does
+	// not block. kingpin sets it; Check clears what a reviewer gave.
+	Dismissed *Dismissal `json:"dismissed,omitempty"`
 }
 
 // Older values, recording where the lines a finding names come from when no
@@ -107,11 +111,18 @@ const (
 	OlderBase     = "base"
 )
 
-// Blocks reports whether the finding blocks a ready verdict under the gate
-// blockOn: a finding at or above the gate does, unless the full_reviews rule
-// or the reopen rule exempts it.
+// Dismissal is a person's ruling for the lead on a finding that the lead
+// rejected in a fix that made no commit: the finding does not block.
+// kingpin resume --dismiss, or :dismiss in the view, records it.
+type Dismissal struct {
+	At     time.Time `json:"at"`
+	Reason string    `json:"reason"`       // the lead's reason for rejecting the finding
+	Of     string    `json:"of,omitempty"` // in a review after a reopen, the dismissed finding this one re-lists
+}
+
+// Blocks reports whether the finding blocks a ready verdict under the gate blockOn: a finding at or above the gate does, unless the full_reviews rule or the reopen rule exempts it, or a person dismissed it.
 func (f Finding) Blocks(blockOn string) bool {
-	return !f.Exempt && !f.ExemptReopen && Blocks(f.Severity, blockOn)
+	return !f.Exempt && !f.ExemptReopen && f.Dismissed == nil && Blocks(f.Severity, blockOn)
 }
 
 // Where is `path:line`.
@@ -328,7 +339,7 @@ func (r *Reviewed) Tally() map[string]int {
 }
 
 // Blocking returns the findings that block: those at or above the gate that
-// neither the full_reviews rule nor the reopen rule exempts.
+// neither the full_reviews rule nor the reopen rule exempts, nor a person dismissed.
 func (r *Reviewed) Blocking(blockOn string) []Finding {
 	var out []Finding
 	for _, f := range r.Findings {
@@ -359,6 +370,19 @@ func (r *Reviewed) ExemptReopen(blockOn string) []Finding {
 	var out []Finding
 	for _, f := range r.Findings {
 		if f.ExemptReopen && Blocks(f.Severity, blockOn) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// Dismissed returns the findings at or above the gate that a person
+// dismissed. A finding below the gate is not in this list: it would not
+// block anyway.
+func (r *Reviewed) Dismissed(blockOn string) []Finding {
+	var out []Finding
+	for _, f := range r.Findings {
+		if f.Dismissed != nil && Blocks(f.Severity, blockOn) {
 			out = append(out, f)
 		}
 	}
@@ -450,6 +474,7 @@ func Check(r status.Reply, c Context) (rev *Reviewed, problems, warnings []strin
 		f.Exempt = false
 		f.Older = ""
 		f.ExemptReopen = false
+		f.Dismissed = nil
 	}
 
 	covered := map[string]int{}
@@ -647,10 +672,10 @@ func (c CheckRun) Failed() bool { return c.Bucket == BucketFail || c.Bucket == B
 func (c CheckRun) Pending() bool { return c.Bucket == BucketPending }
 
 // Verdict is the round's outcome, computed by kingpin, never taken from the
-// reviewer: ready when no finding blocks (Finding.Blocks, which applies both
-// the full_reviews rule and the reopen rule), every check on the reviewed
-// commit has passed or been skipped, and the pull request merges cleanly into
-// its base branch.
+// reviewer: ready when no finding blocks (Finding.Blocks, which applies the
+// full_reviews rule, the reopen rule and a person's dismissal), every check on
+// the reviewed commit has passed or been skipped, and the pull request merges
+// cleanly into its base branch.
 type Verdict struct {
 	Ready    bool
 	Blocking []Finding
@@ -660,8 +685,10 @@ type Verdict struct {
 	// ExemptReopen is the findings at or above the gate that the reopen rule
 	// kept from blocking.
 	ExemptReopen []Finding
-	Failing      []CheckRun
-	Pending      []CheckRun
+	// Dismissed is the findings at or above the gate that a person dismissed.
+	Dismissed []Finding
+	Failing   []CheckRun
+	Pending   []CheckRun
 	// Conflict is the commit of the base branch that the pull request
 	// conflicts with, or "".
 	Conflict string
@@ -682,6 +709,7 @@ func Decide(rev *Reviewed, checks []CheckRun, blockOn string) Verdict {
 		Blocking:     rev.Blocking(blockOn),
 		Exempt:       rev.Exempt(blockOn),
 		ExemptReopen: rev.ExemptReopen(blockOn),
+		Dismissed:    rev.Dismissed(blockOn),
 	}
 	for _, c := range checks {
 		switch {

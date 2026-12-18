@@ -233,8 +233,14 @@ type State struct {
 	// nothing. While a check still shows the link recorded here, its new run
 	// has not started, and the wait counts it as pending. It is nil when no
 	// such request is outstanding.
-	Rerun        *Rerun `json:"rerun,omitempty"`
-	ClarifyTasks int    `json:"clarify_tasks,omitempty"` // delegations made before Implement began
+	Rerun *Rerun `json:"rerun,omitempty"`
+	// Rejected is what the lead rejected in the fix of a review's findings
+	// that made no commit and stopped the run: each item, with the lead's
+	// reason. A person can rule for the lead on its findings (kingpin resume
+	// --dismiss, or :dismiss in the view). kingpin sets it at that stop, and
+	// clears it when a fix pushes a commit or a person dismisses findings.
+	Rejected     *Rejected `json:"rejected,omitempty"`
+	ClarifyTasks int       `json:"clarify_tasks,omitempty"` // delegations made before Implement began
 	// OpenPieces are the pieces the plan gives the sidekick, by their numbers
 	// from 1, that are neither briefed to a done report nor kept by the lead,
 	// in the plan's order. In Implement, kingpin asks the lead for the first
@@ -292,6 +298,19 @@ type RerunCheck struct {
 	Link    string `json:"link"`    // the failed run's link, which the check shows until its new run starts
 	Run     int64  `json:"run"`     // the GitHub Actions workflow run's ID
 	Attempt int    `json:"attempt"` // the workflow run's attempt before the request
+}
+
+// Rejected is what a fix that made no commit rejected.
+type Rejected struct {
+	Round int         `json:"round"` // the round whose review the fix was for
+	Turn  int         `json:"turn"`  // the fix's turn
+	Items []Rejection `json:"items"`
+}
+
+// Rejection is one item a fix rejected, with the lead's reason.
+type Rejection struct {
+	Item   string `json:"item"`
+	Reason string `json:"reason"`
 }
 
 // Publishes is how the run publishes: Publish, or PublishPR for a run recorded before kingpin recorded it.
