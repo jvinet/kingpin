@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -205,10 +206,33 @@ func TestALocalFixThatMakesNoCommitStops(t *testing.T) {
 		if !strings.HasSuffix(title, ": no commit") || strings.Contains(title, "nothing pushed") {
 			t.Errorf("fix comment title = %q; want it to end : no commit", title)
 		}
+		if !strings.Contains(st.LeadInput, "made no new commit, so kingpin stopped") || strings.Contains(st.LeadInput, "pushed") {
+			t.Errorf("LeadInput = %q; want the local nothingPushedPrompt and no pushed", st.LeadInput)
+		}
 		if w.repo.pushCalls != 0 {
 			t.Errorf("pushCalls = %d; want 0", w.repo.pushCalls)
 		}
 	})
+}
+
+// requireClean passes local to uncommittedPrompt, so a local run says it
+// publishes only commits.
+func TestLocalRequireCleanUsesPublishingPrompt(t *testing.T) {
+	w := newWorld(t)
+	w.noGH = true
+	d := w.newRun(func(st *run.State) { localRun(st) })
+	l, err := newLoop(d, w.state(d), w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.repo.dirty = " M a.go"
+	ok, err := l.requireClean(context.Background(), status.Fixed)
+	if err != nil || ok {
+		t.Fatalf("requireClean = %v, %v; want false, nil", ok, err)
+	}
+	if !strings.Contains(l.st.LeadInput, "kingpin publishes only commits") || strings.Contains(l.st.LeadInput, "kingpin pushes") {
+		t.Errorf("requireClean's prompt = %q; want kingpin publishes only commits and no pushes", l.st.LeadInput)
+	}
 }
 
 // A local run's conflict is merged from the local base branch, with no fetch.
@@ -462,4 +486,189 @@ func publishedEvents(t *testing.T, d *run.Dir) []string {
 		}
 	}
 	return out
+}
+
+// checkLocalPrompt fails when a local run's prompt says kingpin pushes,
+// names origin, asks for a fetch, names a pull request, or writes the short
+// base name in a git command. fixed is the local fixed part, whose sentence
+// about pull requests is allowed.
+func checkLocalPrompt(t *testing.T, name, prompt string) {
+	t.Helper()
+	rest := strings.ReplaceAll(prompt, kingpinDoesLocal("main"), "")
+	for _, re := range []*regexp.Regexp{
+		regexp.MustCompile(`origin`),
+		regexp.MustCompile(`git fetch`),
+		regexp.MustCompile(`kingpin pushes`),
+		regexp.MustCompile(`kingpin pushed`),
+		regexp.MustCompile(`(?i)pull\s+request`),
+		regexp.MustCompile(`\bPR\b`),
+		regexp.MustCompile(`(^|[^/])\bmain\.\.\.`),
+		regexp.MustCompile(`git merge main\b`),
+		regexp.MustCompile(`git show main:`),
+		regexp.MustCompile(`git diff main\b`),
+	} {
+		if got := re.FindString(rest); got != "" {
+			t.Errorf("%s matches %s (%q):\n%s", name, re, got, prompt)
+		}
+	}
+}
+
+// A local run's worker prompts name the base in full, say the run has no
+// remote, and forbid touching any other branch.
+func TestALocalRunsPromptsNameTheLocalBase(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.delegate = true
+		w.agent.question = status.Expensive
+		w.agent.describe = true
+		w.repo.mu.Lock()
+		w.repo.conflict = true
+		w.repo.mu.Unlock()
+		w.repo.moveLocalBase(sha("person"))
+		rejected := false
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Sidekick && !rejected {
+				rejected = true
+				return reply("Done.", map[string]string{"status": "bogus"}), false, true
+			}
+			if role == profile.Lead && strings.Contains(prompt, "merge refs/heads/main in") {
+				c := w.repo.mergeOrigin()
+				return reply("Merged.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{{Item: ItemConflict, Commit: c[:10]}}}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(func(st *run.State) {
+			localRun(st)
+			withSidekick(st)
+		})
+		done := make(chan *run.State)
+		go func() { done <- mustLoop(t, w, d) }()
+		synctest.Wait()
+		st := w.state(d)
+		if st.Status != run.Waiting || st.Waiting == nil {
+			t.Fatalf("not waiting on the expensive question: %s %+v", st.Status, st.Waiting)
+		}
+		if err := d.Post(run.Message{Kind: run.MsgAnswers, Questions: st.Waiting.N, Answers: []run.Answer{{Default: true}}}); err != nil {
+			t.Fatal(err)
+		}
+		st = <-done
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+
+		all := ""
+		for role, ps := range w.prompts {
+			for i, p := range ps {
+				checkLocalPrompt(t, fmt.Sprintf("%s[%d]", role, i), p)
+				all += "\n" + p
+			}
+		}
+		for _, want := range []string{
+			"git diff refs/heads/main...HEAD",
+			"`git merge refs/heads/main`",
+			"the base branch, main, included",
+			fmt.Sprintf("- Repository: the checkout %s, with no remote; base branch main. Name it in full in git commands, as `refs/heads/main`", st.Repo),
+			"## Brief ",
+			"## The sidekick's report",
+			"## kingpin could not accept your status",
+		} {
+			if !strings.Contains(all, want) {
+				t.Errorf("the run's prompts lack %q", want)
+			}
+		}
+		reviewers := w.prompts[profile.Reviewer]
+		if len(reviewers) == 0 {
+			t.Fatal("the run has no reviewer prompts")
+		}
+		for i, p := range reviewers {
+			if !strings.Contains(p, "git diff refs/heads/main...HEAD") {
+				t.Errorf("reviewer prompt %d lacks git diff refs/heads/main...HEAD:\n%s", i+1, p)
+			}
+		}
+		const rule = "This worktree shares the repository's branches with the person's own checkout. Do not commit to, reset, merge into or move any branch but this run's own, the base branch, main, included: it is the person's work. Merging the base branch into this run's branch, when kingpin asks, is allowed."
+		for _, role := range []string{profile.Lead, profile.Sidekick} {
+			ps := w.prompts[role]
+			if len(ps) == 0 {
+				t.Fatalf("no %s prompts", role)
+			}
+			if !strings.Contains(oneLine(ps[0]), rule) {
+				t.Errorf("the first %s prompt lacks the base-branch rule:\n%s", role, ps[0])
+			}
+		}
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		d := w.newRun(func(st *run.State) {
+			localRun(st)
+			st.Step = StepImplement
+			st.Round = 1
+			st.Unattended = true
+			st.Done = &status.DoneStatus{
+				Status: "done", Title: "feat: X", Summary: "Makes X work.",
+				Requirements: []status.Requirement{{Requirement: "X works", Commits: []string{"abc"}, Test: "TestX"}},
+				CodePaths:    new(3),
+			}
+		})
+		if err := d.WriteFile(run.DescriptionFile, []byte("Makes X work.\n\n## Requirements\n")); err != nil {
+			t.Fatal(err)
+		}
+		l, err := newLoop(d, w.state(d), w.deps())
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.st.Request = &run.Request{Round: 1, Text: "Keep the old flag as an alias."}
+		l.st.Conflict = "abcdef1234567890"
+		l.st.Reviewed = "head1234567890"
+		rev := &review.Reviewed{}
+		v := review.Verdict{}
+		prompts := []struct {
+			name, text string
+		}{
+			{"fixPrompt request and conflict", l.fixPrompt(rev, v)},
+			{"takeoverPrompt", takeoverPrompt("fix round 1's findings", true)},
+			{"fixedPart lead", l.fixedPart(profile.Lead)},
+			{"fixedPart sidekick", l.fixedPart(profile.Sidekick)},
+			{"correctionPrompt", correctionPrompt([]string{"done: no title"}, l.leadShape(status.Done))},
+			{"uncommittedPrompt", uncommittedPrompt(" M a.go", "fixed", true)},
+			{"nothingPushedPrompt", nothingPushedPrompt([]string{"R1-F1"}, true)},
+		}
+		for _, pr := range prompts {
+			checkLocalPrompt(t, pr.name, pr.text)
+		}
+		if !strings.Contains(prompts[5].text, "kingpin publishes only commits") {
+			t.Errorf("local uncommittedPrompt lacks kingpin publishes only commits:\n%s", prompts[5].text)
+		}
+		if !strings.Contains(prompts[6].text, "made no new commit, so kingpin stopped") || strings.Contains(prompts[6].text, "pushed") {
+			t.Errorf("local nothingPushedPrompt:\n%s", prompts[6].text)
+		}
+		for _, i := range []int{2, 3} {
+			if !strings.Contains(prompts[i].text, "This run has no remote") {
+				t.Errorf("%s does not say This run has no remote:\n%s", prompts[i].name, prompts[i].text)
+			}
+		}
+		if want := "The reviewer reviewed " + short("head1234567890") + " in a fresh session, and kingpin recorded its review.\n"; !strings.Contains(prompts[0].text, want) {
+			t.Errorf("the fix prompt lacks %q:\n%s", want, prompts[0].text)
+		}
+	})
+}
+
+// Branch and pr prompt texts are unchanged by the local prompt work.
+func TestBranchAndPRPromptsAreUnchanged(t *testing.T) {
+	if got := uncommittedPrompt(" M a.go", "fixed", false); !strings.Contains(got, "kingpin pushes only commits") {
+		t.Errorf("branch uncommittedPrompt:\n%s", got)
+	}
+	if got := nothingPushedPrompt([]string{"R1-F1"}, false); !strings.Contains(got, "so kingpin pushed\nnothing") {
+		t.Errorf("branch nothingPushedPrompt:\n%s", got)
+	}
+	branch := &Loop{st: &run.State{Publish: run.PublishBranch}}
+	if got := branch.whatKingpinDoes(); got != kingpinDoesNoPR {
+		t.Errorf("branch whatKingpinDoes is not kingpinDoesNoPR:\n%s", got)
+	}
+	pr := &Loop{st: &run.State{}}
+	if got := pr.whatKingpinDoes(); got != kingpinDoes {
+		t.Errorf("pr whatKingpinDoes is not kingpinDoes:\n%s", got)
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jvinet/kingpin/internal/git"
 	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/run"
 )
@@ -112,8 +113,8 @@ func runGit(t *testing.T, dir string, args ...string) string {
 
 // A local run's worktree starts at the local base branch, not a tag with the
 // same name, and fetches nothing.
-func TestMakeWorktreeForALocalRun(t *testing.T) {
-	ctx := context.Background()
+func isolateGit(t *testing.T) {
+	t.Helper()
 	for k, v := range map[string]string{
 		"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
 		"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
@@ -121,6 +122,11 @@ func TestMakeWorktreeForALocalRun(t *testing.T) {
 	} {
 		t.Setenv(k, v)
 	}
+}
+
+func TestMakeWorktreeForALocalRun(t *testing.T) {
+	ctx := context.Background()
+	isolateGit(t)
 	makeRepo := func(t *testing.T) (primary, b string) {
 		t.Helper()
 		base := t.TempDir()
@@ -177,4 +183,75 @@ func TestMakeWorktreeForALocalRun(t *testing.T) {
 			t.Error("MakeWorktree for a branch run succeeded with a missing origin; want its fetch to fail")
 		}
 	})
+}
+
+func TestATagNamedLikeTheBaseIsNotTheBase(t *testing.T) {
+	ctx := context.Background()
+	isolateGit(t)
+	base := t.TempDir()
+	primary := filepath.Join(base, "repo")
+	if err := os.MkdirAll(primary, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, primary, "init", "--quiet", "-b", "main")
+	commitFile := func(file, body, msg string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(primary, file), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, primary, "add", file)
+		runGit(t, primary, "commit", "--quiet", "-m", msg)
+		return runGit(t, primary, "rev-parse", "HEAD")
+	}
+	a := commitFile("a.txt", "A\n", "A")
+	b := commitFile("b.txt", "B\n", "B")
+	runGit(t, primary, "tag", "main", a)
+	wt := filepath.Join(base, "repo-local")
+	st := &run.State{Kind: run.KindShip, Publish: run.PublishLocal, Repo: primary, Base: "main", Branch: "kingpin/x", Worktree: wt, Prompts: "default"}
+	if _, err := MakeWorktree(ctx, st); err != nil {
+		t.Fatalf("MakeWorktree = %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "c.txt"), []byte("C\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, wt, "add", "c.txt")
+	runGit(t, wt, "commit", "--quiet", "-m", "C")
+	c := runGit(t, wt, "rev-parse", "HEAD")
+	d, err := run.Create(t.TempDir(), "r-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := newLoop(d, st, Defaults(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := git.Repo{Dir: wt}
+	files, err := repo.DiffFiles(ctx, l.baseRef(), "HEAD")
+	if err != nil {
+		t.Fatalf("DiffFiles(full base) = %v", err)
+	}
+	if len(files) != 1 || files[0].Path != "c.txt" {
+		t.Errorf("DiffFiles(%s, HEAD) = %+v; want only c.txt", l.baseRef(), files)
+	}
+	control, err := repo.DiffFiles(ctx, "main", "HEAD")
+	if err != nil {
+		t.Fatalf("DiffFiles(main, HEAD) = %v; want git's ambiguous-name comparison to succeed", err)
+	}
+	foundB := false
+	for _, f := range control {
+		if f.Path == "b.txt" {
+			foundB = true
+		}
+	}
+	if !foundB {
+		t.Errorf("DiffFiles(main, HEAD) = %+v; want b.txt from the tag", control)
+	}
+	baseSHA, err := repo.Resolve(ctx, l.baseRef())
+	if err != nil || baseSHA != b {
+		t.Errorf("Resolve(%s) = %q, %v; want %q", l.baseRef(), baseSHA, err, b)
+	}
+	tree, clean, err := repo.MergeTree(ctx, baseSHA, c)
+	if err != nil || !clean || tree == "" {
+		t.Errorf("MergeTree(%s, %s) = %q, %v, %v; want a clean merge", short(baseSHA), short(c), tree, clean, err)
+	}
 }

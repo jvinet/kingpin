@@ -367,7 +367,8 @@ func (l *Loop) commits(ctx context.Context) status.Commits {
 }
 
 // requireClean gives the lead one turn to commit what it left uncommitted
-// before kingpin pushes; it reports false when that turn is still to come.
+// before kingpin pushes or publishes; it reports false when that turn is
+// still to come.
 func (l *Loop) requireClean(ctx context.Context, terminal string) (bool, error) {
 	porcelain, err := l.git().Status(ctx)
 	if err != nil {
@@ -380,7 +381,7 @@ func (l *Loop) requireClean(ctx context.Context, terminal string) (bool, error) 
 		return false, stopf("the worktree still has uncommitted changes after the lead's turn to commit them:\n%s", porcelain)
 	}
 	l.st.CleanAsked, l.st.Turn = true, nil
-	l.st.LeadInput = uncommittedPrompt(porcelain, terminal)
+	l.st.LeadInput = uncommittedPrompt(porcelain, terminal, l.st.Local())
 	l.warn("the worktree has uncommitted changes; the lead gets one turn to commit them")
 	return false, l.save()
 }
@@ -1155,7 +1156,7 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 		}
 		l.st.Rejected = rej
 		l.st.Turn, l.st.CleanAsked = nil, false
-		l.st.LeadInput = nothingPushedPrompt(items)
+		l.st.LeadInput = nothingPushedPrompt(items, l.st.Local())
 		if err := l.save(); err != nil {
 			return err
 		}

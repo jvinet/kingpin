@@ -2019,7 +2019,8 @@ under `## The description`; the merge commit carries that title. The lead's fix
 offers the description's correction and quotes the description as it stands. A
 `pr` run's prompts are unchanged, except that `done: no title` replaces
 `done: no PR title` in every run, because `internal/status` does not know how a
-run publishes.
+run publishes. A local run's fixed part is its own (see [Without a
+remote](#without-a-remote)).
 
 kingpin chooses the way when it creates the run, from origin. It is on GitHub
 when either form of origin's URL, `git config --get remote.origin.url` or
@@ -2127,6 +2128,20 @@ no fetch, and asks the lead not to rewrite a commit kingpin has published.
 The run is named `<branch> (local)`: in the ready line, in each stop and reason,
 in `kingpin status`'s `pr` row (`none: <branch> (local), with no remote`) and in
 the view's header.
+
+In a local run, the fixed part of every worker prompt is its own: it says the
+run has no remote, that kingpin pushes nothing, and that the worker must not open
+a pull request, push, or add a remote. It also says not to commit to, reset,
+merge into or move any branch but the run's own, the base branch included,
+because the worktree shares the repository's branches with the person's own
+checkout; merging the base branch into the run's branch, when kingpin asks, is
+allowed.
+
+The run facts name the base in full, as `refs/heads/<base>`, and ask workers to
+name it so in git commands: a tag with the same name would be read in its place.
+The prompt for uncommitted changes says kingpin publishes only commits. The
+prompt after a fix that made no commit says kingpin stopped the run, with no
+word of a push.
 
 ### Reviewing an existing PR: `kingpin review <pr>`
 
