@@ -167,7 +167,22 @@ func (l *Loop) withLostPrompt(role string, n int, prompt string) (string, bool) 
 	return prompt + "\n\n" + string(b), true
 }
 
-// runTurn runs one turn: one harness process.
+// baseTip returns the commit the base branch is at, for a local run's guard
+// on its base, or "" when the run is not local or git cannot read it.
+func (l *Loop) baseTip(ctx context.Context) string {
+	if !l.st.Local() {
+		return ""
+	}
+	sha, err := l.deps.Git(l.st.Repo).Resolve(ctx, l.baseRef())
+	if err != nil {
+		return ""
+	}
+	return sha
+}
+
+// runTurn runs one turn: one harness process. In a local run the base branch
+// is read before and after the turn; a move when both reads succeeded is a
+// warning, whatever the turn's outcome.
 func (l *Loop) runTurn(ctx context.Context, role, purpose, input string, correction, raw bool) (string, error) {
 	if err := l.drainInbox(ctx); err != nil {
 		return "", err
@@ -207,6 +222,7 @@ func (l *Loop) runTurn(ctx context.Context, role, purpose, input string, correct
 		defer close(watched)
 		l.watchTurn(tctx, role, stopTurn)
 	}()
+	before := l.baseTip(ctx)
 	res, terr := sess.Turn(tctx, prompt, harness.TurnIO{
 		Stream: stream,
 		Stderr: stderr,
@@ -220,6 +236,10 @@ func (l *Loop) runTurn(ctx context.Context, role, purpose, input string, correct
 			l.crash("turn:started")
 		},
 	})
+	after := l.baseTip(context.WithoutCancel(ctx))
+	if before != "" && after != "" && before != after {
+		l.warn("%s moved during the %s's turn %d, from %s to %s: a worker may have moved it", l.st.Base, role, n, short(before), short(after))
+	}
 	cause := context.Cause(tctx)
 	stopTurn(nil)
 	<-watched

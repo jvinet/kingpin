@@ -2143,6 +2143,14 @@ The prompt for uncommitted changes says kingpin publishes only commits. The
 prompt after a fix that made no commit says kingpin stopped the run, with no
 word of a push.
 
+In a local run, kingpin reads `refs/heads/<base>` when each worker's turn starts
+and when it ends. When the base has moved, it logs a warning naming the role,
+the turn and both commits, for example
+`main moved during the lead's turn 5, from abc1234567 to def5678901: a worker may have moved it`. It is a warning and
+not a stop, because kingpin cannot tell whether a worker or the person moved it.
+A read that fails is skipped. A takeover is not checked, because a person
+drives it.
+
 ### Reviewing an existing PR: `kingpin review <pr>`
 
 `kingpin review <pr>` takes an existing PR through steps 5 to 8 of the loop: checks,

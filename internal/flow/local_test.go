@@ -672,3 +672,164 @@ func TestBranchAndPRPromptsAreUnchanged(t *testing.T) {
 		t.Errorf("pr whatKingpinDoes is not kingpinDoes:\n%s", got)
 	}
 }
+
+// firstTurnOf returns the number of the first turn of role.
+func firstTurnOf(t *testing.T, d *run.Dir, role string) int {
+	t.Helper()
+	for _, e := range eventsOf(t, d, KindTurn) {
+		if e.Role == role {
+			return e.Turn
+		}
+	}
+	t.Fatalf("no turn of role %s", role)
+	return 0
+}
+
+// movedWarnings returns the warnings whose text says the base moved during a
+// turn.
+func movedWarnings(t *testing.T, d *run.Dir) []string {
+	t.Helper()
+	var out []string
+	for _, e := range eventsOf(t, d, KindWarning) {
+		if strings.Contains(e.Text, "moved during") {
+			out = append(out, e.Text)
+		}
+	}
+	return out
+}
+
+// A local run warns when its base moves during a worker's turn, and goes on.
+func TestTheBaseMovingDuringATurnIsAWarning(t *testing.T) {
+	for _, c := range []struct {
+		name, role string
+		setup      func(*world, *run.State)
+	}{
+		{"lead", profile.Lead, nil},
+		{"sidekick", profile.Sidekick, func(w *world, st *run.State) {
+			w.agent.delegate = true
+			withSidekick(st)
+		}},
+		{"reviewer", profile.Reviewer, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.noGH = true
+				w.agent.findings = map[int][]review.Finding{1: {}}
+				moved := false
+				w.agent.override = func(role, prompt string) (string, bool, bool) {
+					if role == c.role && !moved {
+						moved = true
+						w.repo.moveLocalBase(sha("person"))
+					}
+					return "", false, false
+				}
+				d := w.newRun(func(st *run.State) {
+					localRun(st)
+					if c.setup != nil {
+						c.setup(w, st)
+					}
+				})
+				st := mustLoop(t, w, d)
+				if st.Status != run.Ended || !st.Ready {
+					t.Fatalf("%s: %s", st.Status, st.Reason)
+				}
+				n := firstTurnOf(t, d, c.role)
+				want := fmt.Sprintf("main moved during the %s's turn %d, from %s to %s: a worker may have moved it",
+					c.name, n, short(sha("base")), short(sha("person")))
+				warnings := movedWarnings(t, d)
+				if len(warnings) != 1 || warnings[0] != want {
+					t.Errorf("moved warnings = %v; want one %q", warnings, want)
+				}
+			})
+		})
+	}
+}
+
+// A local run whose base stays put logs no move warning.
+func TestABaseThatStaysLogsNoWarning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if warnings := movedWarnings(t, d); len(warnings) != 0 {
+			t.Errorf("moved warnings = %v; want none", warnings)
+		}
+	})
+}
+
+// A base read that fails logs no move warning, and the turn goes on.
+func TestAnUnreadableBaseLogsNoWarning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		setErr := func(err error) {
+			w.repo.mu.Lock()
+			defer w.repo.mu.Unlock()
+			if err == nil {
+				w.repo.resolveRefErrFor, w.repo.resolveRefErr = "", nil
+			} else {
+				w.repo.resolveRefErrFor, w.repo.resolveRefErr = "refs/heads/main", err
+			}
+		}
+		set, cleared := false, false
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && !set {
+				set = true
+				setErr(errors.New("boom"))
+			} else if set && !cleared {
+				cleared = true
+				setErr(nil)
+			}
+			return "", false, false
+		}
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		st := mustLoop(t, w, d)
+		if !set || !cleared {
+			t.Fatalf("override set=%v cleared=%v; want both", set, cleared)
+		}
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if warnings := movedWarnings(t, d); len(warnings) != 0 {
+			t.Errorf("moved warnings = %v; want none", warnings)
+		}
+	})
+}
+
+// A branch run does not guard a base branch.
+func TestABranchRunDoesNotGuardItsBase(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		moved := false
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && !moved {
+				moved = true
+				// Also move origin/main so a guard that forgot the Local check
+				// would see a change.
+				w.repo.moveLocalBase(sha("person"))
+				w.repo.mu.Lock()
+				w.repo.origin = sha("person")
+				w.repo.fetched = sha("person")
+				w.repo.mu.Unlock()
+			}
+			return "", false, false
+		}
+		d := w.newRun(func(st *run.State) { branchRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if warnings := movedWarnings(t, d); len(warnings) != 0 {
+			t.Errorf("moved warnings = %v; want none", warnings)
+		}
+	})
+}
