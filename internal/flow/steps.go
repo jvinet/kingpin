@@ -766,49 +766,32 @@ func (l *Loop) waitChecks(ctx context.Context) ([]review.CheckRun, error) {
 	return checks, l.saveChecks(checks)
 }
 
-// rerunState reads the checks against the request to run some of them again.
-// A check that shows a link recorded in l.st.Rerun, while the same check also
-// shows another link, is dropped: its new run is listed too. stale is each
-// recorded check whose link is still shown and not dropped, in the order
-// l.st.Rerun lists them, each once: its new run has not started. With no
-// request outstanding it returns checks unchanged and no stale check.
-func (l *Loop) rerunState(checks []review.CheckRun) (kept []review.CheckRun, stale []run.RerunCheck) {
+// rerunStale returns each check recorded in l.st.Rerun whose failed run's
+// link the checks still show, in the order l.st.Rerun lists them, each
+// once: its new run has not started. gh pr checks shows only the newest run
+// of each check (gh 2.107's eliminateDuplicates), and a queued run has no
+// start time, so a check shows its failed run's link until the new run
+// starts. It returns nil when no request is outstanding.
+func (l *Loop) rerunStale(checks []review.CheckRun) []run.RerunCheck {
 	if l.st.Rerun == nil {
-		return checks, nil
+		return nil
 	}
-	recorded := map[string]bool{}
-	for _, rc := range l.st.Rerun.Checks {
-		recorded[rc.Link] = true
-	}
+	shown := map[string]bool{}
 	for _, c := range checks {
-		if recorded[c.Link] {
-			dropped := false
-			for _, d := range checks {
-				if d.Name == c.Name && d.Link != c.Link {
-					dropped = true
-					break
-				}
-			}
-			if dropped {
-				continue
-			}
-		}
-		kept = append(kept, c)
+		shown[c.Link] = true
 	}
+	var stale []run.RerunCheck
 	seen := map[run.RerunCheck]bool{}
 	for _, rc := range l.st.Rerun.Checks {
 		if seen[rc] {
 			continue
 		}
-		for _, c := range kept {
-			if c.Link == rc.Link {
-				stale = append(stale, rc)
-				seen[rc] = true
-				break
-			}
+		if shown[rc.Link] {
+			stale = append(stale, rc)
+			seen[rc] = true
 		}
 	}
-	return kept, stale
+	return stale
 }
 
 // waitPending waits until no check on the PR is pending, for at most
@@ -827,7 +810,7 @@ func (l *Loop) waitPending(ctx context.Context) ([]review.CheckRun, error) {
 		if err != nil {
 			return nil, stopf("reading the checks on %s: %v", l.prURL(), err)
 		}
-		checks, stale := l.rerunState(checks)
+		stale := l.rerunStale(checks)
 		if l.st.Rerun != nil && len(stale) == 0 {
 			started := make([]string, 0, len(l.st.Rerun.Checks))
 			for _, rc := range l.st.Rerun.Checks {

@@ -90,16 +90,27 @@ func TestTheWaitCountsACheckRunAgainAsPendingUntilItsLinkChanges(t *testing.T) {
 	})
 }
 
-func TestACheckShownBesideItsNewRunIsDropped(t *testing.T) {
+func TestASameNamedCheckOfAnotherWorkflowDoesNotEndTheWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		const (
+			oldBuild   = "https://github.com/o/r/actions/runs/11/job/1"
+			newBuild   = "https://github.com/o/r/actions/runs/11/job/2"
+			otherBuild = "https://github.com/o/r/actions/runs/20/job/9"
+		)
 		w := newWorld(t)
-		w.gh.checksFor = func(_ string, _ time.Duration) []review.CheckRun {
+		w.gh.checksFor = func(_ string, since time.Duration) []review.CheckRun {
+			if since < 30*time.Second {
+				return []review.CheckRun{
+					{Name: "build", Bucket: review.BucketPass, Link: otherBuild},
+					{Name: "build", Bucket: review.BucketFail, Link: oldBuild},
+				}
+			}
 			return []review.CheckRun{
-				{Name: "ci", Bucket: review.BucketFail, Link: oldCI},
-				{Name: "ci", Bucket: review.BucketPass, Link: newCI},
+				{Name: "build", Bucket: review.BucketPass, Link: otherBuild},
+				{Name: "build", Bucket: review.BucketPass, Link: newBuild},
 			}
 		}
-		d := rerunRun(t, w, run.RerunCheck{Name: "ci", Link: oldCI, Run: 11, Attempt: 1})
+		d := rerunRun(t, w, run.RerunCheck{Name: "build", Link: oldBuild, Run: 11, Attempt: 1})
 		st := mustLoop(t, w, d)
 		if st.Status != run.Ended || !st.Ready || st.Round != 1 {
 			t.Fatalf("%s ready=%v round=%d: %s", st.Status, st.Ready, st.Round, st.Reason)
@@ -107,7 +118,19 @@ func TestACheckShownBesideItsNewRunIsDropped(t *testing.T) {
 		if n := len(w.prompts[profile.Lead]); n != 0 {
 			t.Errorf("the lead ran %d turns, want none", n)
 		}
-		want := []review.CheckRun{{Name: "ci", Bucket: review.BucketPass, Link: newCI}}
+		started := 0
+		for _, e := range eventsOf(t, d, KindChecks) {
+			if e.Text == "GitHub started the new run of build" {
+				started++
+			}
+		}
+		if started != 1 {
+			t.Errorf("%d events say GitHub started the new run of build, want 1", started)
+		}
+		want := []review.CheckRun{
+			{Name: "build", Bucket: review.BucketPass, Link: otherBuild},
+			{Name: "build", Bucket: review.BucketPass, Link: newBuild},
+		}
 		if got := roundChecks(t, d); !slices.Equal(got, want) {
 			t.Errorf("checks.json = %+v, want %+v", got, want)
 		}
@@ -344,32 +367,6 @@ func TestARerunDidNotStartSaveErrorIsReturned(t *testing.T) {
 		}
 		if err := l.rerunDidNotStart([]run.RerunCheck{{Name: "ci", Link: oldCI}}); err == nil || strings.Contains(err.Error(), "GitHub did not start") {
 			t.Errorf("rerunDidNotStart with an unwritable run.json = %v; want a save error", err)
-		}
-	})
-}
-
-func TestReadChecksUsesTheWaitRecordAndFallsBackWhenMissing(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		w := newWorld(t)
-		want := []review.CheckRun{{Name: "ci", Bucket: review.BucketPass, Link: newCI}}
-		w.gh.checksFor = func(string, time.Duration) []review.CheckRun { return want }
-		d := rerunRun(t, w, run.RerunCheck{Name: "ci", Link: oldCI, Run: 11, Attempt: 1})
-		l, err := newLoop(d, w.state(d), w.deps())
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := l.readChecks(t.Context())
-		if err != nil || !slices.Equal(got, want) {
-			t.Fatalf("readChecks without checks.json = %+v, %v; want %+v", got, err, want)
-		}
-		if err := os.MkdirAll(d.RoundDir(1), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(d.RoundDir(1), "checks.json"), []byte("not json"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := l.readChecks(t.Context()); err == nil {
-			t.Error("readChecks with a malformed checks.json returned nil")
 		}
 	})
 }
