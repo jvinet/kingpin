@@ -1956,12 +1956,25 @@ func TestRenderReviewHeaderWithChangeNoPR(t *testing.T) {
 
 func TestRenderFixDescriptionNoPR(t *testing.T) {
 	fs := status.FixedStatus{Status: "fixed", Fixes: []status.Fix{{Item: "R1-F1", Description: true}}}
-	pr := RenderFix("r1", 1, "fix", "Kingpin: fixes", fs, "", "", "the summary", false)
+	pr := RenderFix("r1", 1, "fix", "Kingpin: fixes", fs, "", "", "the summary", false, false)
 	if !strings.Contains(pr, "\nkingpin corrected the pull request's description with the lead's text: the summary.\n") {
 		t.Errorf("PR fix comment:\n%s", pr)
 	}
-	branch := RenderFix("r1", 1, "fix", "Kingpin: fixes", fs, "", "", "the summary", true)
+	branch := RenderFix("r1", 1, "fix", "Kingpin: fixes", fs, "", "", "the summary", true, false)
 	if !strings.Contains(branch, "\nkingpin corrected the description with the lead's text: the summary.\n") || strings.Contains(branch, "pull request") {
 		t.Errorf("branch fix comment:\n%s", branch)
+	}
+}
+
+// A local run publishes a fix's range; other runs push it.
+func TestRenderFixPublishesLocally(t *testing.T) {
+	fs := status.FixedStatus{Status: "fixed", Fixes: []status.Fix{{Item: "R1-F1", Commit: "a"}}}
+	local := RenderFix("r1", 1, "fix", "Kingpin: fixes", fs, "a", "b", "", true, true)
+	if !strings.Contains(local, "\nPublished `a..b`.") || strings.Contains(local, "Pushed") {
+		t.Errorf("local fix comment:\n%s", local)
+	}
+	other := RenderFix("r1", 1, "fix", "Kingpin: fixes", fs, "a", "b", "", true, false)
+	if !strings.Contains(other, "\nPushed `a..b`.") {
+		t.Errorf("fix comment:\n%s", other)
 	}
 }

@@ -1490,6 +1490,15 @@ func branchRun(st *run.State) {
 	st.Issue = &run.Issue{Title: "Do X", Local: true}
 }
 
+// localRun makes st a run with no remote.
+func localRun(st *run.State) {
+	st.Publish = run.PublishLocal
+	st.Slug, st.Origin = "", ""
+	st.PublishWhy = "this repository has no remote"
+	st.BaseWhy = "the branch checked out in /x/r"
+	st.Issue = &run.Issue{Title: "Do X", Local: true}
+}
+
 // loop runs a loop on the run until it stops, ends or crashes.
 func (w *world) loop(ctx context.Context, d *run.Dir) (crashed string, err error) {
 	w.t.Helper()

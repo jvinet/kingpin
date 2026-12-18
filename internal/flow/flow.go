@@ -57,6 +57,7 @@ const (
 	KindTakeover  = "takeover"  // the terminal went to a role's session
 	KindPush      = "push"
 	KindPR        = "pr"
+	KindPublish   = "publish" // a local run recorded a commit as published, or its branch's description
 	KindChecks    = "checks"
 	KindVerdict   = "verdict"
 	KindComment   = "comment"
@@ -542,8 +543,14 @@ func ClosePRNote(st *run.State) string {
 
 func (l *Loop) git() Git { return l.deps.Git(l.st.Worktree) }
 
-// baseRef is what the branch's own commits are counted from.
-func (l *Loop) baseRef() string { return "origin/" + l.st.Base }
+// baseRef is what the branch's own commits are counted from: the local base
+// branch in a local run, and origin's base branch otherwise.
+func (l *Loop) baseRef() string {
+	if l.st.Local() {
+		return "refs/heads/" + l.st.Base
+	}
+	return "origin/" + l.st.Base
+}
 
 func (l *Loop) crash(point string) {
 	if l.deps.Crash != nil {

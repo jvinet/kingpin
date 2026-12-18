@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,4 +98,83 @@ func TestCreateReviewRecordsPublish(t *testing.T) {
 	if m["publish"] != run.PublishPR {
 		t.Errorf("run.json publish = %v, want %q:\n%s", m["publish"], run.PublishPR, b)
 	}
+}
+
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// A local run's worktree starts at the local base branch, not a tag with the
+// same name, and fetches nothing.
+func TestMakeWorktreeForALocalRun(t *testing.T) {
+	ctx := context.Background()
+	for k, v := range map[string]string{
+		"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+		"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+	} {
+		t.Setenv(k, v)
+	}
+	makeRepo := func(t *testing.T) (primary, b string) {
+		t.Helper()
+		base := t.TempDir()
+		primary = filepath.Join(base, "repo")
+		if err := os.MkdirAll(primary, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, primary, "init", "--quiet", "-b", "main")
+		write := func(body string) {
+			if err := os.WriteFile(filepath.Join(primary, "a.txt"), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("A\n")
+		runGit(t, primary, "add", "a.txt")
+		runGit(t, primary, "commit", "--quiet", "-m", "A")
+		a := runGit(t, primary, "rev-parse", "HEAD")
+		write("B\n")
+		runGit(t, primary, "add", "a.txt")
+		runGit(t, primary, "commit", "--quiet", "-m", "B")
+		b = runGit(t, primary, "rev-parse", "HEAD")
+		runGit(t, primary, "tag", "main", a)
+		runGit(t, primary, "config", "remote.origin.url", filepath.Join(base, "missing.git"))
+		return primary, b
+	}
+	t.Run("local", func(t *testing.T) {
+		primary, b := makeRepo(t)
+		wt := filepath.Join(filepath.Dir(primary), "repo-local")
+		st := &run.State{Kind: run.KindShip, Publish: run.PublishLocal, Repo: primary, Base: "main", Branch: "kingpin/x", Worktree: wt}
+		got, err := MakeWorktree(ctx, st)
+		if err != nil {
+			t.Fatalf("MakeWorktree = %v; want nil", err)
+		}
+		if got != b {
+			t.Errorf("MakeWorktree returned %q; want %q, the branch's commit and not the tag's", got, b)
+		}
+		if got := runGit(t, wt, "symbolic-ref", "--short", "HEAD"); got != "kingpin/x" {
+			t.Errorf("worktree is on %q; want kingpin/x", got)
+		}
+		if got := runGit(t, primary, "rev-parse", "refs/heads/kingpin/x"); got != b {
+			t.Errorf("refs/heads/kingpin/x = %q; want %q", got, b)
+		}
+		runGit(t, primary, "worktree", "remove", wt)
+		got, err = MakeWorktree(ctx, st)
+		if err != nil || got != b {
+			t.Errorf("MakeWorktree on the existing branch = %q, %v; want %q, nil", got, err, b)
+		}
+	})
+	t.Run("branch fetches and fails", func(t *testing.T) {
+		primary, _ := makeRepo(t)
+		wt := filepath.Join(filepath.Dir(primary), "repo-branch")
+		st := &run.State{Kind: run.KindShip, Publish: run.PublishBranch, Repo: primary, Base: "main", Branch: "kingpin/x", Worktree: wt}
+		if _, err := MakeWorktree(ctx, st); err == nil {
+			t.Error("MakeWorktree for a branch run succeeded with a missing origin; want its fetch to fail")
+		}
+	})
 }

@@ -1,0 +1,465 @@
+package flow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+
+	"github.com/jvinet/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/review"
+	"github.com/jvinet/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/status"
+)
+
+// A local run goes to ready without fetching, pushing or reading origin.
+func TestALocalRunPublishesWithNoRemote(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if w.repo.pushCalls != 0 || w.repo.fetchCalls != 0 || len(w.repo.remoteSHAs) != 0 {
+			t.Errorf("pushCalls=%d fetchCalls=%d remoteSHAs=%v; want none", w.repo.pushCalls, w.repo.fetchCalls, w.repo.remoteSHAs)
+		}
+		w.repo.mu.Lock()
+		head := w.repo.headLocked()
+		diffs := append([]string(nil), w.repo.diffs...)
+		w.repo.mu.Unlock()
+		if st.Pushed != head {
+			t.Errorf("Pushed = %q; want the fake repo's head %q", st.Pushed, head)
+		}
+		path := d.File(run.DescriptionFile)
+		wantPublished := fmt.Sprintf("published %s on kingpin/1-do-x (no remote)", short(head))
+		wantDescription := fmt.Sprintf("kingpin/1-do-x (local) holds the work, with no remote; its description is %s", path)
+		var published, described int
+		for _, e := range eventsOf(t, d, KindPublish) {
+			if e.Text == wantPublished {
+				published++
+			}
+			if e.Text == wantDescription {
+				described++
+			}
+		}
+		if published != 1 {
+			t.Errorf("publish events = %+v; want one %q", eventsOf(t, d, KindPublish), wantPublished)
+		}
+		if described != 1 {
+			t.Errorf("publish events = %+v; want one %q", eventsOf(t, d, KindPublish), wantDescription)
+		}
+		if evs := eventsOf(t, d, KindPush); len(evs) != 0 {
+			t.Errorf("push events: %+v; want none", evs)
+		}
+		if evs := eventsOf(t, d, KindPR); len(evs) != 0 {
+			t.Errorf("pr events: %+v; want none", evs)
+		}
+		var infos []string
+		for _, e := range eventsOf(t, d, KindInfo) {
+			infos = append(infos, e.Text)
+		}
+		for _, want := range []string{
+			"keeps the branch in this repository, with no remote: this repository has no remote",
+			"base: main (the branch checked out in /x/r)",
+		} {
+			if !slices.Contains(infos, want) {
+				t.Errorf("info events = %v; want %q", infos, want)
+			}
+		}
+		if want := "ready to merge: kingpin/1-do-x (local), round 1"; !strings.Contains(st.Reason, want) {
+			t.Errorf("reason %q lacks %q", st.Reason, want)
+		}
+		evs, err := d.Events()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range evs {
+			if strings.Contains(e.Text, "origin") || strings.Contains(e.Text, "pull request") {
+				t.Errorf("event %s %q names origin or a pull request", e.Kind, e.Text)
+			}
+		}
+		if len(diffs) == 0 {
+			t.Error("DiffFiles was never called")
+		}
+		for _, df := range diffs {
+			if !strings.HasPrefix(df, "refs/heads/main ") {
+				t.Errorf("DiffFiles call %q; want base refs/heads/main", df)
+			}
+		}
+	})
+}
+
+// A local run's setup infos leave out the reason when there is none.
+func TestALocalSetupInfoWithoutWhy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		d := w.newRun(func(st *run.State) {
+			localRun(st)
+			st.PublishWhy, st.BaseWhy = "", ""
+		})
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		var infos []string
+		for _, e := range eventsOf(t, d, KindInfo) {
+			infos = append(infos, e.Text)
+		}
+		for _, want := range []string{
+			"keeps the branch in this repository, with no remote",
+			"base: main",
+		} {
+			if !slices.Contains(infos, want) {
+				t.Errorf("info events = %v; want %q", infos, want)
+			}
+		}
+	})
+}
+
+// A fix in a local run publishes its range with a publish event and a
+// comment that says Published.
+func TestALocalRunsFixPublishesTheRange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		shas := w.repo.shas()
+		if len(shas) < 2 {
+			t.Fatalf("commits = %v; want a commit and a fix", shas)
+		}
+		from, to := shas[0], shas[1]
+		want := fmt.Sprintf("published %s..%s on kingpin/1-do-x (no remote)", from, to)
+		found := false
+		for _, e := range eventsOf(t, d, KindPublish) {
+			if e.Text == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("publish events = %+v; want %q", eventsOf(t, d, KindPublish), want)
+		}
+		files := branchComments(t, d)
+		var fix string
+		for name, body := range files {
+			if strings.HasPrefix(name, "rounds/1/comments/fix-t") {
+				fix = body
+			}
+		}
+		if fix == "" {
+			t.Fatalf("no fix comment under rounds/1/comments: %v", files)
+		}
+		if want := fmt.Sprintf("Published `%s..%s`.", from, to); !strings.Contains(fix, want) || strings.Contains(fix, "Pushed") {
+			t.Errorf("fix comment lacks %q or names Pushed:\n%s", want, fix)
+		}
+		if w.repo.pushCalls != 0 {
+			t.Errorf("pushCalls = %d; want 0", w.repo.pushCalls)
+		}
+	})
+}
+
+// A local run's fix of findings that makes no commit stops, saying it made
+// no commit rather than that nothing was pushed.
+func TestALocalFixThatMakesNoCommitStops(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		fixOnce(w, func() status.FixedStatus {
+			return status.FixedStatus{Status: "fixed", Fixes: []status.Fix{{Item: "R1-F1", Rejected: "the map is made on line 2"}}}
+		})
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.HasPrefix(st.Reason, "the lead's fix made no commit (") || strings.Contains(st.Reason, "pushed") {
+			t.Errorf("status %s: %q; want a stop starting the lead's fix made no commit and no pushed", st.Status, st.Reason)
+		}
+		files := branchComments(t, d)
+		var fix string
+		for name, body := range files {
+			if strings.HasPrefix(name, "rounds/1/comments/fix-t") {
+				fix = body
+			}
+		}
+		if fix == "" {
+			t.Fatalf("no fix comment: %v", files)
+		}
+		var title string
+		for _, line := range strings.Split(fix, "\n") {
+			if strings.HasPrefix(line, "## ") {
+				title = strings.TrimPrefix(line, "## ")
+				break
+			}
+		}
+		if !strings.HasSuffix(title, ": no commit") || strings.Contains(title, "nothing pushed") {
+			t.Errorf("fix comment title = %q; want it to end : no commit", title)
+		}
+		if w.repo.pushCalls != 0 {
+			t.Errorf("pushCalls = %d; want 0", w.repo.pushCalls)
+		}
+	})
+}
+
+// A local run's conflict is merged from the local base branch, with no fetch.
+func TestALocalRunsConflictMergesTheLocalBase(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.repo.mu.Lock()
+		w.repo.conflict = true
+		w.repo.mu.Unlock()
+		person := sha("person")
+		w.repo.moveLocalBase(person)
+		var d *run.Dir
+		var prompt, conflictSeen, pushedSeen string
+		w.agent.override = func(role, p string) (string, bool, bool) {
+			if role != profile.Lead || prompt != "" || !strings.Contains(p, "git merge refs/heads/main") {
+				return "", false, false
+			}
+			prompt = p
+			st := w.state(d)
+			conflictSeen, pushedSeen = st.Conflict, st.Pushed
+			c := w.repo.mergeOrigin()
+			return reply("Merged.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{{Item: ItemConflict, Commit: c[:10]}}}), false, true
+		}
+		d = w.newRun(func(st *run.State) { localRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if st.CheckFixSeq != 1 {
+			t.Errorf("CheckFixSeq = %d; want 1", st.CheckFixSeq)
+		}
+		if conflictSeen != person {
+			t.Errorf("Conflict at the check fix = %q; want %q", conflictSeen, person)
+		}
+		w.repo.mu.Lock()
+		mergeTrees := append([]string(nil), w.repo.mergeTrees...)
+		w.repo.mu.Unlock()
+		if len(mergeTrees) == 0 || mergeTrees[0] != person+" "+pushedSeen {
+			t.Errorf("first MergeTree = %v; want %q", mergeTrees, person+" "+pushedSeen)
+		}
+		for _, want := range []string{"`git merge refs/heads/main`", "the reviews read those commits"} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("check-fix prompt lacks %q:\n%s", want, prompt)
+			}
+		}
+		for _, bad := range []string{"origin", "fetch", "pushed"} {
+			if strings.Contains(prompt, bad) {
+				t.Errorf("check-fix prompt names %q:\n%s", bad, prompt)
+			}
+		}
+		if w.repo.fetchCalls != 0 || w.repo.pushCalls != 0 {
+			t.Errorf("fetchCalls=%d pushCalls=%d; want 0", w.repo.fetchCalls, w.repo.pushCalls)
+		}
+	})
+}
+
+// A local run's conflict check asks for a merge of refs/heads/main, with no
+// fetch hint; a branch run still asks for a fetch of origin's base.
+func TestALocalConflictCheckNamesNoFetch(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t)
+	w.noGH = true
+	fix := w.repo.commit("fix: does not merge the base")
+	conflict := sha("base moved")
+	fs := status.FixedStatus{Status: "fixed", Fixes: []status.Fix{{Item: ItemConflict, Commit: fix[:10]}}}
+	for _, c := range []struct {
+		name, publish string
+		wantFetch     bool
+	}{
+		{"local", run.PublishLocal, false},
+		{"branch", run.PublishBranch, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l := &Loop{
+				st:   &run.State{Base: "main", Branch: "kingpin/x", Publish: c.publish, Conflict: conflict},
+				deps: w.deps(),
+			}
+			problems := l.checkConflict(ctx, fs, []string{ItemConflict})
+			if len(problems) != 1 {
+				t.Fatalf("checkConflict = %v; want one problem", problems)
+			}
+			msg := problems[0]
+			wantMerge := "git merge refs/heads/main"
+			if c.wantFetch {
+				wantMerge = "git merge origin/main"
+			}
+			if !strings.Contains(msg, "`"+wantMerge+"`") {
+				t.Errorf("problem = %q; want %q", msg, wantMerge)
+			}
+			if got := strings.Contains(msg, "git fetch"); got != c.wantFetch {
+				t.Errorf("problem = %q; want git fetch = %v", msg, c.wantFetch)
+			}
+		})
+	}
+}
+
+// A local conflict check that cannot resolve its base names no commit, with
+// no fetch.
+func TestALocalBranchConflictNamesNoCommit(t *testing.T) {
+	w := newWorld(t)
+	w.noGH = true
+	w.repo.resolveRefErrFor = "refs/heads/main"
+	w.repo.resolveRefErr = errors.New("base boom")
+	l := &Loop{
+		st:   &run.State{Base: "main", Branch: "kingpin/x", Publish: run.PublishLocal, Pushed: sha("pushed")},
+		deps: w.deps(),
+	}
+	_, err := l.branchConflict(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "refs/heads/main names no commit: base boom") || strings.Contains(err.Error(), "after a fetch") {
+		t.Errorf("branchConflict = %v; want refs/heads/main names no commit: base boom, with no after a fetch", err)
+	}
+	if w.repo.fetchCalls != 0 {
+		t.Errorf("fetchCalls = %d; want 0", w.repo.fetchCalls)
+	}
+}
+
+// Every crash point of a local run resumes to a ready run without fetching
+// or pushing, publishing each commit once.
+func TestKillAtEveryPointLocal(t *testing.T) {
+	setup := func(w *world) *run.Dir {
+		w.noGH = true
+		w.agent.delegate = true
+		w.agent.question = status.Cheap
+		w.agent.describe = true
+		w.repo.mu.Lock()
+		w.repo.conflict = true
+		w.repo.mu.Unlock()
+		w.repo.moveLocalBase(sha("main moved on"))
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && strings.Contains(prompt, "merge refs/heads/main in") {
+				c := w.repo.mergeOrigin()
+				return reply("Merged.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{{Item: ItemConflict, Commit: c[:10]}}}), false, true
+			}
+			return "", false, false
+		}
+		return w.newRun(func(st *run.State) {
+			localRun(st)
+			withSidekick(st)
+			st.Unattended = true
+		})
+	}
+	var baseline *world
+	var baselineFiles map[string]string
+	var baselineDesc string
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d := setup(w)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("baseline: %s: %s", st.Status, st.Reason)
+		}
+		if st.Round != 2 || st.CheckFixSeq != 1 || st.Tasks != 1 {
+			t.Fatalf("baseline: round %d check fixes %d tasks %d", st.Round, st.CheckFixSeq, st.Tasks)
+		}
+		if w.repo.pushCalls != 0 || w.repo.fetchCalls != 0 {
+			t.Errorf("baseline: pushCalls=%d fetchCalls=%d; want 0", w.repo.pushCalls, w.repo.fetchCalls)
+		}
+		if published := publishedEvents(t, d); len(published) != len(w.repo.shas()) {
+			t.Errorf("baseline published events = %v for %d commits; want one per commit", published, len(w.repo.shas()))
+		}
+		baseline = w
+		baselineFiles = branchComments(t, d)
+		body, err := os.ReadFile(d.File(run.DescriptionFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		baselineDesc = string(body)
+		for _, point := range []string{"describe:before", "describe:after", "comment:before", "comment:after"} {
+			if !slices.Contains(w.points, point) {
+				t.Errorf("the baseline has no crash point %q: %v", point, w.points)
+			}
+		}
+	})
+	if t.Failed() {
+		return
+	}
+	t.Logf("%d crash points: %s", len(baseline.points), strings.Join(baseline.points, " "))
+	for k := 1; k <= len(baseline.points); k++ {
+		point := baseline.points[k-1]
+		t.Run(fmt.Sprintf("%02d-%s", k, point), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				d := setup(w)
+				w.crashAt = k
+				crashed, err := w.loop(t.Context(), d)
+				if crashed == "" {
+					t.Fatalf("no crash at point %d (err %v)", k, err)
+				}
+				w.crashAt = 0
+				st := mustLoop(t, w, d)
+				if st.Status != run.Ended || !st.Ready {
+					t.Fatalf("after a crash at %s: %s: %s", crashed, st.Status, st.Reason)
+				}
+				if w.repo.pushCalls != 0 || w.repo.fetchCalls != 0 {
+					t.Errorf("after a crash at %s: pushCalls=%d fetchCalls=%d; want 0", crashed, w.repo.pushCalls, w.repo.fetchCalls)
+				}
+				files := branchComments(t, d)
+				var gotNames, wantNames []string
+				for name := range files {
+					gotNames = append(gotNames, withoutTurn(name))
+				}
+				for name := range baselineFiles {
+					wantNames = append(wantNames, withoutTurn(name))
+				}
+				slices.Sort(gotNames)
+				slices.Sort(wantNames)
+				if !reflect.DeepEqual(gotNames, wantNames) {
+					t.Errorf("comment files after a crash at %s = %v, baseline %v", crashed, gotNames, wantNames)
+				}
+				counts := branchMarkerCounts(files)
+				if len(counts) == 0 {
+					t.Errorf("after a crash at %s: no comment markers", crashed)
+				}
+				for marker, n := range counts {
+					if n != 1 {
+						t.Errorf("after a crash at %s: marker %s appears %d times", crashed, marker, n)
+					}
+				}
+				body, err := os.ReadFile(d.File(run.DescriptionFile))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(body) != baselineDesc {
+					t.Errorf("the description after a crash at %s is not the baseline's:\n%s\nbaseline\n%s", crashed, body, baselineDesc)
+				}
+				if got, want := strings.Join(w.repo.shas(), " "), strings.Join(baseline.repo.shas(), " "); got != want {
+					t.Errorf("commits after a crash at %s = %s, baseline %s", crashed, got, want)
+				}
+				if !reflect.DeepEqual(w.completed, baseline.completed) {
+					t.Errorf("finished turns after a crash at %s = %v, baseline %v", crashed, w.completed, baseline.completed)
+				}
+				if w.removed != 0 {
+					t.Errorf("worktree removed %d times after a crash at %s; a local run keeps it", w.removed, crashed)
+				}
+				if published := publishedEvents(t, d); len(published) != len(w.repo.shas()) {
+					t.Errorf("published events after a crash at %s = %v for %d commits; want one per commit", crashed, published, len(w.repo.shas()))
+				}
+			})
+		})
+	}
+}
+
+// publishedEvents returns the local run's "published ..." events.
+func publishedEvents(t *testing.T, d *run.Dir) []string {
+	t.Helper()
+	var out []string
+	for _, e := range eventsOf(t, d, KindPublish) {
+		if strings.HasPrefix(e.Text, "published ") {
+			out = append(out, e.Text)
+		}
+	}
+	return out
+}

@@ -202,8 +202,9 @@ func RenderReview(in Input) string {
 // RenderFix renders a fix comment: the map from each finding or failing check
 // to the commit that fixes it, to the pull request's description, or to the
 // reason for rejecting it. described is what kingpin corrected in the
-// description with the fix's own text, "" when nothing.
-func RenderFix(run string, round int, kind string, title string, fixed status.FixedStatus, from, to, described string, noPR bool) string {
+// description with the fix's own text, "" when nothing. local says it is a
+// local run, which publishes without pushing.
+func RenderFix(run string, round int, kind string, title string, fixed status.FixedStatus, from, to, described string, noPR, local bool) string {
 	var b strings.Builder
 	b.WriteString(Marker(run, round, kind) + "\n")
 	fmt.Fprintf(&b, "## %s\n\n| Item | Resolution |\n|---|---|\n", title)
@@ -225,7 +226,11 @@ func RenderFix(run string, round int, kind string, title string, fixed status.Fi
 		fmt.Fprintf(&b, "| %s | %s |\n", cell(f.Item, true), res)
 	}
 	if from != "" && to != "" {
-		fmt.Fprintf(&b, "\nPushed `%s..%s`. The next review checks each fix against the code, not against this comment.\n", short(from), short(to))
+		verb := "Pushed"
+		if local {
+			verb = "Published"
+		}
+		fmt.Fprintf(&b, "\n%s `%s..%s`. The next review checks each fix against the code, not against this comment.\n", verb, short(from), short(to))
 	}
 	if described != "" {
 		if noPR {

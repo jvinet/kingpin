@@ -881,6 +881,9 @@ func joinEntries(e []string) string {
 }
 
 func (l *Loop) prURL() string {
+	if l.st.Local() {
+		return l.st.Branch + " (local)"
+	}
 	if l.st.NoPR() {
 		return l.st.Branch + " on origin"
 	}

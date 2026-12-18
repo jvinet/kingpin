@@ -392,6 +392,18 @@ func (l *Loop) setup(ctx context.Context) error {
 	if err != nil {
 		return stopf("setting up the worktree %s: %v", l.st.Worktree, err)
 	}
+	if l.st.Local() {
+		if l.st.PublishWhy != "" {
+			l.info("keeps the branch in this repository, with no remote: %s", l.st.PublishWhy)
+		} else {
+			l.info("keeps the branch in this repository, with no remote")
+		}
+		if l.st.BaseWhy != "" {
+			l.info("base: %s (%s)", l.st.Base, l.st.BaseWhy)
+		} else {
+			l.info("base: %s", l.st.Base)
+		}
+	}
 	if l.st.Kind == run.KindReview {
 		if l.st.Pushed != "" && head != l.st.Pushed {
 			return stopf("the worktree's HEAD %s is not the pull request's head %s", short(head), short(l.st.Pushed))
@@ -630,8 +642,24 @@ func (l *Loop) checkClosing(ctx context.Context) {
 	l.warn("GitHub does not list %s among the issues %s closes", l.st.Issue.URL, l.prURL())
 }
 
-// push pushes HEAD to the run's branch. It never forces.
+// push pushes HEAD to the run's branch. It never forces. A local run pushes
+// nothing: it records head as published and logs a publish event.
 func (l *Loop) push(ctx context.Context, head string) error {
+	if l.st.Local() {
+		from := l.st.Pushed
+		l.st.Pushed = head
+		if err := l.save(); err != nil {
+			return err
+		}
+		if from != head {
+			text := fmt.Sprintf("published %s on %s (no remote)", short(head), l.st.Branch)
+			if from != "" {
+				text = fmt.Sprintf("published %s..%s on %s (no remote)", short(from), short(head), l.st.Branch)
+			}
+			l.event(harness.Event{Kind: KindPublish, Text: text})
+		}
+		return nil
+	}
 	l.crash("push:before")
 	if err := l.git().Push(ctx, l.st.Branch); err != nil {
 		return stopf("pushing %s: %v", l.st.Branch, err)
@@ -728,7 +756,11 @@ func (l *Loop) toCheckFix(ctx context.Context, failing []review.CheckRun, confli
 // records that there are no checks and returns at once.
 func (l *Loop) waitChecks(ctx context.Context) ([]review.CheckRun, error) {
 	if l.st.NoPR() {
-		l.event(harness.Event{Kind: KindChecks, Text: "no checks: the run has no pull request"})
+		text := "no checks: the run has no pull request"
+		if l.st.Local() {
+			text = "no checks: the run has no remote"
+		}
+		l.event(harness.Event{Kind: KindChecks, Text: text})
 		return nil, l.saveChecks(nil)
 	}
 	gh, n := l.deps.GitHub, l.st.PR.Number
@@ -1065,7 +1097,11 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 			return err
 		}
 	} else {
-		title += ": nothing pushed"
+		if l.st.Local() {
+			title += ": no commit"
+		} else {
+			title += ": nothing pushed"
+		}
 		from, head = "", ""
 	}
 	if done != nil {
@@ -1073,7 +1109,7 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 			return err
 		}
 	}
-	body := review.RenderFix(l.st.ID, l.st.Round, kind, title, fs, from, head, described, l.st.NoPR())
+	body := review.RenderFix(l.st.ID, l.st.Round, kind, title, fs, from, head, described, l.st.NoPR(), l.st.Local())
 	rerun := !pushed && !inDescription && checkFix
 	requested := rerun && len(l.st.Failing) > 0
 	var unsent []int64
@@ -1124,10 +1160,16 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 			return err
 		}
 		l.syncDecisions(ctx)
-		return stopf("the lead's fix made no commit, so nothing was pushed (%s rejected: %s); a person settles it: "+
+		head := fmt.Sprintf("the lead's fix made no commit, so nothing was pushed (%s rejected: %s); a person settles it: ",
+			plural(len(items), "item", "items"), strings.Join(items, ", "))
+		if l.st.Local() {
+			head = fmt.Sprintf("the lead's fix made no commit (%s rejected: %s); a person settles it: ",
+				plural(len(items), "item", "items"), strings.Join(items, ", "))
+		}
+		return stopf("%s"+
 			"kingpin resume --run %s --message '<what to do>' has the lead fix them, "+
 			"and kingpin resume --run %s --dismiss <findings|all> accepts the lead's rejections of findings",
-			plural(len(items), "item", "items"), strings.Join(items, ", "), l.st.Handle(), l.st.Handle())
+			head, l.st.Handle(), l.st.Handle())
 	}
 	advance()
 	l.st.Failing, l.st.FixBase, l.st.Conflict = nil, "", ""
@@ -1275,7 +1317,11 @@ func (l *Loop) afterRerun(ctx context.Context, requested bool, unsent []int64, s
 		}
 		l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("kingpin asked GitHub to run %s again on %s, whose failures the lead rejected", strings.Join(recordedNames, ", "), short(l.st.Pushed))})
 	} else {
-		l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("the lead's fix of the conflict pushed nothing: %s already holds %s of %s, so kingpin asks GitHub about the conflict again", short(l.st.Pushed), short(l.st.Conflict), l.st.Base)})
+		text := fmt.Sprintf("the lead's fix of the conflict pushed nothing: %s already holds %s of %s, so kingpin asks GitHub about the conflict again", short(l.st.Pushed), short(l.st.Conflict), l.st.Base)
+		if l.st.Local() {
+			text = fmt.Sprintf("the lead's fix of the conflict made no commit: %s already holds %s of %s, so kingpin checks the conflict again", short(l.st.Pushed), short(l.st.Conflict), l.st.Base)
+		}
+		l.event(harness.Event{Kind: KindChecks, Text: text})
 	}
 	l.syncDecisions(ctx)
 	return nil

@@ -2092,6 +2092,42 @@ names the branch with ` (local)`.
 
 `kingpin review` with no origin is refused: it takes a pull request on GitHub.
 
+In a local run, kingpin's own git calls and the prompts name the base in full,
+as `refs/heads/<base>`: the diff (`git diff refs/heads/<base>...HEAD`),
+merge-tree, and the conflict block's `git merge refs/heads/<base>`. A tag with
+the base's name then cannot be read in its place. With the short name,
+`git diff main...HEAD` compares with a tag named `main`, warning only
+`refname 'main' is ambiguous`, and `git merge main` merges the tag and exits 0.
+Measured 2026-12-17 on git 2.56.1, per the issue.
+
+The run's branch starts at `refs/heads/<base>`, with no fetch. A local run never
+fetches. At Setup, kingpin logs the way and its reason, and
+`base: <base> (<why>)`. It has no checks, and its checks step logs
+`no checks: the run has no remote`.
+
+Publish pushes nothing. It records the worktree's HEAD as the published commit
+(`run.json`'s `pushed` keeps its name), writes `description.md` as a branch run
+does, and logs a `publish` event, `published <sha> on <branch> (no remote)`,
+which the timeline names `published <sha>`. A fix logs
+`published <from>..<to> on <branch> (no remote)`, and its comment says
+``Published `<from>..<to>`.``. The description event is
+`<branch> (local) holds the work, with no remote; its description is <path>`,
+which the timeline names `branch (local)` and whose detail shows the
+description.
+
+A fix of findings that made no commit stops as in a branch run, and its words
+say "made no commit" and not "nothing was pushed". The fix comment's title ends
+`: no commit`.
+
+The conflict check is `git merge-tree` against `refs/heads/<base>`, with no
+fetch. The base moves when the person commits to it during the run, which the
+loop handles as it handles a base that moves on origin. The conflict block names
+no fetch, and asks the lead not to rewrite a commit kingpin has published.
+
+The run is named `<branch> (local)`: in the ready line, in each stop and reason,
+in `kingpin status`'s `pr` row (`none: <branch> (local), with no remote`) and in
+the view's header.
+
 ### Reviewing an existing PR: `kingpin review <pr>`
 
 `kingpin review <pr>` takes an existing PR through steps 5 to 8 of the loop: checks,

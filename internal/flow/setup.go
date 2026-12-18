@@ -252,8 +252,9 @@ func freeNames(ctx context.Context, primary, branch, worktree, wantBranch, wantW
 
 // MakeWorktree creates the run's worktree as a sibling of the primary
 // checkout, or checks the one an earlier loop made, and returns its HEAD. A
-// ship run's branch starts at origin's base branch; a review run's worktree is
-// on the PR's branch, which git allows in one worktree only.
+// ship run's branch starts at origin's base branch, or at the local base branch
+// for a local run, with no fetch; a review run's worktree is on the PR's
+// branch, which git allows in one worktree only.
 func MakeWorktree(ctx context.Context, st *run.State) (string, error) {
 	return makeWorktree(ctx, st, st.Kind == run.KindReview)
 }
@@ -269,7 +270,7 @@ func RestoreWorktree(ctx context.Context, st *run.State) (string, error) {
 
 // makeWorktree makes the run's worktree: on origin's copy of the run's
 // branch, or, for a ship run's first setup, on a new branch from origin's
-// base.
+// base, or from the local base branch for a local run, with no fetch.
 func makeWorktree(ctx context.Context, st *run.State, onOrigin bool) (string, error) {
 	primary, wt := git.Repo{Dir: st.Repo}, git.Repo{Dir: st.Worktree}
 	if _, err := os.Stat(st.Worktree); err == nil {
@@ -305,13 +306,21 @@ func makeWorktree(ctx context.Context, st *run.State, onOrigin bool) (string, er
 			err = primary.AddWorktree(ctx, st.Worktree, st.Branch, remote)
 		}
 	default:
-		if err := primary.Fetch(ctx, st.Base); err != nil {
-			return "", err
-		}
-		if primary.BranchExists(ctx, st.Branch) {
-			err = primary.AddWorktreeOn(ctx, st.Worktree, st.Branch)
+		if st.Local() {
+			if primary.BranchExists(ctx, st.Branch) {
+				err = primary.AddWorktreeOn(ctx, st.Worktree, st.Branch)
+			} else {
+				err = primary.AddWorktree(ctx, st.Worktree, st.Branch, "refs/heads/"+st.Base)
+			}
 		} else {
-			err = primary.AddWorktree(ctx, st.Worktree, st.Branch, "origin/"+st.Base)
+			if err := primary.Fetch(ctx, st.Base); err != nil {
+				return "", err
+			}
+			if primary.BranchExists(ctx, st.Branch) {
+				err = primary.AddWorktreeOn(ctx, st.Worktree, st.Branch)
+			} else {
+				err = primary.AddWorktree(ctx, st.Worktree, st.Branch, "origin/"+st.Base)
+			}
 		}
 	}
 	if err != nil {
