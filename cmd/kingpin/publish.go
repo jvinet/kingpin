@@ -124,6 +124,22 @@ func onGitHub(ctx context.Context, configured, effective string) (bool, error) {
 	return false, nil
 }
 
+// unaskedHost is origin's host when onGitHub could not ask gh about it,
+// because gh is not on PATH: kingpin does not know whether it is a GitHub
+// host. It is empty when gh is on PATH or origin names no host. Call it only
+// once onGitHub has said false, so no form names github.com.
+func unaskedHost(configured, effective string) string {
+	if _, err := exec.LookPath("gh"); err == nil {
+		return ""
+	}
+	for _, form := range []string{configured, effective} {
+		if h := github.HostOf(form); h != "" {
+			return h
+		}
+	}
+	return ""
+}
+
 // shipWay chooses how a new ship run publishes, from --publish (flag, "" when
 // not given) and origin.
 func shipWay(ctx context.Context, primary, flag string) (way, error) {
@@ -150,6 +166,9 @@ func shipWay(ctx context.Context, primary, flag string) (way, error) {
 		return way{}, fmt.Errorf("%w; --publish pr or --publish branch chooses how the run publishes instead", err)
 	}
 	if flag == "pr" && !on {
+		if host := unaskedHost(configured, effective); host != "" {
+			return way{}, usageErr{msg: fmt.Sprintf("--publish pr opens a pull request through gh, and gh is not on PATH to ask whether origin's host, %s, is a GitHub host: install gh and sign in with gh auth login --hostname %s", host, host)}
+		}
 		return way{}, usageErr{msg: fmt.Sprintf("--publish pr opens a pull request on GitHub, and origin (%s) is not on GitHub", configured)}
 	}
 	if on {
@@ -161,6 +180,10 @@ func shipWay(ctx context.Context, primary, flag string) (way, error) {
 			why = "--publish pr chose it"
 		}
 		return way{run.PublishPR, why, configured}, nil
+	}
+	if host := unaskedHost(configured, effective); host != "" {
+		why := fmt.Sprintf("origin (%s) is not on github.com, and gh is not on PATH to ask whether %s is a GitHub host: with gh signed in to it (gh auth login --hostname %s), a new run opens a pull request", configured, host, host)
+		return way{run.PublishBranch, why, configured}, nil
 	}
 	return way{run.PublishBranch, fmt.Sprintf("origin (%s) is not on GitHub", configured), configured}, nil
 }

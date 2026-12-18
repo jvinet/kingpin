@@ -1850,6 +1850,11 @@ with no such JSON, the run is refused, naming `--publish`; with `--publish pr`
 it is not refused, because kingpin takes the person's word and makes a pr run.
 Any other origin
 gives a branch run, and no origin is refused with "this repository has no origin: kingpin pushes the run's branch to origin, and runs without a remote are not built yet".
+With no gh on `PATH`, an origin on a host other than `github.com` still gives a
+branch run, but its reason, the refusal of `--publish pr` and the refusal of
+`kingpin review` say that gh was not there to ask about the host, and name
+`gh auth login --hostname <host>`; an origin with no host reads as not on
+GitHub.
 
 `--publish pr|branch` on `ship` chooses instead. `--publish branch` calls gh for
 nothing; `--publish pr` with an origin not on GitHub is a usage error naming

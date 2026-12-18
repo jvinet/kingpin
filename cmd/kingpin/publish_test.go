@@ -290,17 +290,38 @@ func TestAnotherHostIsABranchRun(t *testing.T) {
 	})
 	t.Run("no gh on PATH", func(t *testing.T) {
 		resetAuth()
-		dir := repo(t)
+		const ghe = "https://ghe.example/o/r.git"
+		dir := tempRepoWithOrigin(t, func(d string) {
+			sh(t, d, "git", "config", "remote.origin.url", ghe)
+		})
 		githubURL := tempRepoWithOrigin(t, func(d string) {
 			sh(t, d, "git", "config", "remote.origin.url", "https://github.com/acme/r.git")
 		})
 		t.Setenv("PATH", noGHPath(t))
 		w, err := shipWay(ctx, dir, "")
-		if err != nil || w.publish != run.PublishBranch {
-			t.Errorf("shipWay = %+v, %v; want branch", w, err)
+		wantWhy := "origin (" + ghe + ") is not on github.com, and gh is not on PATH to ask whether ghe.example is a GitHub host: with gh signed in to it (gh auth login --hostname ghe.example), a new run opens a pull request"
+		if err != nil || w.publish != run.PublishBranch || w.origin != ghe || w.why != wantWhy {
+			t.Errorf("shipWay = %+v, %v; want branch origin %s and why %q", w, err, ghe, wantWhy)
+		}
+		_, err = shipWay(ctx, dir, "pr")
+		wantUsage := "--publish pr opens a pull request through gh, and gh is not on PATH to ask whether origin's host, ghe.example, is a GitHub host: install gh and sign in with gh auth login --hostname ghe.example"
+		if err == nil || err.Error() != wantUsage {
+			t.Errorf("shipWay pr without gh = %v; want %q", err, wantUsage)
 		}
 		if _, err := shipWay(ctx, githubURL, ""); err == nil || !strings.Contains(err.Error(), "gh is not on PATH") || !strings.Contains(err.Error(), "--publish branch") {
 			t.Errorf("shipWay on github.com without gh = %v; want the error naming both ways out", err)
+		}
+	})
+	t.Run("no host without gh", func(t *testing.T) {
+		resetAuth()
+		dir := tempRepoWithOrigin(t, func(d string) {
+			sh(t, d, "git", "config", "remote.origin.url", e.origin)
+		})
+		t.Setenv("PATH", noGHPath(t))
+		w, err := shipWay(ctx, dir, "")
+		want := "origin (" + e.origin + ") is not on GitHub"
+		if err != nil || w.publish != run.PublishBranch || w.why != want {
+			t.Errorf("shipWay local origin without gh = %+v, %v; want branch why %q", w, err, want)
 		}
 	})
 }
@@ -508,6 +529,20 @@ func TestReviewIsRefusedWithoutGitHub(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
 		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
 		t.Errorf("review called gh:\n%s", b)
+	}
+}
+
+// Without gh on PATH, review says gh was not there to ask about a host it
+// cannot check.
+func TestReviewWithoutGHNamesUnaskedHost(t *testing.T) {
+	e := newEnv(t)
+	sh(t, e.primary, "git", "config", "--unset", "url."+e.origin+".insteadOf")
+	sh(t, e.primary, "git", "config", "remote.origin.url", "https://ghe.example/o/r.git")
+	t.Setenv("PATH", noGHPath(t))
+	code, out := kingpin(t, "review", "42", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	want := "kingpin review reads the pull request through gh, and gh is not on PATH to ask whether origin's host, ghe.example, is a GitHub host: install gh and sign in with gh auth login --hostname ghe.example"
+	if code != 1 || !strings.Contains(out, want) || strings.Contains(out, "none to review") {
+		t.Errorf("review: exit %d:\n%s; want exit 1 holding %q and no \"none to review\"", code, out, want)
 	}
 }
 
