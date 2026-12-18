@@ -581,9 +581,9 @@ func TestReviewIsRefusedWithoutGitHub(t *testing.T) {
 	if code != 1 || !strings.Contains(out, "origin ("+e.origin+") is not on GitHub") {
 		t.Errorf("review: exit %d:\n%s; want exit 1 saying origin is not on GitHub", code, out)
 	}
-	b, err := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
-	if err != nil || !strings.Contains(string(b), "repo view") {
-		t.Errorf("gh.log = %q, %v; want the repo view last check", b, err)
+	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Errorf("review on a path origin called gh:\n%s", b)
 	}
 }
 

@@ -95,9 +95,10 @@ func (e ghHostErr) Error() string {
 func (e ghHostErr) Unwrap() error { return e.err }
 
 // onGitHub reports whether origin is on GitHub: either form names
-// github.com, or a host that gh has an account for, or, when neither holds
-// and gh is on PATH, gh repo view in primary finds the repository. kingpin
-// asks gh only when gh is on PATH, and never about github.com.
+// github.com, or a host that gh has an account for, or, when neither holds,
+// gh is on PATH and origin names a host, gh repo view in primary finds the
+// repository. kingpin asks gh only when gh is on PATH, never about
+// github.com, and never about an origin that names no host.
 func onGitHub(ctx context.Context, primary, configured, effective string) (bool, error) {
 	var hosts []string
 	for _, form := range []string{configured, effective} {
@@ -122,11 +123,15 @@ func onGitHub(ctx context.Context, primary, configured, effective string) (bool,
 			return true, nil
 		}
 	}
-	// gh's own rules are the last word: it resolves an ssh host alias with
-	// ssh -G and folds ssh.github.com into github.com, and the two rules above
-	// cannot. Its failure is the usual answer for an origin off GitHub.
-	if _, err := github.New(ctx, primary); err == nil {
-		return true, nil
+	// gh's own rules are the last word on an origin that names a host: it
+	// resolves an ssh host alias with ssh -G and folds ssh.github.com into
+	// github.com, and the two rules above cannot. Its failure is the usual
+	// answer for an origin off GitHub. An origin that names no host, a path,
+	// is never a GitHub repository to gh, so gh is not asked about it.
+	if len(hosts) > 0 {
+		if _, err := github.New(ctx, primary); err == nil {
+			return true, nil
+		}
 	}
 	return false, nil
 }

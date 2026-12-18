@@ -579,8 +579,8 @@ func TestCancelAfterThePROpened(t *testing.T) {
 
 // A run with no pull request goes through the whole CLI to a ready verdict:
 // the branch is on origin, the description and the review comment are in the
-// run directory, no gh is called beyond the repo view last check, and what
-// ship, status and watch print names the branch and no pull request.
+// run directory, no gh is called, and what ship, status and watch print names
+// the branch and no pull request.
 func TestShipABranchRunToReady(t *testing.T) {
 	e := newEnv(t)
 	branchOrigin(t, e)
@@ -594,12 +594,9 @@ func TestShipABranchRunToReady(t *testing.T) {
 		t.Fatalf("ship: exit %d:\n%s\nclaude calls:\n%s", code, out, claudeLog)
 	}
 	dir, st := onlyRun(t)
-	if b, err := os.ReadFile(filepath.Join(e.fakes, "gh.log")); err == nil {
-		for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-			if !strings.HasPrefix(line, "repo view ") {
-				t.Errorf("a branch run called gh: %q", line)
-			}
-		}
+	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Errorf("a branch run on a path origin called gh:\n%s", b)
 	}
 	if got := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "refs/heads/"+st.Branch); got != st.Reviewed {
 		t.Errorf("origin's branch is at %q, want the reviewed commit %q", got, st.Reviewed)
