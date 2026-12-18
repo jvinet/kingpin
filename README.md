@@ -157,6 +157,7 @@ off a terminal), where `/takeover` and `/cancel` replace the `:` commands.
 | `:round 2`, `:turn 3`, `:brief 1` | Jump directly to a round, turn, or brief |
 | `:takeover` | Open the lead's live session in its own harness until you exit |
 | `:fix [ids\|severity\|none]` | After ready: reopen for findings that did not block (e.g. `:fix R2-F3`, `:fix low`, `:fix`, `:fix none`), an optional extra request, or a base-branch conflict; pushes and reviews the change since the ready verdict (`esc` cancels) |
+| `:dismiss [ids\|all]` | After a fix of findings that made no commit stopped the run: confirm to accept the lead's rejections of those findings (e.g. `:dismiss R1-F1`, `:dismiss all`). The dialog shows each finding with the lead's reason; `esc` cancels. The review step decides the round again (`watch` prints the `kingpin resume --run <code> --dismiss <ids>` command) |
 | `:merge` | After ready: confirm and merge using your GitHub default method for a PR, only while HEAD matches the reviewed commit and has no conflicts; for a run with no PR, push a merge commit kingpin makes to origin's base. Never bypasses branch protection; deletes a `ship` branch (`watch` prints `gh pr merge`, or, for a run with no PR, the commands that merge the branch by hand: `git fetch origin <base> && git checkout <base> && git merge --ff-only origin/<base> && git merge --no-ff <reviewed> && git push origin <base>`) |
 | `:resume [rounds]` | Continue a stopped run in place (`:resume 5` raises `--max-rounds`; at the round limit, bare `:resume` adds 1 round; a queued message goes to the lead's next turn) |
 | `:cancel` / `:q` | Abandon the run / detach and leave the run resumable |
@@ -177,6 +178,8 @@ kingpin resume                       # continue a stopped run
 kingpin resume --fix R2-F3,nit       # reopen a ready run for specific findings
 kingpin resume --fix none --message "<what to do>"  # reopen with a custom task
 kingpin resume --fix none            # reopen just to merge a conflicted base branch
+kingpin resume --dismiss R2-F1,R2-F3 # accept the lead's rejections of findings after a stopped fix
+kingpin resume --message "<what to do>"  # give the lead a message at the top of its next turn
 kingpin cancel                       # abandon a run
 ```
 
@@ -189,8 +192,15 @@ named in the prompt with `git log --first-parent --no-merges -p` and
 `git show --remerge-diff` — and reads the rest of the PR only to judge it. A
 finding blocks when any line it names is on that change; one whose every line is
 older code does not block unless it ranks high or re-lists an earlier finding,
-and a fix's Paths pass covers the change too. A person who wants the whole PR
+and a finding that re-lists one a person dismissed does not block at all. A
+fix's Paths pass covers the change too. A person who wants the whole PR
 reviewed again runs `kingpin review <pr>`.
+
+A fix that makes no commit either runs its rejected checks again or stops for a
+person: a check fix that pushed nothing asks GitHub to run the failed jobs again
+(`gh run rerun --failed`), and a check that fails again goes back to the lead up
+to `max_check_fixes`. A fix of findings that rejects them stops the run, and
+`--message` or `--dismiss`/`:dismiss` settles it.
 
 - **Detach vs. cancel:** Detaching (second `Ctrl-C`, `:q`, or closing the
   terminal) keeps the worktree and branch for `kingpin resume`. `kingpin cancel`
@@ -291,10 +301,10 @@ used.
 |---|---|---|
 | `max_rounds` | `3` | Stop after this many reviews without a ready verdict. |
 | `block_on` | `med` | Lowest finding severity that blocks a ready verdict: `high`, `med`, or `low`. |
-| `full_reviews` | `2` | Reviews in which every finding at or above `block_on` blocks. After a reopen, a review follows the reopen rule too (see [the review after a reopen](#managing-runs-from-another-terminal)): a finding on older code does not block unless it ranks high or re-lists an earlier finding. In a later round, a new finding that is only a missing test, on code the previous round's review read, does not block; it is reported as a finding below the gate is. A value at or above `max_rounds` makes every review a full one. |
+| `full_reviews` | `2` | Reviews in which every finding at or above `block_on` blocks. After a reopen, a review follows the reopen rule too (see [the review after a reopen](#managing-runs-from-another-terminal)): a finding on older code does not block unless it ranks high or re-lists an earlier finding, and a finding that re-lists one a person dismissed does not block at all. In a later round, a new finding that is only a missing test, on code the previous round's review read, does not block; it is reported as a finding below the gate is. A value at or above `max_rounds` makes every review a full one. |
 | `max_check_fixes` | `2` | Stop if checks still fail, or the PR still conflicts with its base branch, after this many consecutive fixes. |
 | `max_tasks` | `20` | Stop after this many delegations to the sidekick. |
-| `checks_settle` | `60s` | After a push, how long to wait for the first check and GitHub's conflict status. If none appear, counts as no checks / merging cleanly. |
+| `checks_settle` | `60s` | After a push, how long to wait for the first check and GitHub's conflict status. If none appear, counts as no checks / merging cleanly. It also bounds the wait for GitHub to start a check that kingpin runs again, and the run stops if GitHub has not. |
 | `checks_wait` | `30m` | How long to wait for pending checks. |
 
 Omitted or `0` values use the default. Durations use Go syntax (`90s`, `5m`,

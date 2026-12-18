@@ -160,6 +160,43 @@ func (f *fixture) stoppedAtTheLimit() *fixture {
 	return f
 }
 
+// rejected logs a run whose round 1 fix rejected its findings, made no
+// commit, and stopped, as the loop leaves it.
+func (f *fixture) rejected() *fixture {
+	f.t.Helper()
+	f.step = flow.StepSetup
+	f.log(harness.Event{Kind: flow.KindLoop, Text: "loop started at step setup, round 0"})
+	f.in(flow.StepImplement, 0).turn(1, profile.Lead, "Implement: do the work", "Done.", "done", time.Minute)
+	f.in(flow.StepPublish, 0).log(harness.Event{Kind: flow.KindPR, Text: "https://github.com/o/r/pull/9"})
+	f.in(flow.StepReview, 1).turn(2, profile.Reviewer, "review round 1 of https://github.com/o/r/pull/9", "Two findings.", "reviewed", 4*time.Minute)
+	f.log(harness.Event{Kind: flow.KindVerdict, Text: "round 1: needs-work (2 findings blocking; checks: 3 pass)"})
+	f.in(flow.StepFix, 1).turn(3, profile.Lead, "Fix: address the findings", "Fixed it.", "fixed", 3*time.Minute)
+	reason := "the lead's fix made no commit, so nothing was pushed (3 items rejected: R1-F1, R1-F2, ci); a person settles it: kingpin resume --run K7QX --message '<what to do>' has the lead fix them, and kingpin resume --run K7QX --dismiss <findings|all> accepts the lead's rejections of findings"
+	f.log(harness.Event{Kind: flow.KindStopped, Text: reason})
+	f.st.PR = &run.PR{Number: 9, URL: "https://github.com/o/r/pull/9"}
+	f.st.Status, f.st.Step, f.st.Round, f.st.Turns = run.Stopped, flow.StepFix, 1, 3
+	f.st.RoundReviewed, f.st.Verdict = true, "needs-work"
+	f.st.Reason = reason
+	f.st.Rejected = &run.Rejected{Round: 1, Turn: 3, Items: []run.Rejection{
+		{Item: "R1-F1", Reason: "the flag is documented in the README"},
+		{Item: "R1-F2", Reason: "the test already covers this path through TestTheWaitReadsTheNewRun, which fails when the stale link is not counted as pending"},
+		{Item: "ci", Reason: "a flaky test"},
+	}}
+	rev := review.Reviewed{Findings: []review.Finding{
+		{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 5, What: "the error names the wrong flag"},
+		{ID: "R1-F2", Severity: "med", Path: "b.go", Line: 9, What: "the wait has no test"},
+		{ID: "R1-F3", Severity: "low", Path: "c.go", Line: 1, What: "a typo"},
+	}}
+	if err := os.MkdirAll(f.dir.RoundDir(1), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.dir.WriteJSON(filepath.Join(f.dir.RoundDir(1), "findings.json"), rev); err != nil {
+		f.t.Fatal(err)
+	}
+	f.save()
+	return f
+}
+
 // lowFindings gives the ready round 2 of shipRun two findings below the
 // gate, as the loop writes a review's findings.
 func (f *fixture) lowFindings() *fixture {

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -1162,6 +1164,19 @@ func TestFixThatPushesNothing(t *testing.T) {
 		if st.Status != run.Stopped || !strings.Contains(st.Reason, "made no commit") {
 			t.Fatalf("%s: %s", st.Status, st.Reason)
 		}
+		for _, want := range []string{
+			"(1 item rejected: R1-F1)",
+			"kingpin resume --run " + st.Handle() + " --message '<what to do>' has the lead fix them",
+			"--dismiss <findings|all> accepts the lead's rejections of findings",
+		} {
+			if !strings.Contains(st.Reason, want) {
+				t.Errorf("stop reason %q lacks %q", st.Reason, want)
+			}
+		}
+		wantRejected := []run.Rejection{{Item: "R1-F1", Reason: "the map is made on line 2"}}
+		if st.Rejected == nil || st.Rejected.Round != 1 || !slices.Equal(st.Rejected.Items, wantRejected) {
+			t.Errorf("Rejected = %+v, want round 1 with %+v", st.Rejected, wantRejected)
+		}
 		var fixComment string
 		for _, c := range w.gh.comments {
 			if strings.Contains(c.Body, "kind=fix-") {
@@ -1171,13 +1186,62 @@ func TestFixThatPushesNothing(t *testing.T) {
 		if !strings.Contains(fixComment, "rejected: the map is made on line 2") || !strings.Contains(fixComment, "nothing pushed") {
 			t.Errorf("fix comment:\n%s", fixComment)
 		}
+		m := regexp.MustCompile(`kind=fix-t(\d+)`).FindStringSubmatch(fixComment)
+		if m == nil {
+			t.Fatalf("fix comment lacks kind=fix-t<N>:\n%s", fixComment)
+		}
+		turn, err := strconv.Atoi(m[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Rejected == nil || st.Rejected.Turn != turn {
+			t.Errorf("Rejected = %+v, want Turn %d", st.Rejected, turn)
+		}
 		st = mustLoop(t, w, d)
 		if st.Status != run.Ended {
 			t.Fatalf("after resume: %s: %s", st.Status, st.Reason)
 		}
+		if st.Rejected != nil {
+			t.Errorf("after the resume Rejected = %+v, want nil", st.Rejected)
+		}
 		last := w.prompts["lead"][len(w.prompts["lead"])-1]
-		if !strings.Contains(last, "## Your fix made no commit") || !strings.Contains(last, "- R1-F1") {
+		if !strings.Contains(last, "## Your fix made no commit") || !strings.Contains(last, "- R1-F1") ||
+			!strings.Contains(last, "A person can accept your rejection") ||
+			!strings.Contains(last, "Your last fix of the review's findings made no new commit") {
 			t.Errorf("resumed lead prompt:\n%s", last)
+		}
+	})
+}
+
+// An entry that names a commit already on the branch and gives no rejected
+// reason is not recorded as a rejection; only an entry with a rejected reason
+// is.
+func TestAnEntryWithACommitAndNoReasonIsNotARejection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {
+			{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"},
+			{Severity: "med", Path: "b.go", Line: 5, What: "another bug", Trigger: "empty input", Consequence: "another panic"},
+		}}
+		old := sha("feat: implement X")[:10]
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && strings.Contains(prompt, "## Step: fix the review's findings") {
+				return reply("Fixed.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{
+					{Item: "R1-F1", Rejected: "the map is made on line 2"},
+					{Item: "R1-F2", Commit: old},
+				}}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "made no commit") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		want := []run.Rejection{{Item: "R1-F1", Reason: "the map is made on line 2"}}
+		if st.Rejected == nil || !slices.Equal(st.Rejected.Items, want) {
+			t.Errorf("Rejected.Items = %+v, want %+v", st.Rejected, want)
 		}
 	})
 }
@@ -1490,4 +1554,158 @@ func TestParseLocalIssueNoPRTemplate(t *testing.T) {
 	if strings.Contains(IssueTemplateNoPR, "pull request") {
 		t.Errorf("IssueTemplateNoPR names a pull request:\n%s", IssueTemplateNoPR)
 	}
+}
+
+// A rejection whose reason is only whitespace is not a rejection: the entry
+// has a commit already on the branch and no reason to reject the finding.
+func TestAnEntryWithAWhitespaceReasonIsNotARejection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {
+			{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"},
+		}}
+		old := sha("feat: implement X")[:10]
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && strings.Contains(prompt, "## Step: fix the review's findings") {
+				return reply("Fixed.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{
+					{Item: "R1-F1", Commit: old, Rejected: " \t\n"},
+				}}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "made no commit") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if st.Rejected == nil || len(st.Rejected.Items) != 0 {
+			t.Errorf("Rejected = %+v, want no rejected items", st.Rejected)
+		}
+	})
+}
+
+// A fix that pushes nothing and rejects two findings records both rejections,
+// with each reason.
+func TestAMixedRejectionRecordsEveryRejectedFinding(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {
+			{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"},
+			{Severity: "med", Path: "b.go", Line: 5, What: "another bug", Trigger: "empty input", Consequence: "another panic"},
+		}}
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && strings.Contains(prompt, "## Step: fix the review's findings") {
+				return reply("Both are wrong.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{
+					{Item: "R1-F1", Rejected: "reason one"},
+					{Item: "R1-F2", Rejected: "reason two"},
+				}}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "made no commit") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		want := []run.Rejection{
+			{Item: "R1-F1", Reason: "reason one"},
+			{Item: "R1-F2", Reason: "reason two"},
+		}
+		if st.Rejected == nil || !slices.Equal(st.Rejected.Items, want) {
+			t.Errorf("Rejected = %+v, want items %+v", st.Rejected, want)
+		}
+	})
+}
+
+// A fix of findings that makes no commit writes its decisions into the PR body
+// when it stops, and they stay there through a dismissal.
+func TestADecisionOfAFixOfFindingsThatStopsReachesThePRBody(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		reject := true
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && reject && strings.Contains(prompt, "Step: fix the review's findings") {
+				reject = false
+				return reply("The finding is wrong.", status.FixedStatus{Status: "fixed",
+					Fixes: []status.Fix{{Item: "R1-F1", Rejected: "the map is made on line 2"}},
+					Decisions: []status.Decision{
+						{Decision: "keep the heading as it is", Why: "the heading is the issue title"},
+					},
+				}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "made no commit") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if body := w.gh.prs[0].Body; !strings.Contains(body, "keep the heading as it is") {
+			t.Errorf("the PR body lacks the fix's decision after the stop:\n%s", body)
+		}
+		if _, err := Dismiss(d, st, w.deps(), []string{"R1-F1"}); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("after dismissal: %s: %s", st.Status, st.Reason)
+		}
+		if body := w.gh.prs[0].Body; !strings.Contains(body, "keep the heading as it is") {
+			t.Errorf("the PR body lacks the fix's decision after the dismissal:\n%s", body)
+		}
+	})
+}
+
+// A fix of findings that makes no commit writes its decisions into
+// description.md in a run with no PR, and they stay there through a dismissal.
+func TestADecisionOfAFixOfFindingsThatStopsReachesTheDescriptionInARunWithNoPR(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {
+			{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"},
+		}}
+		reject := true
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && reject && strings.Contains(prompt, "Step: fix the review's findings") {
+				reject = false
+				return reply("The finding is wrong.", status.FixedStatus{Status: "fixed",
+					Fixes: []status.Fix{{Item: "R1-F1", Rejected: "the map is made on line 2"}},
+					Decisions: []status.Decision{
+						{Decision: "keep the heading as it is", Why: "the heading is the issue title"},
+					},
+				}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(func(st *run.State) { branchRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "made no commit") {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		body, err := os.ReadFile(d.File(run.DescriptionFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), "keep the heading as it is") {
+			t.Errorf("description.md lacks the fix's decision after the stop:\n%s", body)
+		}
+		if _, err := Dismiss(d, st, w.deps(), []string{"R1-F1"}); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("after dismissal: %s: %s", st.Status, st.Reason)
+		}
+		body, err = os.ReadFile(d.File(run.DescriptionFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), "keep the heading as it is") {
+			t.Errorf("description.md lacks the fix's decision after the dismissal:\n%s", body)
+		}
+	})
 }

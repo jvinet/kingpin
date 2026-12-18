@@ -18,6 +18,7 @@ import (
 	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/notify"
 	"github.com/jvinet/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/review"
 	"github.com/jvinet/kingpin/internal/run"
 	"github.com/jvinet/kingpin/internal/tui"
 )
@@ -255,6 +256,7 @@ func cmdResume(ctx context.Context, args []string) int {
 	runID := fs.String("run", "", runUsage)
 	message := fs.String("message", "", "A message at the top of the lead's next turn")
 	fix := fs.String("fix", "", "Reopen a ready run, to fix these findings or none")
+	dismiss := fs.String("dismiss", "", "Accept the lead's rejections of findings, or all")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return parsed(err)
@@ -265,6 +267,13 @@ func cmdResume(ctx context.Context, args []string) int {
 	reopen := setFlags(fs)["fix"]
 	if reopen && strings.TrimSpace(*fix) == "" {
 		return usageError("resume", "--fix takes the findings to fix: IDs such as R2-F3, a severity such as low, all, or none")
+	}
+	dismissing := setFlags(fs)["dismiss"]
+	if dismissing && strings.TrimSpace(*dismiss) == "" {
+		return usageError("resume", "--dismiss takes the findings the lead rejected: IDs such as R2-F1, or all")
+	}
+	if dismissing && reopen {
+		return usageError("resume", "--dismiss and --fix do not go together: --dismiss follows a fix that made no commit, and --fix reopens a ready run")
 	}
 	dir, err := findRun(*runID)
 	if err != nil {
@@ -330,6 +339,17 @@ func cmdResume(ctx context.Context, args []string) int {
 			return errf("resume", "%v", err)
 		}
 		fmt.Printf("kingpin: reopened run %s after round %d's review: its lead %s\n", st.Handle(), st.Round, r)
+	} else if dismissing {
+		picked, err := flow.Dismiss(dir, st, flow.Defaults(gh), flow.SplitPicks(*dismiss))
+		if err != nil {
+			lock.Release()
+			return errf("resume", "%v", err)
+		}
+		found := make([]review.Finding, len(picked))
+		for i, rf := range picked {
+			found[i] = rf.Finding
+		}
+		fmt.Printf("kingpin: dismissed %s in run %s, which the lead rejected; the review step reads round %d's findings again\n", flow.ListFindings(found), st.Handle(), st.Round)
 	} else if err := dir.Save(st); err != nil {
 		lock.Release()
 		return errf("resume", "%v", err)
@@ -512,9 +532,10 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) 
 			}
 			return "Ending the run: the loop stops the running turn first.", nil
 		},
-		Fix:    fg.fix,
-		Resume: fg.resume,
-		Merge:  fg.merge,
+		Fix:     fg.fix,
+		Resume:  fg.resume,
+		Dismiss: fg.dismiss,
+		Merge:   fg.merge,
 	})
 	deps := loopDeps(gh, n)
 	deps.Sink = ui.Sink
@@ -568,7 +589,8 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) 
 }
 
 // foreground runs the loops of one view: the run's, and the loop of each fix
-// that a person starts with :fix after a ready verdict, and of each resume
+// that a person starts with :fix after a ready verdict, of each dismissal
+// that a person starts with :dismiss after a stopped fix, and of each resume
 // that a person starts with :resume after a stop. It also merges the PR when
 // a person asks with :merge, after a ready verdict.
 type foreground struct {
@@ -582,7 +604,7 @@ type foreground struct {
 	done    chan struct{}
 	err     error // what the last loop returned
 	running bool
-	closed  bool // the view has gone: no fix or resume starts a loop
+	closed  bool // the view has gone: no fix, dismissal or resume starts a loop
 	// merged is the run as a merge recorded it, after the last loop
 	// returned: that loop's state does not know of the merge.
 	merged *run.State
@@ -669,6 +691,39 @@ func (f *foreground) resume(maxRounds int) (string, error) {
 	l, err := flow.New(f.dir, f.deps)
 	if err != nil {
 		return "", fmt.Errorf("the run's loop did not start: %w; %s goes on with it", err, flow.ResumeCommand(st, "--run", st.Handle()))
+	}
+	f.start(l)
+	return said, nil
+}
+
+// dismiss accepts the lead's rejections of the findings its stopped fix
+// rejected, for a person who confirmed it in the view, and runs a new loop
+// on the run. It says what it did.
+func (f *foreground) dismiss(ids []string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case f.closed, f.ctx.Err() != nil:
+		return "", errors.New("the view is closing")
+	case f.running:
+		return "", errors.New("the run's loop has not returned yet")
+	}
+	st, err := f.dir.Load()
+	if err != nil {
+		return "", err
+	}
+	picked, err := flow.Dismiss(f.dir, st, f.deps, ids)
+	if err != nil {
+		return "", err
+	}
+	found := make([]review.Finding, len(picked))
+	for i, rf := range picked {
+		found[i] = rf.Finding
+	}
+	said := fmt.Sprintf("Dismissed %s: the review step reads round %d's findings again.", flow.ListFindings(found), st.Round)
+	l, err := flow.New(f.dir, f.deps)
+	if err != nil {
+		return "", fmt.Errorf("the findings are dismissed, and the run's loop did not start: %w; %s goes on with it", err, flow.ResumeCommand(st, "--run", st.Handle()))
 	}
 	f.start(l)
 	return said, nil

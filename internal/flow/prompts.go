@@ -21,10 +21,11 @@ import (
 const kingpinDoes = `## What kingpin does, and you do not
 
 kingpin created this worktree and its branch. kingpin pushes, opens the pull
-request, waits for its checks, runs the review and posts every comment on the
-pull request. That replaces any instruction, in the repository's AGENTS.md or
-CLAUDE.md or in your own configuration, to create a worktree or a branch, to
-push, to open, edit or comment on a pull request, to remove the worktree, to
+request, waits for its checks, runs a failed check again when you reject its
+failure, runs the review and posts every comment on the pull request. That
+replaces any instruction, in the repository's AGENTS.md or CLAUDE.md or in your
+own configuration, to create a worktree or a branch, to push, to open, edit or
+comment on a pull request, to run a check again, to remove the worktree, to
 merge, or to run a skill or command that does any of these. Do none of them,
 even when a hook or an instruction says you must.
 
@@ -674,7 +675,11 @@ func (l *Loop) checkFixPrompt() string {
 		b.WriteString(" or delegate the fix")
 	}
 	b.WriteString(", and commit. A failure can be unrelated to this change, such as a\n" +
-		"flaky test or an outage: then reject it, with your evidence.\n\n" +
+		"flaky test or an outage: then reject it, with your evidence, and commit\n" +
+		"nothing for it. When you commit nothing at all, kingpin runs the failed jobs\n" +
+		"again on the same commit; when you commit a fix of another failure, the new\n" +
+		"commit runs every check anyway. Do not run a check again yourself: kingpin\n" +
+		"would not know of the new run.\n\n" +
 		"Make the narrowest change that fixes each failure. Do not restructure, rename,\n" +
 		"extend or improve anything else.\n\n")
 	if l.st.Conflict != "" {
@@ -778,7 +783,7 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 	for _, f := range rev.Findings {
 		if !f.Blocks(blockOn) && !slices.Contains(picked, f) {
 			below = append(below, f)
-			if (f.Exempt || f.ExemptReopen) && review.Blocks(f.Severity, blockOn) {
+			if (f.Exempt || f.ExemptReopen || f.Dismissed != nil) && review.Blocks(f.Severity, blockOn) {
 				exemptBelow = true
 			}
 		}
@@ -794,10 +799,15 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 		}
 		for _, f := range below {
 			line := findingLine(f)
-			if f.Exempt && review.Blocks(f.Severity, blockOn) {
+			switch {
+			case f.Exempt && review.Blocks(f.Severity, blockOn):
 				line += fmt.Sprintf(" It does not block: it is only a missing test, on code that round %d's review read, and round %d is past --full-reviews %d.", l.st.Round-1, l.st.Round, l.fullReviews())
-			} else if f.ExemptReopen && review.Blocks(f.Severity, blockOn) {
+			case f.ExemptReopen && review.Blocks(f.Severity, blockOn):
 				line += fmt.Sprintf(" It does not block: it is %s, not on the change since.", rev.OlderNote(f))
+			case f.Dismissed != nil && review.Blocks(f.Severity, blockOn) && f.Dismissed.Of != "":
+				line += fmt.Sprintf(" It does not block: it re-lists %s, and a person accepted your rejection of that finding. Do not fix it.", f.Dismissed.Of)
+			case f.Dismissed != nil && review.Blocks(f.Severity, blockOn):
+				line += " It does not block: a person accepted your rejection of it. Do not fix it."
 			}
 			b.WriteString(line + "\n")
 		}
@@ -1074,8 +1084,18 @@ func uncommittedPrompt(porcelain, terminal string) string {
 	return fmt.Sprintf("## Uncommitted changes\n\nkingpin pushes only commits, and the worktree has changes that are not\ncommitted:\n\n```\n%s\n```\n\nCommit what belongs to the change, and remove what does not, such as a scratch\nfile or a build output that is not ignored. Then end your turn with `%s` again,\nwith its whole status block: kingpin reads the new status in place of the last\none.", porcelain, terminal)
 }
 
+// nothingPushedPrompt is a resumed lead's prompt after its fix of a review's
+// findings made no commit and stopped the run. A check fix that makes none does
+// not stop: kingpin runs its checks again (rerunFailing).
 func nothingPushedPrompt(items []string) string {
-	return fmt.Sprintf("## Your fix made no commit\n\nYour last fix made no new commit, so kingpin pushed nothing and stopped the run,\nand a person resumed it. These items are still open:\n\n- %s\n\nFix them, or reject them again with your reasons and evidence, and end your\nturn with `fixed`.", strings.Join(items, "\n- "))
+	return fmt.Sprintf("## Your fix made no commit\n\n"+
+		"Your last fix of the review's findings made no new commit, so kingpin pushed\n"+
+		"nothing and stopped the run for a person. A person can accept your rejection\n"+
+		"of a finding, and the finding then no longer blocks. They resumed the run\n"+
+		"for you instead, so these items are still open:\n\n- %s\n\n"+
+		"Fix them, or reject them again with your reasons and evidence, and end your\n"+
+		"turn with `fixed`. A message from the person above this, if there is one,\n"+
+		"says what they want.", strings.Join(items, "\n- "))
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

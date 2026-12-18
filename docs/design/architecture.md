@@ -402,13 +402,13 @@ default `~/.local/state/kingpin/runs/<run-id>/`. There is no daemon, so any `kin
 process can pick a run up from its directory:
 
 ```
-run.json        issue number (none for a local issue), repo, worktree, branch, PR, publish, role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), and the ready review a person last reopened the run after (reopened)
+run.json        issue number (none for a local issue), repo, worktree, branch, PR, publish, role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), the ready review a person last reopened the run after (reopened), the checks kingpin asked GitHub to run again (rerun), the rejections of a fix that made no commit (rejected), and a person's dismissals waiting for the review step (dismissal)
 issue.md        the issue's title and body: fetched from GitHub, or as a person wrote it
 description.md  the description of a run with no pull request
 sessions.json   role → harness session ID, and what the session had cost when its last turn finished
 events.jsonl    every normalized event, and every decision kingpin makes
 turns/<n>/      one turn: its role, prompt.md, reply.md, and the harness's stream as it came
-rounds/<n>/     the checks and any check fixes, findings.json (the commit the review read, the findings the full_reviews rule exempts, and, after a reopen, what the review covered and which findings are on older code), the review comment, the fix comment; in a run with no pull request, the round's comments under comments/
+rounds/<n>/     the checks and any check fixes, findings.json (the commit the review read, the findings the full_reviews rule exempts, the findings a person dismissed, and, after a reopen, what the review covered and which findings are on older code), the review comment, the fix comment; in a run with no pull request, the round's comments under comments/
 questions/<n>/  the lead's questions (questions.json), the answers kingpin took itself in an unattended run (auto.json), and a person's answers (answers.json)
 inbox/          messages, answers and a cancel request from other kingpin processes
 loop.lock       held by the process running the loop, for as long as it runs; holds its PID
@@ -823,12 +823,80 @@ worktree has checked out. For a ship run with no PR, it says
 <branch>`, unless nothing was pushed or the run was merged. Every other stop leaves the run stopped, not ended: its
 worktree, its branch and its sessions stay, `kingpin status` shows it with the
 reason, and `kingpin resume` goes on with it, with new limits or a message for the
-lead when it is given them. Leaving a run, with a second Ctrl-C, `:q` or a closed
+lead when it is given them. After a fix of findings that pushed nothing,
+`kingpin resume` can also accept the lead's rejections with `--dismiss` (see
+[Settling a fix that pushes nothing](#settling-a-fix-that-pushes-nothing)).
+Leaving a run, with a second Ctrl-C, `:q` or a closed
 terminal, is such a stop: to abandon a run, cancel it. A run that ended ready is
 the one ended run that can go on: a person can reopen it, for its lead to fix
 findings that did not block, do what the person asks, or merge the base
-branch in (see the next section), until a person merges its PR (see
+branch in (see [Reopening a run after a ready verdict](#reopening-a-run-after-a-ready-verdict)),
+until a person merges its PR (see
 [Merging after a ready verdict](#merging-after-a-ready-verdict)).
+
+### Settling a fix that pushes nothing
+
+A fix of a review's findings that rejects every item and pushes nothing stops the
+run. `run.json` records `rejected`: the round, the fix turn, and each rejected
+item with the lead's reason. The stop's reason names both ways on:
+`kingpin resume --run <code> --message '<what to do>'` has the lead fix them, and
+`kingpin resume --run <code> --dismiss <findings|all>` accepts the lead's
+rejections of findings. A plain resume gives the lead the prompt "Your fix made no
+commit", with the open items; the lead fixes them or rejects them again.
+
+`kingpin resume --dismiss <findings>`, or `:dismiss <findings>` in the view,
+accepts the lead's rejections. `<findings>` is a list of finding IDs that the lead
+rejected in the fix that stopped the run, or `all`, which takes exactly those.
+Case does not matter. It is refused, with nothing changed, for a run that did not
+stop on such a fix (including a run stopped elsewhere and a run that ended), a run
+whose lead has worked since, an empty list, any word that is not a finding the
+lead rejected (such as a check's name, `request`, a severity, or a finding the
+lead did not reject), and `--dismiss` with `--fix`.
+
+A dismissal:
+
+- records the dismissal on the finding in the round's `findings.json`, as
+  `dismissed` with `at` and `reason`, the lead's reason;
+- leaves the finding out of `Finding.Blocks`, so it does not block; the next
+  round's Ledger leaves it out too, even when a person picked it after a ready
+  verdict;
+- drops `rejected` from `run.json`, and records `dismissal` (round, fix turn,
+  finding IDs) until the review step has read it;
+- sends the run back to the round's review step, and logs the event `a person
+  dismissed <findings>, which the lead rejected in its fix of round <n>'s
+  findings`. It is `DISMISS` in the console. In the view's timeline it starts a
+  stretch of its own, labeled `dismissed R1-F1`; the review step's events that
+  follow join that stretch, and once the review step logs its verdict, the
+  stretch takes the verdict's label.
+
+The review step reads the round's findings again and posts a comment,
+`## kingpin: a person dismissed findings of round <n>'s review`. The comment holds
+a table of every dismissed finding of the round with the lead's reason, the
+round's verdict, the checks on the commit, and the conflict, if there is one. The
+run ends ready when nothing else blocks, every check passes and nothing conflicts;
+otherwise the lead gets what is left, and its fix prompt says that a dismissed
+finding does not block and is not to be fixed. A dismissal starts no round and no
+review. `--message` with `--dismiss` is for the lead's next turn: the fix of what
+still blocks, or, when the run ends ready, the first turn of a later reopen. A
+person's dismissal is a person's decision: kingpin records it and does not
+check it.
+
+**After a reopen.** A finding whose `previous` names a dismissed finding carries
+that dismissal, with `of` naming the dismissed finding, and does not block,
+whatever lines it names. kingpin reads each earlier round's `findings.json` once.
+When one cannot be read, it logs a warning, and the finding is decided as before.
+This applies only after a reopen; without one, a re-list blocks as before.
+
+**In the view.** `:dismiss` asks to confirm. The dialog shows each finding (ID,
+severity, what it says) with the lead's reason, each cut to 80 characters, and
+`esc`, `n` or Cancel drops it. It waits for the loop to return, and then runs a
+new loop on the run in the same process, as `:resume` does. After such a stop, the
+view's last line reads `The run stopped. :dismiss <findings|all> accepts the
+lead's rejections, :resume sends them back to the lead, and :q quits.` `kingpin
+watch` runs no loop, so there `:dismiss` shows the `kingpin resume --run <code>
+--dismiss <ids>` command to run. A dismissal whose loop fails to start opens the
+refused detail, as `:fix` does. The `:` line of the foreground view's keys no
+longer lists `round 2`, to stay within 80 columns; `?` still lists it.
 
 ### Reopening a run after a ready verdict
 
@@ -837,8 +905,9 @@ before the merge. A ready verdict leaves every finding below `--block-on` open,
 the exempt missing tests, and the findings the reopen rule keeps from blocking:
 at the default gate, the lows and the nits, any finding the full_reviews rule
 exempts (which is a finding below the gate in every place that tells the two
-apart), and a finding on older code that does not rank high and re-lists no
-earlier finding. The person may want some of them fixed.
+apart), a finding on older code that does not rank high and re-lists no
+earlier finding, and a finding that re-lists one a person dismissed. The
+person may want some of them fixed.
 They may want something the issue did not ask for. And the base branch
 moves on: once another PR merges into it, this one can conflict with it, and
 GitHub cannot merge it until the base branch is merged in. Before this, a person
@@ -932,8 +1001,10 @@ review is needs-work, the run stops there, and
 A reopened fix that pushes nothing, because the lead rejected every finding and
 the request, leaves the code as the ready review read it. So the run ends ready
 again, and the fix comment carries the rejections. A merge of the base branch
-cannot be rejected: the PR cannot merge without it. Any other fix that pushes
-nothing stops the run for a person, as before.
+cannot be rejected: the PR cannot merge without it. A check fix that pushes nothing
+runs its rejected checks again instead
+(see [Running a rejected check again](#running-a-rejected-check-again)); any
+other fix of findings that pushes nothing stops the run for a person, as before.
 
 kingpin records the reopen as an event, `REOPEN` in the console, with the findings
 and who picked them, what the person asked, and the conflict, so it shows in the
@@ -1340,7 +1411,9 @@ question page instead, while the run waits on answers), and `?` lists every key.
 commands: `round 2`, `turn 3`, `brief 1`, a step's name, `all`, `wrap`, `tools`,
 `usage`, `timeline`, `takeover [role]`, `continue`, `cancel`, which asks first, `fix
 [findings]` after a ready verdict (see
-[Reopening a run](#reopening-a-run-after-a-ready-verdict)),
+[Reopening a run](#reopening-a-run-after-a-ready-verdict)), `dismiss
+[findings]` after a fix of findings that made no commit stopped the run (see
+[Settling a fix that pushes nothing](#settling-a-fix-that-pushes-nothing)),
 `merge` after a ready verdict (see
 [Merging after a ready verdict](#merging-after-a-ready-verdict)),
 `resume [rounds]` once the view's loop has returned on a run that has not ended
@@ -1707,8 +1780,16 @@ no stream holds a compaction event.
    `skipping` or `cancel`; kingpin counts `cancel` as a failure. If a check fails,
    the lead gets turns with the failing checks' names and links instead of a
    review. It fixes them or delegates the fixes, and ends with `fixed`. kingpin
-   pushes, posts the map as a comment, and waits again. A PR with no checks goes on
-   to review, and so does one whose checks are still pending at the bound. A run
+   pushes, posts the map as a comment, and waits again. A check fix can reject a
+   failure unrelated to the change, such as a flaky test or an outage, with its
+   evidence, and commit nothing for it. When a check fix pushes nothing, kingpin
+   asks GitHub to run the rejected checks again on the same commit, once per
+   workflow run, and waits on the same round for each new run; a check that fails
+   again goes back to the lead. kingpin runs only GitHub Actions jobs again, and
+   the run stops at the checks step when it cannot (see
+   [Running a rejected check again](#running-a-rejected-check-again)). A PR with
+   no checks goes on to review, and so does one whose checks are still pending at
+   the bound. A run
    with no pull request has no checks: its checks step logs that and goes on at
    once, and asks git whether the branch merges instead of GitHub (see
    [Without a pull request](#without-a-pull-request)).
@@ -1725,7 +1806,8 @@ no stream holds a compaction event.
    [the review contract](#the-review-contract).
    After a reopen, the review covers the change since the ready review's commit; a
    finding on a line of that change blocks, a finding only on older code does not
-   unless it ranks high or re-lists an earlier finding, and kingpin falls back to
+   unless it ranks high or re-lists an earlier finding, and a finding that
+   re-lists one a person dismissed does not block at all. kingpin falls back to
    the whole PR with a warning when it cannot work the change out
    ([the review contract](#the-review-contract)).
    With no blocking finding but checks still pending, kingpin waits for them as in
@@ -1752,20 +1834,26 @@ A round is one review. The loop stops:
   `run.json`), and every line that says how to go on names it: the stop's event,
   the line printed as the loop returns, the view's, `kingpin status`, and the
   refusal of a fix. A loop clears it as it starts, and a cancel as it ends the run;
-- on a fix that pushed nothing, unless it fixed a finding in the PR's description;
+- on a fix of a review's findings that pushed nothing, unless it fixed a finding in the PR's description;
 - on a reply that fails validation twice;
 - on a check still failing, or a conflict with the base branch still there, after
   `--max-check-fixes` fixes in a row (default 2);
 - on checks still pending at the bound after a review with no blocking finding;
-- after `--max-tasks` delegations.
+- after `--max-tasks` delegations;
+- when kingpin cannot run a rejected check again: its link is not a GitHub Actions
+  job, `gh run view` or `gh run rerun` fails, or the recorded failed link still
+  shows after `--checks-settle`.
 
 `--full-reviews` (default 2) bounds how many rounds are full reviews, and adds no
 stop of its own. The first four are ship_issue.py's stop conditions. ship_issue.py
 also stops on a turn that ends `BLOCKED` with a question, where kingpin waits for
 the answer. Only the first ends the run; after any other, `kingpin resume` goes on
-(see [Restarting a run](#restarting-a-run)). After the first,
-`kingpin resume --fix` reopens the run, for its lead to fix findings that did not
-block that a person picks, do what the person asks, or merge the base branch in
+(see [Restarting a run](#restarting-a-run)). After a fix of findings that pushed
+nothing, `kingpin resume --dismiss` or `:dismiss` accepts the lead's rejections
+(see [Settling a fix that pushes nothing](#settling-a-fix-that-pushes-nothing)).
+After the first, `kingpin resume --fix` reopens the run, for its lead to fix
+findings that did not block that a person picks, do what the person asks, or
+merge the base branch in
 (see [Reopening a run](#reopening-a-run-after-a-ready-verdict)).
 
 Agents commit, so they write the commit messages and fix what pre-commit hooks
@@ -1776,6 +1864,85 @@ person asks, with `:merge` in the view (see
 The worktree lives as long as the run, rather than being removed as soon as the
 PR opens, because the fix rounds still need it, at the same
 path ([open decision 2](#open-decisions)).
+
+### Running a rejected check again
+
+A fix of failing checks (`check-fix`) can reject one or more failures as
+unrelated to the change, such as a flaky test or an outage, with the lead's
+evidence, and commit nothing for them. When the fix pushes nothing, kingpin asks
+GitHub to run the failed jobs again instead of stopping the run.
+
+**The request.** For each failing check the fix was for, kingpin reads the
+workflow run's ID from its link,
+`https://github.com/<owner>/<repo>/actions/runs/<run-id>/job/<job-id>`. It reads
+each run's attempt with `gh run view <run-id> --json attempt`, and records the
+checks in `run.json` as `rerun` before any request: each check's name, link,
+workflow run and attempt. It then runs `gh run rerun <run-id> --failed`, once per
+workflow run, so checks of one run share one request. A loop that resumes after
+the request does not send it again for a run whose attempt is now higher than the
+recorded one: it waits for that run.
+
+**The wait.** While a check still shows a recorded link, the wait counts it as
+pending, whatever its bucket. gh 2.107.0's `gh pr checks` keeps the newest run of
+each check name (its `eliminateDuplicates`), so the old failed link shows until
+GitHub starts the new job. Measured on 2026-12-17: `gh run rerun <run-id>
+--failed` had returned by 21:09:18Z, and the new job was created at 21:09:21Z
+with a new job ID, so the check's link changed. When no recorded link is shown
+any longer, kingpin logs `GitHub started the new run of <checks>` and clears
+`rerun`. `--checks-wait` does not end the wait while a recorded link is still
+shown; `--checks-settle` does, when GitHub has not started the new run.
+
+**What follows the request.** kingpin posts the fix comment as before, with the
+lead's rejections; the comment carries a note naming the checks kingpin asked
+GitHub to run again, on which commit. It logs the event `kingpin asked GitHub to
+run <checks> again on <commit>, whose failures the lead rejected`, and goes back
+to the checks step on the same commit, in the same round. A request makes no new
+round.
+
+A check fix for a conflict alone that pushes nothing, because the lead named a
+merge already on the branch while GitHub's conflict status lagged, sends no
+request and adds no note to the fix comment. kingpin logs that the pushed commit
+already holds the base's commit, keeps any request still outstanding, and goes
+back to the checks step, where it asks GitHub about the conflict again.
+`--max-check-fixes` still bounds it.
+
+**Limits.** `CheckFixes` does not change. A check that fails again starts another
+check fix with its new link, and `--max-check-fixes` stops the run as before:
+`still failing after n fixes in a row`. The verdict does not change: it still
+needs every check on the reviewed commit to pass or be skipped. A rejection gives
+a check one more run, and cannot let a failing check through. A job that runs
+again uses the commit and the workflow file of its first run; a fix to CI that
+has since landed on the base branch does not reach it. kingpin runs only GitHub
+Actions jobs again.
+
+**Stops.** Three things stop the run, each leaving its step at `checks`, so
+`kingpin resume` reads the checks on the same commit before it asks the lead
+anything:
+
+- a check whose link is not a GitHub Actions job, such as another app's check or
+  a commit status;
+- `gh run view` or `gh run rerun` failing, for example without write access to
+  the repository's Actions, or on a run too old to run again; the stop quotes
+  gh's error;
+- a recorded link still shown after `--checks-settle`: the stop says that GitHub
+  did not start the new run.
+
+Each stop's reason names the way on: run the failed jobs again on GitHub, or fix
+what stopped the request, then `kingpin resume`.
+
+**Prompts.** `kingpinDoes` and the check-fix prompt tell the lead that kingpin
+runs a rejected check again, that the lead is to reject an unrelated failure with
+its evidence and commit nothing for it, and that the lead is not to run a check
+again itself. kingpin would not know about a run the lead started, and one of the
+runs measured on 2026-12-17 stopped anyway, with every check on the pull request's
+head green.
+
+**Evidence.** Measured on 2026-12-17 over 34 runs created 2026-12-11 to 12-17: 5
+runs stopped on "the lead's fix made no commit", 8 times in all, every one in a
+check fix; the lead's diagnosis held each time, and in all 5 runs the next run of
+the check passed; only a new commit moved each run on: twice an empty commit a
+person asked for, twice a merge of the base branch, and once a change to an
+unrelated test; from the stop to the next push took 10 to 74 minutes.
 
 ### Starting without a GitHub issue
 
@@ -2032,8 +2199,17 @@ and the prompts had named `delegate` only as a status a turn could end with.
 The lead's fix can reject a finding, which ship_issue.py's cannot, but a rejection
 does not close it: if the next reviewer still finds the problem in the code, the
 finding blocks again. So a disagreement between the lead and the reviewer stops the
-run, on a fix that pushes nothing or at `--max-rounds`, and a person settles it,
-with the worktree and both sessions still there.
+run, on a fix of a review's findings that made no commit or at `--max-rounds`, and
+a person settles it, with the worktree and both sessions still there. The stop on
+a fix of findings that made no commit is settled either way: `--message` has the
+lead fix the findings, or `--dismiss` (or `:dismiss`) accepts the lead's
+rejections; the `--max-rounds` stop goes on with a higher `--max-rounds`. A
+dismissed finding does not block, the next Ledger leaves it out, and after a
+reopen a re-list of it does not block
+(see [Settling a fix that pushes nothing](#settling-a-fix-that-pushes-nothing)).
+A failing check is no such disagreement: no reviewer takes part, and the check
+settles it by running again
+(see [Running a rejected check again](#running-a-rejected-check-again)).
 
 The problem is that a review samples the space of untested paths: later rounds
 block on code that earlier rounds passed. By 2026-12-16, 42 runs created from
@@ -2064,7 +2240,8 @@ finding from a bug. That is why the reviewer marks `missing_test`.
 The `full_reviews` limit (default 2) bounds how many rounds are full rounds. In
 rounds 1 to `full_reviews`, every finding at or above `--block-on` blocks, as
 before, except where the reopen rule applies: after a reopen, a finding on older
-code does not block unless it ranks high or re-lists an earlier finding (see
+code does not block unless it ranks high or re-lists an earlier finding, and a
+finding that re-lists one a person dismissed does not block at all (see
 [Reviewing the change since a ready verdict](#reviewing-the-change-since-a-ready-verdict)).
 A value at or above `--max-rounds` makes every round a full round; round numbers
 are the run's own, and a round after a reopen counts like any other, with the
@@ -2306,11 +2483,19 @@ no `previous`, a `high` finding included:
 `review round N: the reopen does not keep R<N>-F1 from blocking: kingpin cannot tell whether it is on code that round M's review found ready (<reason>)`. Checks and
 conflicts block as before.
 
+A finding whose `previous` names a finding that a person dismissed carries that
+dismissal, with its time and the lead's reason and `of` naming the dismissed
+finding, and does not block, whatever lines it names. kingpin reads each earlier
+round's `findings.json` once; when one cannot be read, it logs the warning
+`review round N: reading round M's review to check R<N>-F1's previous R<M>-F2:
+<error>` and decides the finding as before. This applies only after a reopen:
+without one, a re-list blocks as before.
+
 kingpin decides once, as it records the review. `findings.json` keeps `change`
 (the ready round and commit, the number of commits, the merges, and the line
-counts), `older`, and `exempt_reopen`; a resumed loop reads them back and
-reaches the same verdict. `TestKillAtEveryPointAfterAReopen` kills the loop at
-each of its 30 points after a reopen, and checks this.
+counts), `older`, `exempt_reopen`, and a finding's `dismissed`; a resumed loop
+reads them back and reaches the same verdict. `TestKillAtEveryPointAfterAReopen`
+kills the loop at each of its 30 points after a reopen, and checks this.
 
 The reopen rule decides first, and then the `full_reviews` rule, unchanged. A
 finding both rules keep from blocking counts under `full_reviews`, with that
@@ -2350,7 +2535,9 @@ The review after a reopen does not read the rest of the PR again. In the
 evidence below, those reviews raised 8 med findings on such lines. A person who
 wants a fresh whole review runs `kingpin review <pr>`. A finding on older code
 that does not rank high does not block, whatever its kind, unless it re-lists an
-earlier finding. Lines that a clean merge of the base branch brings in are not
+earlier finding; a finding that re-lists one a person dismissed does not block
+at all (see [a dismissal's re-list](#settling-a-fix-that-pushes-nothing)). Lines
+that a clean merge of the base branch brings in are not
 reviewed: they are the base branch's code, and the checks run on the merged
 result.
 
@@ -2409,8 +2596,8 @@ So a fix corrects the description in its status:
   the description alone has `"description": true` in place of a commit. A fix
   that made no commit goes on to the next round when such an entry answers a
   finding kingpin asked about, since the next review reads the description again.
-  A fix that only rejects still stops for a person, and kingpin writes its
-  correction of the description first.
+  A fix of findings that only rejects still stops for a person, and kingpin writes
+  its correction of the description first.
 - **kingpin sends back a correction it cannot take:** a `summary` that holds the
   parts kingpin writes itself, as when the lead read the description and sent all
   of it back; a `"description": true` beside a summary and a map that change
@@ -2438,7 +2625,9 @@ criteria, so the lead, the sidekick and the reviewer work to one definition:
    [the loop](#the-loop-kingpin-ship-issue)). A failing check goes back to the lead
    without a review round: ship_issue.py's severity rules, which the review contract
    ports, rank a broken build or a failing test `high`, so a review would block on
-   it anyway.
+   it anyway. The lead rejects a failure unrelated to the change with its evidence
+   and commits nothing for it; kingpin then runs the failed jobs again on the same
+   commit, and a rejection cannot let a failing check through.
 2. **Every requirement is accounted for.** The lead's `done` status maps each
    requirement it finds in the issue to the commits that meet it and the test that
    shows it, or to its reason for having no test. kingpin checks the map's form:

@@ -62,10 +62,11 @@ const (
 	KindComment   = "comment"
 	KindWarning   = "warning"
 	KindInfo      = "info"
-	KindStopped   = "stopped"  // the run stopped; resume goes on
-	KindEnded     = "ended"    // the run ended
-	KindReopened  = "reopened" // a person reopened a run that ended ready, for its lead to fix what they picked or asked
-	KindMerged    = "merged"   // a person merged the PR of a run that ended ready
+	KindStopped   = "stopped"   // the run stopped; resume goes on
+	KindEnded     = "ended"     // the run ended
+	KindReopened  = "reopened"  // a person reopened a run that ended ready, for its lead to fix what they picked or asked
+	KindDismissed = "dismissed" // a person dismissed findings the lead rejected in a fix that made no commit
+	KindMerged    = "merged"    // a person merged the PR of a run that ended ready
 )
 
 // What a person's message did, in its steer event's Tool.
@@ -98,6 +99,12 @@ type GitHub interface {
 	Comments(ctx context.Context, n int) ([]github.Comment, error)
 	Comment(ctx context.Context, n int, body string) (github.Comment, error)
 	Checks(ctx context.Context, n int) ([]review.CheckRun, error)
+	// RunAttempt returns the attempt of a GitHub Actions workflow run: 1 for
+	// its first run, and one more each time it is run again.
+	RunAttempt(ctx context.Context, runID int64) (int, error)
+	// RerunFailed asks GitHub to run a workflow run's failed jobs again, on
+	// the same commit.
+	RerunFailed(ctx context.Context, runID int64) error
 	MergeMethod(ctx context.Context) (string, error)
 	Merge(ctx context.Context, n int, method, head string, deleteBranch bool) error
 }

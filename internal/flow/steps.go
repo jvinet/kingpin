@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/profile"
 	"github.com/jvinet/kingpin/internal/review"
@@ -766,21 +767,69 @@ func (l *Loop) waitChecks(ctx context.Context) ([]review.CheckRun, error) {
 	return checks, l.saveChecks(checks)
 }
 
+// rerunStale returns each check recorded in l.st.Rerun whose failed run's
+// link the checks still show, in the order l.st.Rerun lists them, each
+// once: its new run has not started. gh pr checks shows only the newest run
+// of each check (gh 2.107's eliminateDuplicates), and a queued run has no
+// start time, so a check shows its failed run's link until the new run
+// starts. It returns nil when no request is outstanding.
+func (l *Loop) rerunStale(checks []review.CheckRun) []run.RerunCheck {
+	if l.st.Rerun == nil {
+		return nil
+	}
+	shown := map[string]bool{}
+	for _, c := range checks {
+		shown[c.Link] = true
+	}
+	var stale []run.RerunCheck
+	seen := map[run.RerunCheck]bool{}
+	for _, rc := range l.st.Rerun.Checks {
+		if seen[rc] {
+			continue
+		}
+		if shown[rc.Link] {
+			stale = append(stale, rc)
+			seen[rc] = true
+		}
+	}
+	return stale
+}
+
 // waitPending waits until no check on the PR is pending, for at most
-// --checks-wait, and returns the checks as they then stand.
+// --checks-wait, and returns the checks as they then stand. A check whose
+// link is still a recorded rerun's failed run counts as pending until its new
+// run starts, for at most --checks-settle.
 func (l *Loop) waitPending(ctx context.Context) ([]review.CheckRun, error) {
 	gh, n := l.deps.GitHub, l.st.PR.Number
 	wait := l.st.Limits.ChecksWait.D()
 	deadline := time.Now().Add(wait)
+	settle := l.st.Limits.ChecksSettle.D()
+	settleBy := time.Now().Add(settle)
 	announced := false
 	for {
 		checks, err := gh.Checks(ctx, n)
 		if err != nil {
 			return nil, stopf("reading the checks on %s: %v", l.prURL(), err)
 		}
+		stale := l.rerunStale(checks)
+		if l.st.Rerun != nil && len(stale) == 0 {
+			started := make([]string, 0, len(l.st.Rerun.Checks))
+			for _, rc := range l.st.Rerun.Checks {
+				started = append(started, rc.Name)
+			}
+			l.st.Rerun = nil
+			if err := l.save(); err != nil {
+				return nil, err
+			}
+			l.event(harness.Event{Kind: KindChecks, Text: "GitHub started the new run of " + strings.Join(started, ", ")})
+		}
+		staleLinks := map[string]bool{}
+		for _, rc := range stale {
+			staleLinks[rc.Link] = true
+		}
 		pending := 0
 		for _, c := range checks {
-			if c.Pending() {
+			if staleLinks[c.Link] || c.Pending() {
 				pending++
 			}
 		}
@@ -788,7 +837,10 @@ func (l *Loop) waitPending(ctx context.Context) ([]review.CheckRun, error) {
 			l.event(harness.Event{Kind: KindChecks, Text: "checks on " + short(l.st.Pushed) + ": " + checksSummary(checks)})
 			return checks, nil
 		}
-		if !time.Now().Before(deadline) {
+		if len(stale) > 0 && !time.Now().Before(settleBy) {
+			return nil, l.rerunDidNotStart(stale)
+		}
+		if len(stale) == 0 && !time.Now().Before(deadline) {
 			l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("%s still pending after %s: %s", plural(pending, "check", "checks"), wait, checksSummary(checks))})
 			return checks, nil
 		}
@@ -796,10 +848,35 @@ func (l *Loop) waitPending(ctx context.Context) ([]review.CheckRun, error) {
 			l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("waiting for %s on %s (at most %s)", plural(pending, "pending check", "pending checks"), short(l.st.Pushed), wait)})
 			announced = true
 		}
-		if err := l.sleep(ctx, min(checksPoll, time.Until(deadline))); err != nil {
+		d := min(checksPoll, time.Until(deadline))
+		if len(stale) > 0 {
+			d = min(settlePoll, time.Until(settleBy))
+		}
+		if err := l.sleep(ctx, d); err != nil {
 			return nil, err
 		}
 	}
+}
+
+// rerunDidNotStart stops the run when a check that kingpin ran again still
+// shows its failed run after --checks-settle: GitHub did not start the new
+// run. The run stops at step checks, with the request forgotten, so a resume
+// reads the checks on the same commit again before it asks the lead anything.
+func (l *Loop) rerunDidNotStart(stale []run.RerunCheck) error {
+	staleNames := make([]string, 0, len(stale))
+	staleLinks := make([]string, 0, len(stale))
+	for _, rc := range stale {
+		staleNames = append(staleNames, rc.Name)
+		staleLinks = append(staleLinks, rc.Link)
+	}
+	l.st.Rerun = nil
+	l.st.Step = StepChecks
+	if err := l.save(); err != nil {
+		return err
+	}
+	return stopf("GitHub did not start the new run of %s: after --checks-settle %s, the pull request still shows the failed run (%s). "+
+		"Run the failed jobs again on GitHub, or fix what kept the new run from starting; a resume then reads the checks on %s again",
+		strings.Join(staleNames, ", "), l.st.Limits.ChecksSettle, strings.Join(staleLinks, ", "), short(l.st.Pushed))
 }
 
 func checksSummary(checks []review.CheckRun) string {
@@ -955,11 +1032,17 @@ func (l *Loop) fix(ctx context.Context) error {
 // pushFix pushes a fix, corrects the pull request's description with the
 // summary and the requirement map the fix sends, if any, and posts the fix's
 // map as a comment. A fix that made no commit is still posted, for its
-// rejections, and stops the run: the lead and the reviewer disagree, and a
-// person settles it. It does not stop when the description is where the fix
-// of one of its items is, and the fix changed it: the next review reads the
-// description again.
+// rejections. A check fix that made none asks GitHub to run the rejected
+// checks again (rerunFailing) and goes back to the checks step: a flaky test
+// or an outage passes when it runs again. A check fix for a conflict alone
+// that made no commit sends no request and goes back to the checks step,
+// where kingpin asks GitHub about the conflict again. A fix of a review's
+// findings that made none stops the run: the lead and the reviewer disagree,
+// and a person settles it. It does not stop when the description is where the
+// fix of one of its items is, and the fix changed it: the next review reads
+// the description again.
 func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []string, kind, title string, advance func()) error {
+	checkFix := kind == review.KindCheckFix
 	l.addDecisions(fs.Decisions)
 	// The fix's own turn names its comment, so a fix after a resume is not
 	// mistaken for the one before it.
@@ -991,11 +1074,23 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 		}
 	}
 	body := review.RenderFix(l.st.ID, l.st.Round, kind, title, fs, from, head, described, l.st.NoPR())
+	rerun := !pushed && !inDescription && checkFix
+	requested := rerun && len(l.st.Failing) > 0
+	var unsent []int64
+	var rerunErr error
+	if requested {
+		var note string
+		note, unsent, rerunErr = l.rerunFailing(ctx)
+		body += "\n" + note + "\n"
+	}
 	if err := l.postOnce(ctx, l.st.Round, kind, body); err != nil {
 		return err
 	}
 	if done != nil {
 		l.st.Done = done
+	}
+	if rerun {
+		return l.afterRerun(ctx, requested, unsent, rerunErr)
 	}
 	if !pushed && !inDescription && l.st.RoundReviewed && l.st.Verdict == readyLabel {
 		// A fix of what a person picked or asked for after a ready verdict,
@@ -1016,19 +1111,171 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 			l.prURL(), l.st.Round, l.briefs(), what, plural(len(items), "item", "items"))}
 	}
 	if !pushed && !inDescription {
+		rej := &run.Rejected{Round: l.st.Round, Turn: l.st.Turn.N}
+		for _, f := range fs.Fixes {
+			if r := strings.TrimSpace(f.Rejected); r != "" {
+				rej.Items = append(rej.Items, run.Rejection{Item: f.Item, Reason: r})
+			}
+		}
+		l.st.Rejected = rej
 		l.st.Turn, l.st.CleanAsked = nil, false
 		l.st.LeadInput = nothingPushedPrompt(items)
 		if err := l.save(); err != nil {
 			return err
 		}
-		return stopf("the lead's fix made no commit, so nothing was pushed (%s rejected); a person settles it", plural(len(items), "item", "items"))
+		l.syncDecisions(ctx)
+		return stopf("the lead's fix made no commit, so nothing was pushed (%s rejected: %s); a person settles it: "+
+			"kingpin resume --run %s --message '<what to do>' has the lead fix them, "+
+			"and kingpin resume --run %s --dismiss <findings|all> accepts the lead's rejections of findings",
+			plural(len(items), "item", "items"), strings.Join(items, ", "), l.st.Handle(), l.st.Handle())
 	}
 	advance()
 	l.st.Failing, l.st.FixBase, l.st.Conflict = nil, "", ""
+	l.st.Rejected = nil
 	l.st.Turn, l.st.LeadInput, l.st.CleanAsked = nil, "", false
 	l.st.Step = StepChecks
 	if err := l.save(); err != nil {
 		return err
+	}
+	l.syncDecisions(ctx)
+	return nil
+}
+
+// rerunFailing asks GitHub to run the failed jobs of the check fix's failing
+// checks again, on the pushed commit, after the lead rejected every failure
+// and committed nothing: a flaky test or an outage passes when it runs again.
+// Checks of one workflow run share one request. It records the request in
+// run.json before it sends it, once per fix turn, with each workflow run's
+// attempt, and sends no request for a run whose attempt is now higher: an
+// earlier loop sent it. note is the line for the fix comment. unsent are the
+// workflow runs whose request was not sent. err is a *Stop when kingpin could
+// not run a check again.
+func (l *Loop) rerunFailing(ctx context.Context) (note string, unsent []int64, err error) {
+	if l.st.Rerun == nil || l.st.Rerun.Turn != l.st.Turn.N {
+		var invalid []string
+		records := make([]run.RerunCheck, 0, len(l.st.Failing))
+		var order []int64
+		namesByRun := map[int64][]string{}
+		seenRun := map[int64]bool{}
+		for _, c := range l.st.Failing {
+			id, ok := github.ActionsRun(c.Link, l.st.Slug)
+			if !ok {
+				invalid = append(invalid, fmt.Sprintf("%s (%s)", c.Name, c.Link))
+				continue
+			}
+			records = append(records, run.RerunCheck{Name: c.Name, Link: c.Link, Run: id})
+			if !seenRun[id] {
+				seenRun[id] = true
+				order = append(order, id)
+			}
+			namesByRun[id] = append(namesByRun[id], c.Name)
+		}
+		if len(invalid) > 0 {
+			stop := stopf("kingpin runs only the GitHub Actions jobs of %s again, and not %s. Run the check again on GitHub; a resume then reads the checks on %s again",
+				l.st.Slug, strings.Join(invalid, ", "), short(l.st.Pushed))
+			return "kingpin did not run the rejected checks again: " + stop.Error(), nil, stop
+		}
+		attempts := map[int64]int{}
+		for _, id := range order {
+			n, err := l.deps.GitHub.RunAttempt(ctx, id)
+			if err != nil {
+				stop := stopf("kingpin could not read workflow run %d to run %s again: %v. Run the failed jobs again on GitHub; a resume then reads the checks on %s again",
+					id, strings.Join(namesByRun[id], ", "), err, short(l.st.Pushed))
+				return "kingpin did not run the rejected checks again: " + stop.Error(), nil, stop
+			}
+			attempts[id] = n
+		}
+		for i := range records {
+			records[i].Attempt = attempts[records[i].Run]
+		}
+		l.st.Rerun = &run.Rerun{Turn: l.st.Turn.N, Checks: records}
+		if err := l.save(); err != nil {
+			return "", nil, err
+		}
+	}
+	l.crash("rerun:before")
+	var order []int64
+	namesByRun := map[int64][]string{}
+	attemptByRun := map[int64]int{}
+	seenRun := map[int64]bool{}
+	for _, rc := range l.st.Rerun.Checks {
+		if !seenRun[rc.Run] {
+			seenRun[rc.Run] = true
+			order = append(order, rc.Run)
+			attemptByRun[rc.Run] = rc.Attempt
+		}
+		namesByRun[rc.Run] = append(namesByRun[rc.Run], rc.Name)
+	}
+	var texts []string
+	for _, id := range order {
+		names := strings.Join(namesByRun[id], ", ")
+		now, err := l.deps.GitHub.RunAttempt(ctx, id)
+		if err != nil {
+			unsent = append(unsent, id)
+			texts = append(texts, fmt.Sprintf("kingpin could not read workflow run %d to run %s again: %v", id, names, err))
+			continue
+		}
+		if now > attemptByRun[id] {
+			continue
+		}
+		if err := l.deps.GitHub.RerunFailed(ctx, id); err != nil {
+			unsent = append(unsent, id)
+			texts = append(texts, fmt.Sprintf("GitHub did not run %s again: %v", names, err))
+		}
+	}
+	l.crash("rerun:after")
+	if len(texts) > 0 {
+		reason := strings.Join(texts, "; ") + ". Run the failed jobs again on GitHub, or fix what refused the request; a resume then reads the checks on " + short(l.st.Pushed) + " again"
+		return "kingpin could not run every rejected check again: " + reason, unsent, &Stop{Reason: reason}
+	}
+	allNames := make([]string, 0, len(l.st.Rerun.Checks))
+	for _, rc := range l.st.Rerun.Checks {
+		allNames = append(allNames, rc.Name)
+	}
+	return fmt.Sprintf("kingpin asked GitHub to run the failed jobs of %s again on `%s`: the next run settles the lead's rejection, and a check that fails again goes back to the lead.",
+		strings.Join(allNames, ", "), short(l.st.Pushed)), nil, nil
+}
+
+// afterRerun leaves a check fix that pushed nothing at the checks step, on
+// the same commit, with no new round: the request to run its checks again,
+// or the stop when kingpin could not send it. A check fix for a conflict
+// alone that made no commit sends no request and keeps any request still
+// outstanding, and goes back to the checks step, where kingpin asks GitHub
+// about the conflict again. A workflow run whose request was not sent leaves
+// the request, so a resume does not wait for its new run. CheckFixes does not
+// change: a check that fails again starts another check fix, within
+// --max-check-fixes.
+func (l *Loop) afterRerun(ctx context.Context, requested bool, unsent []int64, stop error) error {
+	if l.st.Rerun != nil {
+		if len(unsent) > 0 {
+			l.st.Rerun.Checks = slices.DeleteFunc(l.st.Rerun.Checks, func(rc run.RerunCheck) bool {
+				return slices.Contains(unsent, rc.Run)
+			})
+		}
+		if len(l.st.Rerun.Checks) == 0 {
+			l.st.Rerun = nil
+		}
+	}
+	l.st.Failing, l.st.FixBase = nil, ""
+	l.st.Turn, l.st.LeadInput, l.st.CleanAsked = nil, "", false
+	l.st.Step = StepChecks
+	if err := l.save(); err != nil {
+		return err
+	}
+	if stop != nil {
+		l.syncDecisions(ctx)
+		return stop
+	}
+	if requested {
+		var recordedNames []string
+		if l.st.Rerun != nil {
+			for _, rc := range l.st.Rerun.Checks {
+				recordedNames = append(recordedNames, rc.Name)
+			}
+		}
+		l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("kingpin asked GitHub to run %s again on %s, whose failures the lead rejected", strings.Join(recordedNames, ", "), short(l.st.Pushed))})
+	} else {
+		l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("the lead's fix of the conflict pushed nothing: %s already holds %s of %s, so kingpin asks GitHub about the conflict again", short(l.st.Pushed), short(l.st.Conflict), l.st.Base)})
 	}
 	l.syncDecisions(ctx)
 	return nil
@@ -1065,6 +1312,14 @@ func (l *Loop) review(ctx context.Context) error {
 		if err := l.save(); err != nil {
 			return err
 		}
+	} else if d := l.st.Dismissal; d != nil && d.Round == round {
+		if err := l.postOnce(ctx, round, fmt.Sprintf("dismissed-t%d", d.Turn), l.dismissalBody(rev, d, v, checks)); err != nil {
+			return err
+		}
+		l.st.Verdict, l.st.Dismissal = v.Label(), nil
+		if err := l.save(); err != nil {
+			return err
+		}
 	} else if v.Label() != l.st.Verdict {
 		// A resumed run whose checks have moved since its review was posted.
 		body := fmt.Sprintf("%s\n## kingpin: round %d's verdict is now %s\n\nChecks on `%s`: %s\n",
@@ -1090,6 +1345,9 @@ func (l *Loop) review(ctx context.Context) error {
 	}
 	if n := len(v.ExemptReopen); n > 0 {
 		text += fmt.Sprintf(", %d not blocking after the reopen", n)
+	}
+	if n := len(v.Dismissed); n > 0 {
+		text += fmt.Sprintf(", %d dismissed by a person", n)
 	}
 	text += "; checks: " + checksSummary(checks)
 	if v.Conflict != "" {
@@ -1231,6 +1489,9 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 		unplaced = l.exemptOlder(ctx, rev, round, sc.own)
 	}
 	l.exempt(ctx, rev, round, unplaced)
+	if l.st.Reopened != nil {
+		l.inheritDismissals(rev, round)
+	}
 	dir := l.Dir.RoundDir(round)
 	if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte(rev.Notes), 0o600); err != nil {
 		return nil, err
@@ -1258,7 +1519,9 @@ func readFindings(d *run.Dir, round int) (*review.Reviewed, error) {
 
 // previousFixed returns the findings the previous round's fix was for: its
 // blocking findings, and those a person picked after a ready verdict. They
-// are the ledger the reviewer re-checks against the current code.
+// are the ledger the reviewer re-checks against the current code. A finding
+// a person dismissed is left out, even one they picked: it does not block,
+// and the next review does not check it again.
 func (l *Loop) previousFixed(round int) []review.Finding {
 	if round <= 1 {
 		return nil
@@ -1269,7 +1532,7 @@ func (l *Loop) previousFixed(round int) []review.Finding {
 	}
 	var out []review.Finding
 	for _, f := range prev.Findings {
-		if f.Blocks(l.st.Limits.BlockOn) || slices.Contains(l.st.Picked, f.ID) {
+		if f.Dismissed == nil && (f.Blocks(l.st.Limits.BlockOn) || slices.Contains(l.st.Picked, f.ID)) {
 			out = append(out, f)
 		}
 	}

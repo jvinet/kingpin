@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jvinet/kingpin/internal/status"
 )
@@ -97,7 +98,7 @@ func TestCheckMissingTestNeedsItsUntestedPath(t *testing.T) {
 func TestCheckClearsWhatKingpinRecords(t *testing.T) {
 	js := `{"status":"reviewed","commit":"abc",
  "change":{"round":2,"commit":"def","commits":1,"additions":2,"deletions":3},
- "findings":[{"severity":"med","path":"a.go","what":"nil map write","trigger":"empty input","consequence":"panic","missing_test":true,"exempt":true,"older":"reviewed","exempt_reopen":true}],
+ "findings":[{"severity":"med","path":"a.go","what":"nil map write","trigger":"empty input","consequence":"panic","missing_test":true,"exempt":true,"older":"reviewed","exempt_reopen":true,"dismissed":{"at":"2026-12-17T10:00:00Z","reason":"x"}}],
  "coverage":[{"path":"a.go","findings":1}],
  "claims_checked":1,"claims_wrong":0,"code_paths":1,
  "untested_paths":[{"path":"a.go","what":"the nil map write","finding":1}],
@@ -123,6 +124,9 @@ func TestCheckClearsWhatKingpinRecords(t *testing.T) {
 	}
 	if rev.Findings[0].ExemptReopen {
 		t.Error("Check kept the reviewer's exempt_reopen flag")
+	}
+	if rev.Findings[0].Dismissed != nil {
+		t.Error("Check kept the reviewer's dismissed field")
 	}
 	if !rev.Findings[0].MissingTest {
 		t.Error("Check cleared missing_test")
@@ -176,11 +180,13 @@ func TestRecordedFieldsRoundTrip(t *testing.T) {
 		Additions: 4,
 		Deletions: 2,
 	}
+	dismissedAt := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
 	rev := &Reviewed{
 		Commit: "abc123",
 		Change: change,
 		Findings: []Finding{{ID: "R1-F1", Severity: "med", Path: "a.go", What: "x",
-			MissingTest: true, Exempt: true, Older: OlderReviewed, ExemptReopen: true}},
+			MissingTest: true, Exempt: true, Older: OlderReviewed, ExemptReopen: true,
+			Dismissed: &Dismissal{At: dismissedAt, Reason: "the map is made on line 2", Of: "R1-F2"}}},
 		Behaviors: []Behavior{
 			{Path: "a.go", Line: 3, What: "x", Stated: StatedIssue},
 			{Path: "a.go", Line: 4, What: "y", Finding: 1},
@@ -190,7 +196,7 @@ func TestRecordedFieldsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{`"commit"`, `"missing_test"`, `"exempt"`, `"change"`, `"older"`, `"exempt_reopen"`, `"changed_behaviors"`} {
+	for _, key := range []string{`"commit"`, `"missing_test"`, `"exempt"`, `"change"`, `"older"`, `"exempt_reopen"`, `"dismissed"`, `"changed_behaviors"`} {
 		if !strings.Contains(string(b), key) {
 			t.Errorf("JSON %s lacks %s", b, key)
 		}
@@ -202,6 +208,9 @@ func TestRecordedFieldsRoundTrip(t *testing.T) {
 	if got.Commit != rev.Commit || len(got.Findings) != 1 || !got.Findings[0].MissingTest ||
 		!got.Findings[0].Exempt || !got.Findings[0].ExemptReopen || got.Findings[0].Older != OlderReviewed {
 		t.Errorf("round trip gave %+v, want %+v", got, rev)
+	}
+	if d := got.Findings[0].Dismissed; d == nil || !d.At.Equal(dismissedAt) || d.Reason != "the map is made on line 2" || d.Of != "R1-F2" {
+		t.Errorf("round trip gave dismissed %+v, want %+v", d, rev.Findings[0].Dismissed)
 	}
 	if !slices.Equal(got.Behaviors, rev.Behaviors) {
 		t.Errorf("round trip gave behaviors %+v, want %+v", got.Behaviors, rev.Behaviors)
@@ -710,6 +719,54 @@ func TestRenderExemptFindings(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(lowLine), "does not block") {
 		t.Errorf("the exempt finding below the gate was annotated: %s", lowLine)
+	}
+}
+
+func TestRenderReviewMarksDismissedFindings(t *testing.T) {
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	rev := &Reviewed{Findings: []Finding{
+		{ID: "R3-F1", Severity: "med", Path: "a.go", Line: 3, What: "relit",
+			Previous:  "R1-F1",
+			Dismissed: &Dismissal{At: at, Reason: "the map is made on line 2", Of: "R1-F1"}},
+		{ID: "R3-F2", Severity: "med", Path: "b.go", Line: 5, What: "dismissed",
+			Dismissed: &Dismissal{At: at, Reason: "not a bug"}},
+		{ID: "R3-F3", Severity: "med", Path: "c.go", Line: 7, What: "blocks"},
+	}}
+	body := RenderReview(Input{Run: "r1", Round: 3, FullReviews: 2, BlockOn: "med", Rev: rev,
+		Verdict: Decide(rev, nil, "med"), HeadSHA: "abcdef1234567890", Reviewer: "`rev`"})
+	for _, want := range []string{
+		"(R3-F1, does not block)",
+		" Does not block: it re-lists R1-F1, which a person dismissed after the lead rejected it: the map is made on line 2.",
+		"(R3-F2, does not block)",
+		" Does not block: a person dismissed it after the lead rejected it: not a bug.",
+		"2 finding(s) rank " + GateNames("med") + " and do not block: a person dismissed each, or the finding it re-lists, after the lead rejected it.\n",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("review comment lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "(R3-F3, does not block)") {
+		t.Errorf("the plain blocking finding is labeled does not block:\n%s", body)
+	}
+}
+
+// A dismissed finding below the gate is not marked as not blocking: it ranks
+// below the gate anyway, as an exempt finding there is not marked.
+func TestRenderReviewLeavesABelowGateDismissalUnmarked(t *testing.T) {
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	rev := &Reviewed{Findings: []Finding{
+		{ID: "R3-F1", Severity: "low", Path: "a.go", Line: 3, What: "dismissed low",
+			Dismissed: &Dismissal{At: at, Reason: "not a bug"}},
+	}}
+	body := RenderReview(Input{Run: "r1", Round: 3, FullReviews: 2, BlockOn: "med", Rev: rev,
+		Verdict: Decide(rev, nil, "med"), HeadSHA: "abcdef1234567890", Reviewer: "`rev`"})
+	for _, unwanted := range []string{"(R3-F1, does not block)", "Does not block: a person dismissed", "a person dismissed each"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("review comment for a below-gate dismissal has %q:\n%s", unwanted, body)
+		}
+	}
+	if !strings.Contains(body, "(R3-F1)") {
+		t.Errorf("the below-gate dismissed finding has no plain ID:\n%s", body)
 	}
 }
 
@@ -1667,6 +1724,43 @@ func TestExemptReopenFindings(t *testing.T) {
 	if len(v.Exempt) != 1 || v.Exempt[0].ID != "R3-F4" ||
 		len(v.ExemptReopen) != 1 || v.ExemptReopen[0].ID != "R3-F1" {
 		t.Errorf("Decide with no blocking finding: exempt %+v, exempt reopen %+v", v.Exempt, v.ExemptReopen)
+	}
+}
+
+func TestDismissedFindings(t *testing.T) {
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	rev := &Reviewed{Findings: []Finding{
+		{ID: "R2-F1", Severity: "med", Dismissed: &Dismissal{At: at, Reason: "x"}},
+		{ID: "R2-F2", Severity: "med"},
+		{ID: "R2-F3", Severity: "low", Dismissed: &Dismissal{At: at, Reason: "y"}},
+	}}
+	if rev.Findings[0].Blocks("med") {
+		t.Error("a dismissed med finding blocks at med")
+	}
+	if rev.Findings[2].Blocks("low") {
+		t.Error("a dismissed low finding blocks at low")
+	}
+	if !rev.Findings[1].Blocks("med") {
+		t.Error("a plain med finding does not block at med")
+	}
+	if got := rev.Blocking("med"); len(got) != 1 || got[0].ID != "R2-F2" {
+		t.Errorf("Blocking(med) = %+v, want R2-F2", got)
+	}
+	if got := rev.Dismissed("med"); len(got) != 1 || got[0].ID != "R2-F1" {
+		t.Errorf("Dismissed(med) = %+v, want R2-F1", got)
+	}
+	if got := rev.Dismissed("low"); len(got) != 2 || got[0].ID != "R2-F1" || got[1].ID != "R2-F3" {
+		t.Errorf("Dismissed(low) = %+v, want R2-F1, R2-F3", got)
+	}
+	v := Decide(rev, nil, "med")
+	if v.Ready || len(v.Blocking) != 1 || v.Blocking[0].ID != "R2-F2" ||
+		len(v.Dismissed) != 1 || v.Dismissed[0].ID != "R2-F1" {
+		t.Errorf("Decide with a blocking finding: ready %v, blocking %+v, dismissed %+v", v.Ready, v.Blocking, v.Dismissed)
+	}
+	rev.Findings = append(rev.Findings[:1], rev.Findings[2:]...)
+	v = Decide(rev, nil, "med")
+	if !v.Ready || len(v.Blocking) != 0 || len(v.Dismissed) != 1 || v.Dismissed[0].ID != "R2-F1" {
+		t.Errorf("Decide with no blocking finding: ready %v, blocking %+v, dismissed %+v", v.Ready, v.Blocking, v.Dismissed)
 	}
 }
 

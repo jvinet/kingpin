@@ -147,11 +147,18 @@ func TestResumeHelpSaysWhatTheReviewCovers(t *testing.T) {
 	flat := strings.Join(strings.Fields(out), " ")
 	for _, want := range []string{
 		"covers the change since the ready verdict",
-		"a finding on older code does not block unless it ranks high or re-lists an earlier finding",
+		"a finding on older code does not block unless it ranks high or re-lists an earlier finding; a finding that re-lists one a person dismissed does not block at all",
 	} {
 		if !strings.Contains(flat, want) {
 			t.Errorf("kingpin resume --help lacks %q:\n%s", want, out)
 		}
+	}
+	if !regexp.MustCompile(`(?m)^  --dismiss <findings> +Accept the lead's rejections of findings, or`).MatchString(out) ||
+		!strings.Contains(flat, "--dismiss <findings> Accept the lead's rejections of findings, or all") {
+		t.Errorf("kingpin resume --help lacks the --dismiss flag with its placeholder and description:\n%s", out)
+	}
+	if !strings.Contains(out, "\n  kingpin resume --run K7QX --dismiss R2-F1\n") {
+		t.Errorf("kingpin resume --help lacks the --dismiss example:\n%s", out)
 	}
 }
 

@@ -228,7 +228,24 @@ type State struct {
 	LeadTakeover bool              `json:"lead_takeover,omitempty"`
 	Failing      []review.CheckRun `json:"failing,omitempty"`       // the checks a check fix is for
 	CheckFixSeq  int               `json:"check_fix_seq,omitempty"` // check fixes in the whole run; names their comments
-	ClarifyTasks int               `json:"clarify_tasks,omitempty"` // delegations made before Implement began
+	// Rerun is the checks kingpin asked GitHub to run again on the pushed
+	// commit, after a check fix that rejected their failures and pushed
+	// nothing. While a check still shows the link recorded here, its new run
+	// has not started, and the wait counts it as pending. It is nil when no
+	// such request is outstanding.
+	Rerun *Rerun `json:"rerun,omitempty"`
+	// Rejected is what the lead rejected in the fix of a review's findings
+	// that made no commit and stopped the run: each item, with the lead's
+	// reason. A person can rule for the lead on its findings (kingpin resume
+	// --dismiss, or :dismiss in the view). kingpin sets it at that stop, and
+	// clears it when a later fix pushes a commit, when a later fix fixes one
+	// of its items in the PR's description, or when a person dismisses
+	// findings.
+	Rejected *Rejected `json:"rejected,omitempty"`
+	// Dismissal is the findings a person dismissed whose comment the review
+	// step has yet to post. It is nil otherwise.
+	Dismissal    *Dismissal `json:"dismissal,omitempty"`
+	ClarifyTasks int        `json:"clarify_tasks,omitempty"` // delegations made before Implement began
 	// OpenPieces are the pieces the plan gives the sidekick, by their numbers
 	// from 1, that are neither briefed to a done report nor kept by the lead,
 	// in the plan's order. In Implement, kingpin asks the lead for the first
@@ -272,6 +289,41 @@ type State struct {
 type Request struct {
 	Round int    `json:"round"` // the round of the ready review
 	Text  string `json:"text"`
+}
+
+// Rerun is a request to run failed checks again on the same commit.
+type Rerun struct {
+	Turn   int          `json:"turn"` // the check fix's turn, whose rejections asked for it
+	Checks []RerunCheck `json:"checks"`
+}
+
+// RerunCheck is one check that kingpin runs again.
+type RerunCheck struct {
+	Name    string `json:"name"`
+	Link    string `json:"link"`    // the failed run's link, which the check shows until its new run starts
+	Run     int64  `json:"run"`     // the GitHub Actions workflow run's ID
+	Attempt int    `json:"attempt"` // the workflow run's attempt before the request
+}
+
+// Rejected is what a fix that made no commit rejected.
+type Rejected struct {
+	Round int         `json:"round"` // the round whose review the fix was for
+	Turn  int         `json:"turn"`  // the fix's turn
+	Items []Rejection `json:"items"`
+}
+
+// Rejection is one item a fix rejected, with the lead's reason.
+type Rejection struct {
+	Item   string `json:"item"`
+	Reason string `json:"reason"`
+}
+
+// Dismissal is a person's ruling for the lead on findings it rejected in a
+// fix that made no commit.
+type Dismissal struct {
+	Round    int      `json:"round"`    // the round whose review the findings are in
+	Turn     int      `json:"turn"`     // the fix's turn; it names the comment
+	Findings []string `json:"findings"` // by their IDs
 }
 
 // Publishes is how the run publishes: Publish, or PublishPR for a run recorded before kingpin recorded it.

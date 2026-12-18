@@ -75,6 +75,7 @@ var placeholders = map[string]string{
 	"run":             "run",
 	"message":         "text",
 	"fix":             "findings",
+	"dismiss":         "findings",
 	"role":            "role",
 	"to":              "role",
 	"older-than":      "age",
@@ -169,9 +170,19 @@ var pages = map[string]page{
 			"run with no PR, origin's branch must be at it. A review " +
 			"of the fix follows, at the run's --block-on: it covers the change since the " +
 			"ready verdict, and a finding on older code does not block unless it ranks " +
-			"high or re-lists an earlier finding.",
+			"high or re-lists an earlier finding; a finding that re-lists one a person " +
+			"dismissed does not block at all.\n\n" +
+			"When the lead's fix of a review's findings rejects them and makes no commit, " +
+			"the run stops. --message then has the lead fix them after all. --dismiss " +
+			"accepts the lead's rejections: <findings> is a list of finding IDs that the " +
+			"lead rejected, such as R2-F1, or all. kingpin records each dismissal, and a " +
+			"dismissed finding does not block. The review step reads the round's findings " +
+			"again: the run ends ready when nothing else blocks, and the lead gets what is " +
+			"left otherwise. A dismissal starts no round and no review. --message with " +
+			"--dismiss is for the lead's next turn: the fix of what still blocks, or, " +
+			"when the run ends ready, the first turn of a later reopen.",
 		groups: []group{
-			{title: "Run", flags: []string{"run", "message", "fix"}},
+			{title: "Run", flags: []string{"run", "message", "fix", "dismiss"}},
 			{title: "Limits", flags: limitFlagNames, note: "A limit flag replaces the run's limit from now on."},
 			displayGroup,
 		},
@@ -182,6 +193,7 @@ var pages = map[string]page{
 			`kingpin resume --run 123-fix-login --max-rounds 5 --message "Go on"`,
 			"kingpin resume --run K7QX --fix R2-F3,R2-F5",
 			`kingpin resume --run K7QX --fix none --message "Keep the old flag as an alias"`,
+			"kingpin resume --run K7QX --dismiss R2-F1",
 		},
 		exits: true,
 	},

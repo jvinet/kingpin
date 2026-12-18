@@ -534,6 +534,7 @@ func helpPanel(foreground bool) chrome.HelpPanel {
 		run = slices.Insert(run, 3,
 			chrome.HelpEntry{Key: "<:>takeover", Desc: "Open a session"},
 			chrome.HelpEntry{Key: "<:>fix", Desc: "Fix after ready"},
+			chrome.HelpEntry{Key: "<:>dismiss", Desc: "Dismiss finding"},
 			chrome.HelpEntry{Key: "<:>merge", Desc: "Merge PR/branch"},
 			chrome.HelpEntry{Key: "<:>resume", Desc: "Resume the run"})
 	}
@@ -655,7 +656,7 @@ func Keys(foreground bool) []Key {
 	commands := Key{":", "A command: round 2, turn 3, brief 1, cancel, q"}
 	if foreground {
 		ctrlC = Key{"Ctrl-C", "Stop the running turn. Again: leave the run for kingpin resume"}
-		commands = Key{":", "A command: round 2, takeover, fix, merge, resume, cancel, q"}
+		commands = Key{":", "A command: takeover, fix, dismiss, merge, resume, cancel, q"}
 	}
 	return []Key{
 		{"i", "Message the lead; @sidekick <message> messages the sidekick"},

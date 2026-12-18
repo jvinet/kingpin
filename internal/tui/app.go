@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -28,6 +29,7 @@ import (
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/review"
 	"github.com/jvinet/kingpin/internal/run"
 	"github.com/jvinet/kingpin/internal/status"
 )
@@ -56,6 +58,11 @@ type Options struct {
 	// --max-rounds when that is above 0, and a new loop runs the run. It says
 	// what it did. Nil when the TUI runs no loop.
 	Resume func(maxRounds int) (string, error)
+	// Dismiss accepts the lead's rejections of these findings in the
+	// foreground, once the loop has returned, as kingpin resume --dismiss
+	// does: a new loop runs the run. It says what it did. Nil when the TUI
+	// runs no loop.
+	Dismiss func(ids []string) (string, error)
 	// Merge merges the PR of a run that ended ready, or the branch of a run
 	// with no PR, in the foreground, once its loop has returned, for a person
 	// who confirmed it. It says what it did. Nil when the TUI runs no loop.
@@ -363,8 +370,8 @@ func (a *App) update(msg tea.Msg) tea.Cmd {
 		if msg.err != nil {
 			// No loop started: the run is as the last loop left it.
 			a.loopDone = true
-			if msg.cmd == "fix" {
-				a.refused("fix", msg.err)
+			if msg.cmd == "fix" || msg.cmd == "dismiss" {
+				a.refused(msg.cmd, msg.err)
 			} else {
 				a.say(chrome.LevelError, false, "%s: %v", msg.cmd, msg.err)
 			}
@@ -1074,6 +1081,8 @@ func (a *App) runCommand(value string) (string, tea.Cmd) {
 		return a.takeoverCommand(arg)
 	case "fix":
 		return a.fixCommand(f[1:])
+	case "dismiss":
+		return a.dismissCommand(f[1:])
 	case "resume":
 		return a.resumeCommand(f[1:])
 	case "merge":
@@ -1117,9 +1126,113 @@ func (a *App) runCommand(value string) (string, tea.Cmd) {
 	case "timeline":
 		a.toggleNav()
 	default:
-		return fmt.Sprintf("unknown command %q (try round 2, turn 3, brief 1, all, tools, takeover, fix, merge, resume, cancel, q)", f[0]), nil
+		return fmt.Sprintf("unknown command %q (try round 2, turn 3, brief 1, all, tools, takeover, fix, dismiss, merge, resume, cancel, q)", f[0]), nil
 	}
 	return "", nil
+}
+
+// dismissalID names a finding that a fix can reject, in :dismiss suggestions.
+var dismissalID = regexp.MustCompile(`^R\d+-F\d+$`)
+
+// dismissCommand accepts the lead's rejections of the findings a stopped fix
+// rejected, after a person confirms it. It asks, then runs a new loop on the
+// run, or gives the command that does when the view runs no loop.
+func (a *App) dismissCommand(words []string) (string, tea.Cmd) {
+	if a.opts.Foreground && !a.loopDone {
+		return "the loop has not returned yet: try again in a moment", nil
+	}
+	if !a.opts.Foreground && a.loopPID != 0 {
+		return fmt.Sprintf("a loop runs the run (pid %d)", a.loopPID), nil
+	}
+	if flow.CanDismiss(a.state) != "" {
+		return fmt.Sprintf(":dismiss accepts the lead's rejections only after its fix of a review's findings made no commit and stopped the run, and run %s did not stop that way", a.state.Handle()), nil
+	}
+	if len(words) == 0 {
+		all, err := flow.PickDismissed(a.dir, a.state, []string{"all"})
+		if err != nil {
+			return err.Error(), nil
+		}
+		findings := make([]review.Finding, len(all))
+		for i, rf := range all {
+			findings[i] = rf.Finding
+		}
+		return ":dismiss takes the findings the lead rejected, or all: " + flow.ListFindings(findings), nil
+	}
+	picked, err := flow.PickDismissed(a.dir, a.state, flow.SplitPicks(strings.Join(words, " ")))
+	if err != nil {
+		return err.Error(), nil
+	}
+	ids := make([]string, len(picked))
+	for i, rf := range picked {
+		ids[i] = rf.Finding.ID
+	}
+	if a.opts.Dismiss == nil {
+		return fmt.Sprintf("a dismissal needs a loop to run it: kingpin resume --run %s --dismiss %s", a.state.Handle(), strings.Join(ids, ",")), nil
+	}
+	a.ask(dismissPrompt(a.state.Rejected.Round, picked), "Dismiss", func() (string, tea.Cmd) {
+		return "", a.startDismiss(ids)
+	})
+	return "", nil
+}
+
+// dismissPrompt is the question a :dismiss asks before it accepts a
+// rejection. tuikit joins every line with strings.Fields, so it is one
+// paragraph.
+func dismissPrompt(round int, picked []flow.RejectedFinding) string {
+	items := make([]string, len(picked))
+	for i, rf := range picked {
+		what := cutAt(strings.TrimSuffix(oneLine(rf.Finding.What), "."), 80)
+		reason := cutAt(strings.TrimSuffix(oneLine(rf.Reason), "."), 80)
+		sep := ". "
+		if strings.HasSuffix(what, "…") {
+			sep = " "
+		}
+		item := fmt.Sprintf("%s [%s] %s%sThe lead: %s", rf.Finding.ID, rf.Finding.Severity, what, sep, reason)
+		if !strings.HasSuffix(item, "…") {
+			item += "."
+		}
+		items[i] = item
+	}
+	if len(picked) == 1 {
+		return fmt.Sprintf("Dismiss this finding of round %d's review, which the lead rejected? %s kingpin records that you accept the rejection, and round %d's review step decides again.", round, items[0], round)
+	}
+	return fmt.Sprintf("Dismiss these findings of round %d's review, which the lead rejected? %s kingpin records that you accept each rejection, and round %d's review step decides again.", round, strings.Join(items, " "), round)
+}
+
+// cutAt cuts s to n runes at the last space before the limit, ending with
+// "…", or returns s unchanged when it is no longer.
+func cutAt(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	cut := 0
+	for i := 0; i < n && i < len(r); i++ {
+		if r[i] == ' ' {
+			cut = i
+		}
+	}
+	if cut == 0 {
+		cut = n
+	}
+	return string(r[:cut]) + "…"
+}
+
+// startDismiss asks for a new loop on the run after a dismissal, off the
+// event loop. From now on the view counts a loop as running.
+func (a *App) startDismiss(ids []string) tea.Cmd {
+	dismiss := a.opts.Dismiss
+	a.loopDone, a.loopErr = false, nil
+	a.syncQueued()
+	said := "Dismissing " + strings.Join(ids, ", ")
+	if c := a.carried(); c != "" {
+		said += ", with " + c
+	}
+	a.say(chrome.LevelInfo, false, "%s…", said)
+	return func() tea.Msg {
+		said, err := dismiss(ids)
+		return loopStartedMsg{cmd: "dismiss", said: said, err: err}
+	}
 }
 
 // suggestCommands completes what is typed after the colon.
@@ -1130,6 +1243,16 @@ func (a *App) suggestCommands(string) []string {
 	}
 	if a.state.Status != run.Ended && (a.loopDone || (!a.opts.Foreground && a.loopPID == 0)) {
 		s = append(s, a.resumeArgs())
+	}
+	if flow.CanDismiss(a.state) == "" && (a.loopDone || (!a.opts.Foreground && a.loopPID == 0)) {
+		s = append(s, "dismiss all")
+		if a.state.Rejected != nil {
+			for _, it := range a.state.Rejected.Items {
+				if dismissalID.MatchString(it.Item) {
+					s = append(s, "dismiss "+it.Item)
+				}
+			}
+		}
 	}
 	if a.opts.Foreground {
 		s = append(s, "takeover lead")
@@ -1406,12 +1529,12 @@ func (a *App) mergeCommand(words []string) (string, tea.Cmd) {
 }
 
 // refused shows the error of a merge that failed after its confirmation, or of
-// a fix whose loop failed to start after its request was typed, whole in a
-// detail, as well as in the flash, which is one row cut to the terminal's
-// width: a refusal can end with the git command that puts origin's branch
-// back. A refusal that mergeCommand or fixCommand returns becomes the command
-// bar's error, which View draws in the same one-row status line, and opens no
-// detail.
+// a fix or dismissal whose loop failed to start after its request was typed,
+// whole in a detail, as well as in the flash, which is one row cut to the
+// terminal's width: a refusal can end with the git command that puts origin's
+// branch back. A refusal that mergeCommand, fixCommand or dismissCommand
+// returns becomes the command bar's error, which View draws in the same
+// one-row status line, and opens no detail.
 func (a *App) refused(cmd string, err error) {
 	a.say(chrome.LevelError, false, "%s: %v", cmd, err)
 	a.detail = newDetail(&a.st, cmd+" refused", cmd, func(width int) []string {
@@ -1635,6 +1758,8 @@ func (a *App) outcome() string {
 		// What goes on with the run comes before the error, which can be
 		// long: the screen's edge cuts the end of the line.
 		return fmt.Sprintf("The loop failed. %s goes on with the run, and :q quits. The error: %v.", a.resumeWord(), a.loopErr)
+	case flow.CanDismiss(st) == "" && a.opts.Dismiss != nil:
+		return fmt.Sprintf("The run stopped. :dismiss <findings|all> accepts the lead's rejections, %s sends them back to the lead, and :q quits. Why: %s.", a.resumeWord(), st.Reason)
 	}
 	// The reason is often longer than the screen is wide, and the header
 	// shows it too, so it comes last.

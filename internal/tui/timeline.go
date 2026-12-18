@@ -151,9 +151,11 @@ func (tl *timeline) add(e harness.Event) int {
 		r = tl.open
 	default:
 		g := tl.group(step, round, e.Time)
-		// A reopen and a merge start a stretch of their own: the run's end
-		// is behind them, in the stretch the ready verdict names.
-		if n := len(g.rows); n > 0 && g.rows[n-1].turn == 0 && e.Kind != flow.KindReopened && e.Kind != flow.KindMerged {
+		// A reopen, a dismissal and a merge start a stretch of their own,
+		// apart from the run's end before them. The review step's events
+		// after a dismissal join the dismissal's stretch, and its verdict
+		// then names it.
+		if n := len(g.rows); n > 0 && g.rows[n-1].turn == 0 && e.Kind != flow.KindReopened && e.Kind != flow.KindDismissed && e.Kind != flow.KindMerged {
 			r = g.rows[n-1]
 		} else {
 			r = &row{g: g, start: e.Time}
@@ -285,7 +287,7 @@ func (tl *timeline) shown(r *row) bool {
 // salience orders kingpin's own events by how much they say about a stretch:
 // the first kind a stretch holds names it.
 var salience = []string{
-	flow.KindVerdict, flow.KindEnded, flow.KindStopped, flow.KindReopened, flow.KindMerged, flow.KindQuestions, flow.KindPR,
+	flow.KindVerdict, flow.KindEnded, flow.KindStopped, flow.KindReopened, flow.KindDismissed, flow.KindMerged, flow.KindQuestions, flow.KindPR,
 	flow.KindChecks, flow.KindPush, flow.KindPaused, flow.KindTakeover, flow.KindSteer,
 	flow.KindAnswers, flow.KindWarning, flow.KindLoop, flow.KindComment, flow.KindInfo, flow.KindStep,
 }
@@ -325,6 +327,11 @@ func (tl *timeline) stretchLabel(r *row) string {
 				return "reopened to fix " + strings.Join(ids, ", ")
 			}
 			return "reopened"
+		case flow.KindDismissed:
+			if ids := findingIDs.FindAllString(e.Text, -1); len(ids) > 0 {
+				return "dismissed " + strings.Join(ids, ", ")
+			}
+			return "dismissed"
 		case flow.KindMerged:
 			return "merged"
 		case flow.KindQuestions:
