@@ -279,8 +279,13 @@ func TestAnotherHostIsABranchRun(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(e.fakes, "gh-auth.exit"), []byte("1"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := shipWay(ctx, repo(t), ""); err == nil || !strings.Contains(err.Error(), "--publish") {
-			t.Errorf("shipWay = %v; want an error naming --publish", err)
+		dir := repo(t)
+		if _, err := shipWay(ctx, dir, ""); err == nil || !strings.HasSuffix(err.Error(), "; --publish pr or --publish branch chooses how the run publishes instead") {
+			t.Errorf("shipWay = %v; want an error ending with the --publish choice", err)
+		}
+		w, err := shipWay(ctx, dir, "pr")
+		if err != nil || w.publish != run.PublishPR || w.why != "--publish pr chose it" || w.origin != origin {
+			t.Errorf("shipWay with --publish pr = %+v, %v; want pr origin %s", w, err, origin)
 		}
 	})
 	t.Run("no gh on PATH", func(t *testing.T) {

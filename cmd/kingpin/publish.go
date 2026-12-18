@@ -142,6 +142,11 @@ func shipWay(ctx context.Context, primary, flag string) (way, error) {
 	}
 	on, err := onGitHub(ctx, configured, effective)
 	if err != nil {
+		if flag == "pr" {
+			// gh cannot say whether origin's host is a GitHub it has an account
+			// for: the person's --publish pr decides, as the flag promises.
+			return way{run.PublishPR, "--publish pr chose it", configured}, nil
+		}
 		return way{}, fmt.Errorf("%w; --publish pr or --publish branch chooses how the run publishes instead", err)
 	}
 	if flag == "pr" && !on {
