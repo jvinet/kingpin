@@ -532,6 +532,29 @@ func TestReviewIsRefusedWithoutGitHub(t *testing.T) {
 	}
 }
 
+// unaskedHost names the host of the first form of origin that has one,
+// whichever form that is, and nothing while gh is on PATH to ask.
+func TestUnaskedHost(t *testing.T) {
+	t.Run("no gh", func(t *testing.T) {
+		t.Setenv("PATH", noGHPath(t))
+		for _, c := range []struct{ configured, effective, want string }{
+			{"https://ghe.example/o/r.git", "/srv/r.git", "ghe.example"},
+			{"/srv/r.git", "https://ghe.example/o/r.git", "ghe.example"},
+			{"/srv/r.git", "/srv/r.git", ""},
+		} {
+			if got := unaskedHost(c.configured, c.effective); got != c.want {
+				t.Errorf("unaskedHost(%q, %q) = %q, want %q", c.configured, c.effective, got, c.want)
+			}
+		}
+	})
+	t.Run("gh on PATH", func(t *testing.T) {
+		newEnv(t)
+		if got := unaskedHost("https://ghe.example/o/r.git", ""); got != "" {
+			t.Errorf("unaskedHost with gh on PATH = %q, want none", got)
+		}
+	})
+}
+
 // Without gh on PATH, review says gh was not there to ask about a host it
 // cannot check.
 func TestReviewWithoutGHNamesUnaskedHost(t *testing.T) {
