@@ -12,6 +12,7 @@ import (
 
 	"github.com/jvinet/kingpin/internal/git"
 	"github.com/jvinet/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/status"
 )
 
 type originCalls struct {
@@ -225,6 +226,24 @@ func TestMergeALocalRunRefuses(t *testing.T) {
 			wantErr: "refs/heads/main names no commit",
 		},
 		{
+			name: "base unreadable before the fast-forward",
+			mod: func(_ *testing.T, w *world, _ *run.State) {
+				w.repo.worktrees = []git.Worktree{{Path: "/x/r", Branch: "main"}}
+				w.repo.onCommitTree = func() {
+					w.repo.mu.Lock()
+					w.repo.resolveRefErrFor = "refs/heads/main"
+					w.repo.resolveRefErr = errors.New("second read boom")
+					w.repo.mu.Unlock()
+				}
+			},
+			wantErr: "refs/heads/main names no commit: second read boom",
+			extra: func(t *testing.T, w *world, _ *run.State, _ error) {
+				if len(w.repo.ffOnlys) != 0 {
+					t.Errorf("MergeFFOnly calls = %v, want none", w.repo.ffOnlys)
+				}
+			},
+		},
+		{
 			name: "ancestor error",
 			mod: func(_ *testing.T, w *world, _ *run.State) {
 				w.repo.ancestorErrFor = reviewed
@@ -362,6 +381,81 @@ func TestMergeALocalRunRefuses(t *testing.T) {
 					t.Error("the local branch was deleted on a refusal")
 				}
 				checkOriginCallsUnchanged(t, w, beforeCalls, "a refused local merge")
+			})
+		})
+	}
+}
+
+// A review kind run's branch is not deleted after a local merge: the branch is
+// the PR's, whatever the run's kind.
+func TestMergeALocalReviewKindRunKeepsTheBranch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyLocalRun(t, w)
+		st.Kind = run.KindReview
+		if err := d.Save(st); err != nil {
+			t.Fatal(err)
+		}
+		before := localOriginCalls(w)
+		deps := w.deps()
+		calls := 0
+		deps.DeleteBranch = func(context.Context, string, string, string) error {
+			calls++
+			return nil
+		}
+		said, err := Merge(t.Context(), d, st, deps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if calls != 0 {
+			t.Errorf("DeleteBranch calls = %d, want 0", calls)
+		}
+		if w.repo.branchDeleted() {
+			t.Error("the branch was deleted")
+		}
+		merged := w.state(d)
+		if merged.Merged == nil || merged.Merged.Method != "merge" {
+			t.Fatalf("recorded merge = %+v, want method merge", merged.Merged)
+		}
+		want := fmt.Sprintf("Merged %s into main by merge, as %s.", st.Branch, short(merged.Merged.Commit))
+		if said != want {
+			t.Errorf("said %q, want %q", said, want)
+		}
+		checkOriginCallsUnchanged(t, w, before, "merging a review kind local run")
+	})
+}
+
+// A local merge commit's message has no body when the run records no done
+// status or an empty title; a titled run's message is pinned by
+// TestMergeALocalRunMovesTheBase.
+func TestALocalMergeCommitWithNoTitle(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		done *status.DoneStatus
+	}{
+		{name: "no done status"},
+		{name: "empty title", done: &status.DoneStatus{}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				d, st := readyLocalRun(t, w)
+				st.Done = c.done
+				if err := d.Save(st); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := Merge(t.Context(), d, st, w.deps()); err != nil {
+					t.Fatal(err)
+				}
+				w.repo.mu.Lock()
+				trees := slices.Clone(w.repo.commitTrees)
+				w.repo.mu.Unlock()
+				if len(trees) != 1 {
+					t.Fatalf("%d CommitTree calls, want 1", len(trees))
+				}
+				if want := "Merge branch 'kingpin/1-do-x' into main"; trees[0].msg != want {
+					t.Errorf("CommitTree message = %q, want %q", trees[0].msg, want)
+				}
 			})
 		})
 	}

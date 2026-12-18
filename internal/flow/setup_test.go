@@ -186,6 +186,74 @@ func TestMakeWorktreeForALocalRun(t *testing.T) {
 	})
 }
 
+// A branch run restores a worktree from origin's branch, and refuses when
+// the local branch of the same name differs from origin's; a first setup on
+// an existing local branch uses that branch, not origin's base.
+func TestMakeWorktreeOnAnExistingBranchWithAnOrigin(t *testing.T) {
+	ctx := context.Background()
+	isolateGit(t)
+	base := t.TempDir()
+	origin := filepath.Join(base, "origin.git")
+	runGit(t, base, "init", "--quiet", "--bare", "-b", "main", origin)
+	primary := filepath.Join(base, "repo")
+	runGit(t, base, "clone", "--quiet", origin, primary)
+	commit := func(file, body, msg string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(primary, file), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, primary, "add", file)
+		runGit(t, primary, "commit", "--quiet", "-m", msg)
+		return runGit(t, primary, "rev-parse", "HEAD")
+	}
+	a := commit("a.txt", "A\n", "A")
+	runGit(t, primary, "push", "--quiet", "origin", "main")
+	runGit(t, primary, "checkout", "--quiet", "-b", "kingpin/x")
+	x := commit("x.txt", "X\n", "X")
+	runGit(t, primary, "push", "--quiet", "origin", "kingpin/x")
+	runGit(t, primary, "checkout", "--quiet", "main")
+	st := &run.State{Kind: run.KindShip, Publish: run.PublishBranch, Repo: primary, Base: "main", Branch: "kingpin/x", Worktree: filepath.Join(base, "repo-restored")}
+
+	t.Run("restore equal", func(t *testing.T) {
+		got, err := RestoreWorktree(ctx, st)
+		if err != nil || got != x {
+			t.Fatalf("RestoreWorktree = %q, %v; want %q, nil", got, err, x)
+		}
+		if rev := runGit(t, st.Worktree, "rev-parse", "HEAD"); rev != x {
+			t.Errorf("restored worktree HEAD = %q; want %q", rev, x)
+		}
+		if br := runGit(t, st.Worktree, "symbolic-ref", "--short", "HEAD"); br != "kingpin/x" {
+			t.Errorf("restored worktree is on %q; want kingpin/x", br)
+		}
+		runGit(t, primary, "worktree", "remove", "--force", st.Worktree)
+	})
+
+	t.Run("restore local differs", func(t *testing.T) {
+		runGit(t, primary, "branch", "-f", "kingpin/x", a)
+		got, err := RestoreWorktree(ctx, st)
+		want := fmt.Sprintf("the local branch kingpin/x is at %s and origin's is at %s: reconcile them first", short(a), short(x))
+		if err == nil || err.Error() != want {
+			t.Fatalf("RestoreWorktree = %q, %v; want %q", got, err, want)
+		}
+		if _, err := os.Stat(st.Worktree); !os.IsNotExist(err) {
+			t.Errorf("a worktree was created despite the divergence: %v", err)
+		}
+	})
+
+	t.Run("first setup on the existing branch", func(t *testing.T) {
+		runGit(t, primary, "branch", "-f", "kingpin/x", x)
+		st := *st
+		st.Worktree = filepath.Join(base, "repo-first")
+		got, err := MakeWorktree(ctx, &st)
+		if err != nil || got != x {
+			t.Fatalf("MakeWorktree = %q, %v; want %q, nil", got, err, x)
+		}
+		if br := runGit(t, st.Worktree, "symbolic-ref", "--short", "HEAD"); br != "kingpin/x" {
+			t.Errorf("worktree is on %q; want kingpin/x", br)
+		}
+	})
+}
+
 func TestATagNamedLikeTheBaseIsNotTheBase(t *testing.T) {
 	ctx := context.Background()
 	isolateGit(t)

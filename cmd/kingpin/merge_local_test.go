@@ -476,6 +476,24 @@ func worktreePathForBranch(t *testing.T, dir, branch string) string {
 	return found
 }
 
+// baseCheckout returns the error of a run.json it cannot read.
+func TestBaseCheckoutFailsWhenRunJSONDoesNotRead(t *testing.T) {
+	e := newEnv(t)
+	dir, _ := stoppedLocalRun(t, e, "r-broken", "kingpin/broken")
+	if err := os.WriteFile(dir.File("run.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, want := dir.Load()
+	if want == nil {
+		t.Fatal("dir.Load read the broken run.json")
+	}
+	fg := &foreground{ctx: t.Context(), dir: dir, deps: loopDeps(nil, nil)}
+	got, err := fg.baseCheckout()
+	if got != "" || err == nil || err.Error() != want.Error() {
+		t.Errorf("baseCheckout = %q, %v; want \"\", %v", got, err, want)
+	}
+}
+
 // baseCheckout refuses once the view is closing.
 func TestBaseCheckoutRefusesWhileTheViewCloses(t *testing.T) {
 	e := newEnv(t)

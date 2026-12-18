@@ -458,6 +458,22 @@ func TestMergeALocalRunAsksThenMerges(t *testing.T) {
 	}
 }
 
+// Without a BaseCheckout callback, a local run's :merge asks the question
+// that moves the base, not the one that names a worktree.
+func TestMergeALocalRunWithNoBaseCheckout(t *testing.T) {
+	f := localMergeFixture(t)
+	a := New(Options{Dir: f.dir, Foreground: true, Merge: func() (string, error) { return "", nil }})
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	a.Update(loopDoneMsg{})
+	if msg, _ := mergeColon(a, ""); msg != "" || !a.modal.Active() {
+		t.Fatalf(":merge: error %q, asks %v", msg, a.modal.Active())
+	}
+	const moveQuestion = "Merge kingpin/123-fix-login into main? kingpin merges only def4567890, the commit round 2's review read, and moves main to the merge commit."
+	if got := a.modal.Prompt(); got != moveQuestion {
+		t.Errorf("prompt = %q, want %q", got, moveQuestion)
+	}
+}
+
 // Watching a local run, :merge opens the commands that merge the local
 // branch by hand, with no gh, origin or push.
 func TestMergeALocalRunWatchShowsTheHandCommands(t *testing.T) {

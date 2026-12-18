@@ -99,6 +99,41 @@ func TestALocalRunPublishesWithNoRemote(t *testing.T) {
 	})
 }
 
+// A local push that cannot save run.json fails, changes nothing on disk, and
+// logs no publish event.
+func TestALocalPushThatCannotSaveFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		l, err := newLoop(d, w.state(d), w.deps())
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.ReadFile(d.File("run.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		publishedBefore := len(eventsOf(t, d, KindPublish))
+		if err := os.Chmod(d.Path, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(d.Path, 0o700) })
+		if err := l.push(t.Context(), sha("new head")); err == nil {
+			t.Fatal("push with an unwritable run directory returned nil")
+		}
+		after, err := os.ReadFile(d.File("run.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(after) != string(before) {
+			t.Error("run.json changed when the run directory could not be written")
+		}
+		if n := len(eventsOf(t, d, KindPublish)); n != publishedBefore {
+			t.Errorf("publish events = %d, want %d", n, publishedBefore)
+		}
+	})
+}
+
 // A local run's setup infos leave out the reason when there is none.
 func TestALocalSetupInfoWithoutWhy(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
