@@ -588,6 +588,17 @@ type fakeGH struct {
 	// checksFor gives the checks on a commit, given how long ago it was
 	// pushed; nil means none.
 	checksFor func(sha string, since time.Duration) []review.CheckRun
+	// attempts is each workflow run's attempt, by its ID; a run not in it is
+	// at attempt 1. A request that succeeds adds 1.
+	attempts map[int64]int
+	// reruns lists every RerunFailed call, in order, failed ones included;
+	// rerunAt is when the last request that succeeded was made, by run ID.
+	reruns  []int64
+	rerunAt map[int64]time.Time
+	// rerunErr fails RerunFailed, which then changes nothing but reruns;
+	// attemptErr fails RunAttempt.
+	rerunErr   error
+	attemptErr error
 	// method is MergeMethod's answer; "" is squash. methodErr fails it.
 	method    string
 	methodErr error
@@ -746,6 +757,125 @@ func (g *fakeGH) Checks(_ context.Context, n int) ([]review.CheckRun, error) {
 		return nil, nil
 	}
 	return g.checksFor(head, time.Since(at)), nil
+}
+
+func (g *fakeGH) RunAttempt(_ context.Context, id int64) (int, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.attemptErr != nil {
+		return 0, g.attemptErr
+	}
+	if n := g.attempts[id]; n > 0 {
+		return n, nil
+	}
+	return 1, nil
+}
+
+func (g *fakeGH) RerunFailed(_ context.Context, id int64) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.reruns = append(g.reruns, id)
+	if g.rerunErr != nil {
+		return g.rerunErr
+	}
+	if g.attempts == nil {
+		g.attempts = map[int64]int{}
+	}
+	if g.rerunAt == nil {
+		g.rerunAt = map[int64]time.Time{}
+	}
+	n := g.attempts[id]
+	if n < 1 {
+		n = 1
+	}
+	g.attempts[id] = n + 1
+	g.rerunAt[id] = time.Now()
+	return nil
+}
+
+// rerunCalls returns the calls of RerunFailed so far.
+func (g *fakeGH) rerunCalls() []int64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]int64(nil), g.reruns...)
+}
+
+// rerunAge returns how long ago the last RerunFailed call that succeeded was
+// made for id, and whether there was one.
+func (g *fakeGH) rerunAge(id int64) (time.Duration, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	at, ok := g.rerunAt[id]
+	if !ok {
+		return 0, false
+	}
+	return time.Since(at), true
+}
+
+func TestFakeGHRunAttemptAndRerunFailed(t *testing.T) {
+	ctx := context.Background()
+	g := &fakeGH{}
+	if n, err := g.RunAttempt(ctx, 7); err != nil || n != 1 {
+		t.Fatalf("before any rerun: %d, %v; want 1, nil", n, err)
+	}
+	if calls := g.rerunCalls(); len(calls) != 0 {
+		t.Fatalf("reruns: %v; want none", calls)
+	}
+	if _, ok := g.rerunAge(7); ok {
+		t.Fatal("rerunAge reported a rerun before any request")
+	}
+
+	g.rerunErr = fmt.Errorf("cannot rerun")
+	if err := g.RerunFailed(ctx, 7); err == nil || err.Error() != "cannot rerun" {
+		t.Fatalf("failed rerun: %v", err)
+	}
+	if n, err := g.RunAttempt(ctx, 7); err != nil || n != 1 {
+		t.Fatalf("after a failed rerun: %d, %v; want 1, nil", n, err)
+	}
+	if _, ok := g.rerunAge(7); ok {
+		t.Fatal("rerunAge reported a rerun after a failed request")
+	}
+	if calls := g.rerunCalls(); len(calls) != 1 || calls[0] != 7 {
+		t.Fatalf("reruns after a failed request: %v; want [7]", calls)
+	}
+
+	g.rerunErr = nil
+	if err := g.RerunFailed(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := g.RunAttempt(ctx, 7); err != nil || n != 2 {
+		t.Fatalf("after one successful rerun: %d, %v; want 2, nil", n, err)
+	}
+	if age, ok := g.rerunAge(7); !ok || age < 0 {
+		t.Fatalf("rerunAge after a successful request: %v, %v", age, ok)
+	}
+	if err := g.RerunFailed(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := g.RunAttempt(ctx, 7); err != nil || n != 3 {
+		t.Fatalf("after two successful reruns: %d, %v; want 3, nil", n, err)
+	}
+	calls := g.rerunCalls()
+	if len(calls) != 3 {
+		t.Fatalf("reruns: %v; want three", calls)
+	}
+	calls[0] = 99
+	if again := g.rerunCalls(); again[0] != 7 {
+		t.Fatalf("rerunCalls did not return a copy: %v", again)
+	}
+
+	g.attemptErr = fmt.Errorf("attempt failed")
+	if _, err := g.RunAttempt(ctx, 7); err == nil || err.Error() != "attempt failed" {
+		t.Fatalf("failed attempt: %v", err)
+	}
+
+	g.mu.Lock()
+	g.attemptErr = nil
+	g.rerunAt[8] = time.Now().Add(-time.Hour)
+	g.mu.Unlock()
+	if age, ok := g.rerunAge(8); !ok || age < time.Hour {
+		t.Fatalf("rerunAge for an hour-old rerun: %v, %v", age, ok)
+	}
 }
 
 func (g *fakeGH) MergeMethod(context.Context) (string, error) {

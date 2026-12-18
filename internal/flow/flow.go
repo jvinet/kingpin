@@ -98,6 +98,12 @@ type GitHub interface {
 	Comments(ctx context.Context, n int) ([]github.Comment, error)
 	Comment(ctx context.Context, n int, body string) (github.Comment, error)
 	Checks(ctx context.Context, n int) ([]review.CheckRun, error)
+	// RunAttempt returns the attempt of a GitHub Actions workflow run: 1 for
+	// its first run, and one more each time it is run again.
+	RunAttempt(ctx context.Context, runID int64) (int, error)
+	// RerunFailed asks GitHub to run a workflow run's failed jobs again, on
+	// the same commit.
+	RerunFailed(ctx context.Context, runID int64) error
 	MergeMethod(ctx context.Context) (string, error)
 	Merge(ctx context.Context, n int, method, head string, deleteBranch bool) error
 }
