@@ -465,8 +465,9 @@ first, as `kingpin cancel` does, so it never touches a run that a loop is runnin
 and no loop starts on a run while it goes. Then it does what `cancel` does with no
 loop running: it stops the worker that a loop which died left running, and removes
 the worktree, and a ship run's local branch, unless something in them is
-uncommitted or unpushed. A run whose worktree stays is kept, and not ended, for
-`kingpin resume`: it is the record of that work. A worktree that several runs name
+uncommitted or unpushed. A local run's branch stays, because it holds the work
+(see [Without a remote](#without-a-remote)). A run whose worktree stays is kept,
+and not ended, for `kingpin resume`: it is the record of that work. A worktree that several runs name
 is the newest one's, and so is a PR, so prune leaves the worktree and the PR of a
 run that a newer run names as they are, and gives no `gh pr close` command.
 
@@ -812,9 +813,11 @@ case it leaves the worktree and says why. Unpushed counts the commits that are n
 on origin's branch, or, before the branch's first push, those past origin's base
 branch: origin has the base's own history. With a ship run's worktree goes its local
 branch, which then holds nothing that origin lacks; left behind, it would only make
-the next run of the issue take the name `<branch>-2`. A review run's branch is the
-PR's, and may have been there before the run, so it stays. Origin's branch and the
-PR always stay: a person may cancel a run to finish its PR by hand. After a cancel,
+the next run of the issue take the name `<branch>-2`. A local run's branch stays,
+because it holds the work (see [Without a remote](#without-a-remote)). A review
+run's branch is the PR's, and may have been there before the run, so it stays.
+Origin's branch and the PR always stay: a person may cancel a run to finish its PR
+by hand. After a cancel,
 kingpin says how to close a ship run's PR: with
 `gh pr close <url> --delete-branch` once no worktree holds the branch, and with
 `gh pr close <url>` while one does, since gh could not delete a branch that a
@@ -2150,6 +2153,15 @@ the turn and both commits, for example
 not a stop, because kingpin cannot tell whether a worker or the person moved it.
 A read that fails is skipped. A takeover is not checked, because a person
 drives it.
+
+At the end, at a cancel and in `kingpin prune`, kingpin removes a local run's
+worktree when it has nothing uncommitted. It never deletes the branch, and asks
+origin nothing: the note is `removed the worktree <path>; the branch <branch>
+holds the work, and stays`. A worktree with uncommitted changes stays, with the
+changes named. The cancel note, and prune's note for an ended run, give
+`git branch -D <branch>`, with `git worktree remove --force <path>` first while
+the worktree stays. A merged run gets no note. `kingpin prune` deletes the run's
+directory, and with it the description and the comments. The branch stays.
 
 ### Reviewing an existing PR: `kingpin review <pr>`
 

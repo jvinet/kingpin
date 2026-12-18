@@ -438,8 +438,8 @@ func (l *Loop) finish(ctx context.Context, err error) error {
 }
 
 // end ends the run, and removes its worktree and a ship run's local branch
-// unless something in them is uncommitted or unpushed. After a cancel, it
-// says how to close a ship run's PR.
+// unless something in them is uncommitted or unpushed. A local run's branch
+// always stays. After a cancel, it says how to close a ship run's PR.
 func (l *Loop) end(ctx context.Context, e *End) {
 	why := RemoveWorktreeIfDone(ctx, l.st, l.deps)
 	l.mu.Lock()
@@ -460,9 +460,10 @@ func (l *Loop) end(ctx context.Context, e *End) {
 // RemoveWorktreeIfDone removes an ended run's worktree when nothing in it is
 // uncommitted or unpushed, and with it a ship run's local branch, which then
 // holds nothing that origin lacks: left behind, it only makes the next run of
-// the issue take the name <branch>-2. A review run's branch is the PR's, and
-// may have been there before the run, so it stays. Origin's branch and the PR
-// always stay. It says what it did, and why anything stays.
+// the issue take the name <branch>-2. A local run's branch is the work, so it
+// stays. A review run's branch is the PR's, and may have been there before
+// the run, so it stays. Origin's branch and the PR always stay. It says what
+// it did, and why anything stays.
 func RemoveWorktreeIfDone(ctx context.Context, st *run.State, d Deps) string {
 	if st.Worktree == "" {
 		return "the run has no worktree"
@@ -472,6 +473,12 @@ func RemoveWorktreeIfDone(ctx context.Context, st *run.State, d Deps) string {
 	}
 	if why := WhyWorktreeStays(ctx, st, d); why != "" {
 		return fmt.Sprintf("kept the worktree %s: %s", st.Worktree, why)
+	}
+	if st.Local() {
+		if err := d.RemoveWorktree(ctx, st.Repo, st.Worktree); err != nil {
+			return fmt.Sprintf("kept the worktree %s: removing it failed: %v", st.Worktree, err)
+		}
+		return fmt.Sprintf("removed the worktree %s; the branch %s holds the work, and stays", st.Worktree, st.Branch)
 	}
 	// The commit those checks were made on: the branch is deleted only while
 	// it is still there.
@@ -493,7 +500,9 @@ func RemoveWorktreeIfDone(ctx context.Context, st *run.State, d Deps) string {
 
 // WhyWorktreeStays says why RemoveWorktreeIfDone would keep a run's worktree,
 // which is there: something in it is uncommitted or unpushed, or git could
-// not tell. It is "" when the worktree would go. It changes nothing.
+// not tell. A local run checks only for uncommitted changes: its branch holds
+// the work, so nothing asks origin whether it is pushed. It is "" when the
+// worktree would go. It changes nothing.
 func WhyWorktreeStays(ctx context.Context, st *run.State, d Deps) string {
 	g := d.Git(st.Worktree)
 	porcelain, err := g.Status(ctx)
@@ -502,6 +511,9 @@ func WhyWorktreeStays(ctx context.Context, st *run.State, d Deps) string {
 	}
 	if porcelain != "" {
 		return "it has uncommitted changes:\n" + porcelain
+	}
+	if st.Local() {
+		return ""
 	}
 	n, err := g.Unpushed(ctx, st.Branch, st.Base)
 	if err != nil {
@@ -515,16 +527,30 @@ func WhyWorktreeStays(ctx context.Context, st *run.State, d Deps) string {
 
 // ClosePRNote tells a person how to close the PR of a ship run they
 // canceled, or how to delete the branch on origin of a ship run with no pull
-// request. kingpin leaves it there, since a person may cancel a run to finish
-// it by hand. A review run's PR or branch was there before the run, so it
-// gets no note; neither does a branch run with nothing on origin, nor one
-// that recorded its merge, even when its branch is still on origin: the
-// merge's own message named the command that deletes it then. Call it after
-// RemoveWorktreeIfDone: while the worktree stays, so does the branch checked
-// out in it, which gh pr close --delete-branch would fail to delete.
+// request. A local run's branch holds the work and always stays, so its note
+// gives the commands that delete the worktree and the branch, and a merged
+// local run gets no note. kingpin leaves the branch there, since a person may
+// cancel a run to finish it by hand. A review run's PR or branch was there
+// before the run, so it gets no note; neither does a branch run with nothing
+// on origin, nor one that recorded its merge, even when its branch is still
+// on origin: the merge's own message named the command that deletes it then.
+// Call it after RemoveWorktreeIfDone: while the worktree stays, so does the
+// branch checked out in it, which gh pr close --delete-branch would fail to
+// delete.
 func ClosePRNote(st *run.State) string {
 	if st.Kind == run.KindReview {
 		return ""
+	}
+	if st.Local() {
+		if st.Merged != nil {
+			return ""
+		}
+		if st.Worktree != "" {
+			if _, err := os.Stat(st.Worktree); err == nil {
+				return fmt.Sprintf("the branch %s holds the work, and stays, checked out in the worktree %s; to delete both: git worktree remove --force %s && git branch -D %s", st.Branch, st.Worktree, st.Worktree, st.Branch)
+			}
+		}
+		return fmt.Sprintf("the branch %s holds the work, and stays; to delete it: git branch -D %s", st.Branch, st.Branch)
 	}
 	if st.NoPR() {
 		if st.Pushed == "" || st.Merged != nil {

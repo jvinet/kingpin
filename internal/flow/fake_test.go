@@ -33,15 +33,18 @@ func sha(s string) string {
 
 // fakeRepo is the run's worktree and its origin, in memory.
 type fakeRepo struct {
-	mu       sync.Mutex
-	base     string
-	commits  []git.Commit
-	dirty    string
-	branch   string
-	remote   map[string]string
-	pushedAt map[string]time.Time
-	pushes   int  // pushes that moved the remote
-	deleted  bool // the local branch was deleted
+	mu        sync.Mutex
+	base      string
+	commits   []git.Commit
+	dirty     string
+	statusErr error // when set, Status fails
+	branch    string
+	remote    map[string]string
+	pushedAt  map[string]time.Time
+	pushes    int  // pushes that moved the remote
+	deleted   bool // the local branch was deleted
+	// unpushedCalls counts every Unpushed call.
+	unpushedCalls int
 	// origin is where origin's base branch is, "" while it is at base; a
 	// fetch brings it into fetched, which origin/main then names.
 	origin, fetched string
@@ -592,6 +595,9 @@ func (r *fakeRepo) Branch(context.Context) (string, error) {
 func (r *fakeRepo) Status(context.Context) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.statusErr != nil {
+		return "", r.statusErr
+	}
 	return r.dirty, nil
 }
 
@@ -635,6 +641,7 @@ func (r *fakeRepo) Push(_ context.Context, branch string) error {
 func (r *fakeRepo) Unpushed(_ context.Context, branch, _ string) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.unpushedCalls++
 	n := 0
 	for i := len(r.commits) - 1; i >= 0 && r.commits[i].SHA != r.remote[branch]; i-- {
 		n++

@@ -280,10 +280,11 @@ func (p *pruner) one(r pruneRun) (pruned, error) {
 // end does for a run that has not ended what kingpin cancel does for one that
 // no loop runs: it stops the worker that a loop which died left behind, and
 // removes the run's worktree, and a ship run's local branch, unless something
-// in them is uncommitted or unpushed. keep is true when the worktree stays,
-// or the worker may still run in it: the run then stays too, for kingpin
-// resume, because it is the record of work that origin lacks. A worktree or
-// a PR that a newer run names is that run's, and stays as it is.
+// in them is uncommitted or unpushed. A local run's branch always stays. keep
+// is true when the worktree stays, or the worker may still run in it: the run
+// then stays too, for kingpin resume, because it is the record of work that
+// origin lacks. A worktree or a PR that a newer run names is that run's, and
+// stays as it is.
 func (p *pruner) end(r pruneRun) (notes []string, keep bool) {
 	st := r.st
 	if t := st.Turn; t != nil && !t.Finished && t.Proc != nil {
@@ -329,9 +330,12 @@ func (p *pruner) wouldEnd(r pruneRun) (notes []string, keep bool) {
 		if why := flow.WhyWorktreeStays(p.ctx, st, flow.Defaults(nil)); why != "" {
 			return append(notes, fmt.Sprintf("the worktree %s would stay: %s", st.Worktree, why), "the run would stay, for kingpin resume --run "+st.Handle()), true
 		}
-		if st.Kind == run.KindReview {
+		switch {
+		case st.Local():
+			notes = append(notes, fmt.Sprintf("the worktree %s would be removed; the branch %s holds the work, and stays", st.Worktree, st.Branch))
+		case st.Kind == run.KindReview:
 			notes = append(notes, fmt.Sprintf("the worktree %s would be removed", st.Worktree))
-		} else {
+		default:
 			notes = append(notes, fmt.Sprintf("the worktree %s and the local branch %s would be removed", st.Worktree, st.Branch))
 		}
 	}
@@ -339,7 +343,8 @@ func (p *pruner) wouldEnd(r pruneRun) (notes []string, keep bool) {
 }
 
 // endedWorktree notes the worktree that an ended run left, which stays as
-// the run's end left it: with work in it that origin lacks.
+// the run's end left it: with work in it that origin lacks. A local run's
+// branch always stays.
 func endedWorktree(r pruneRun) []string {
 	if wt := r.st.Worktree; wt != "" && r.wtHeir == nil && exists(wt) {
 		return []string{fmt.Sprintf("its worktree %s stays, as the run's end left it", wt)}

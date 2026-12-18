@@ -250,7 +250,9 @@ var pages = map[string]page{
 		usage:   []string{"[flags]"},
 		about: "Ends the run, and stops its running turn. Its worktree is removed unless " +
 			"something in it is uncommitted or unpushed, and a ship run's local branch " +
-			"with it. Origin's branch and the PR stay, and for a ship run it prints the " +
+			"with it. In a run with no remote the branch holds the work and always " +
+			"stays, and the note gives `git branch -D <branch>` for a person who wants " +
+			"it gone. Origin's branch and the PR stay, and for a ship run it prints the " +
 			"command that closes the PR, or, with no PR, the one that deletes the " +
 			"branch on origin. Leaving a run instead keeps all of it for kingpin " +
 			"resume.",
@@ -267,7 +269,9 @@ var pages = map[string]page{
 			"never one that a loop is running. First it does what kingpin cancel " +
 			"does: it stops the worker that a loop which died left running, and " +
 			"removes the worktree, and a ship run's local branch, unless something " +
-			"in them is uncommitted or unpushed. A run whose worktree stays is kept, " +
+			"in them is uncommitted or unpushed. In a run with no remote the branch " +
+			"holds the work and always stays, and the note gives `git branch -D <branch>` " +
+			"for a person who wants it gone. A run whose worktree stays is kept, " +
 			"for kingpin resume. A worktree or a PR that a newer run names is that " +
 			"run's, and stays as it is.\n\n" +
 			"No later run is given a deleted run's code.",

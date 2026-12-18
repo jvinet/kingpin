@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -465,8 +466,11 @@ func TestKillAtEveryPointLocal(t *testing.T) {
 				if !reflect.DeepEqual(w.completed, baseline.completed) {
 					t.Errorf("finished turns after a crash at %s = %v, baseline %v", crashed, w.completed, baseline.completed)
 				}
-				if w.removed != 0 {
-					t.Errorf("worktree removed %d times after a crash at %s; a local run keeps it", w.removed, crashed)
+				if w.removed != 1 {
+					t.Errorf("worktree removed %d times after a crash at %s; want 1", w.removed, crashed)
+				}
+				if w.repo.branchDeleted() {
+					t.Errorf("the branch was deleted after a crash at %s", crashed)
 				}
 				if published := publishedEvents(t, d); len(published) != len(w.repo.shas()) {
 					t.Errorf("published events after a crash at %s = %v for %d commits; want one per commit", crashed, published, len(w.repo.shas()))
@@ -832,4 +836,161 @@ func TestABranchRunDoesNotGuardItsBase(t *testing.T) {
 			t.Errorf("moved warnings = %v; want none", warnings)
 		}
 	})
+}
+
+// A local run's clean worktree goes at its end, and its branch stays.
+func TestALocalRunsWorktreeGoesAndItsBranchStays(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("%s: %s", st.Status, st.Reason)
+		}
+		if w.removed != 1 {
+			t.Errorf("worktree removed %d times; want 1", w.removed)
+		}
+		if w.repo.branchDeleted() {
+			t.Error("the local branch was deleted")
+		}
+		if w.repo.unpushedCalls != 0 || len(w.repo.remoteSHAs) != 0 {
+			t.Errorf("unpushedCalls=%d remoteSHAs=%v; want none", w.repo.unpushedCalls, w.repo.remoteSHAs)
+		}
+		want := fmt.Sprintf("removed the worktree %s; the branch kingpin/1-do-x holds the work, and stays", w.wt)
+		var infos []string
+		for _, e := range eventsOf(t, d, KindInfo) {
+			infos = append(infos, e.Text)
+		}
+		if !slices.Contains(infos, want) {
+			t.Errorf("info events = %v; want %q", infos, want)
+		}
+	})
+}
+
+// A local run keeps its worktree when it has uncommitted changes or cannot be
+// read or removed, and its clean worktree goes without asking about unpushed
+// commits.
+func TestWhyALocalWorktreeStays(t *testing.T) {
+	ctx := context.Background()
+	localState := func(w *world) *run.State {
+		st := &run.State{Kind: run.KindShip, Repo: "/repo", Worktree: w.wt, Branch: w.repo.branch, Base: "main"}
+		localRun(st)
+		return st
+	}
+	t.Run("clean compared with a branch run", func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.repo.commit("feat: x")
+		if err := os.MkdirAll(w.wt, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		local := localState(w)
+		if got := WhyWorktreeStays(ctx, local, w.deps()); got != "" {
+			t.Errorf("WhyWorktreeStays(local, clean) = %q; want empty", got)
+		}
+		if w.repo.unpushedCalls != 0 {
+			t.Errorf("unpushedCalls = %d for a local run; want 0", w.repo.unpushedCalls)
+		}
+		branch := &run.State{Kind: run.KindShip, Repo: "/repo", Worktree: w.wt, Branch: w.repo.branch, Base: "main"}
+		branchRun(branch)
+		if got := WhyWorktreeStays(ctx, branch, w.deps()); got != "1 commit(s) on it are not pushed" {
+			t.Errorf("WhyWorktreeStays(branch, clean) = %q; want 1 commit(s) on it are not pushed", got)
+		}
+	})
+	t.Run("dirty", func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		if err := os.MkdirAll(w.wt, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		st := localState(w)
+		w.repo.mu.Lock()
+		w.repo.dirty = " M a.go"
+		w.repo.mu.Unlock()
+		got := RemoveWorktreeIfDone(ctx, st, w.deps())
+		want := fmt.Sprintf("kept the worktree %s: it has uncommitted changes:\n M a.go", w.wt)
+		if got != want {
+			t.Errorf("RemoveWorktreeIfDone(dirty) = %q; want %q", got, want)
+		}
+		if _, err := os.Stat(w.wt); err != nil {
+			t.Errorf("the dirty worktree is gone: %v", err)
+		}
+		if w.repo.branchDeleted() {
+			t.Error("the branch was deleted")
+		}
+	})
+	t.Run("status error", func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		if err := os.MkdirAll(w.wt, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		st := localState(w)
+		w.repo.mu.Lock()
+		w.repo.statusErr = errors.New("boom")
+		w.repo.mu.Unlock()
+		got := RemoveWorktreeIfDone(ctx, st, w.deps())
+		if !strings.Contains(got, "git status failed") {
+			t.Errorf("RemoveWorktreeIfDone(status error) = %q; want git status failed", got)
+		}
+		if _, err := os.Stat(w.wt); err != nil {
+			t.Errorf("the worktree is gone after a status error: %v", err)
+		}
+		if w.repo.branchDeleted() {
+			t.Error("the branch was deleted")
+		}
+	})
+	t.Run("removing fails", func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		if err := os.MkdirAll(w.wt, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		st := localState(w)
+		deps := w.deps()
+		deps.RemoveWorktree = func(context.Context, string, string) error { return errors.New("remove boom") }
+		got := RemoveWorktreeIfDone(ctx, st, deps)
+		want := fmt.Sprintf("kept the worktree %s: removing it failed: remove boom", w.wt)
+		if got != want {
+			t.Errorf("RemoveWorktreeIfDone(remove failure) = %q; want %q", got, want)
+		}
+		if w.repo.branchDeleted() {
+			t.Error("the branch was deleted")
+		}
+		if w.repo.unpushedCalls != 0 {
+			t.Errorf("unpushedCalls = %d; want 0", w.repo.unpushedCalls)
+		}
+	})
+}
+
+// A local run's cancel note names the branch that holds the work and the
+// commands that delete it; a merged run gets none, and a branch run keeps its
+// origin note.
+func TestALocalRunsCancelNote(t *testing.T) {
+	local := func(worktree string, merged bool) *run.State {
+		st := &run.State{Kind: run.KindShip, Branch: "kingpin/x", Worktree: worktree}
+		localRun(st)
+		if merged {
+			st.Merged = &run.Merge{Base: "main", Commit: "abc"}
+		}
+		return st
+	}
+	wt := t.TempDir()
+	if got := ClosePRNote(local(wt, true)); got != "" {
+		t.Errorf("ClosePRNote(merged local) = %q; want empty", got)
+	}
+	if got, want := ClosePRNote(local(wt, false)), fmt.Sprintf("the branch kingpin/x holds the work, and stays, checked out in the worktree %s; to delete both: git worktree remove --force %s && git branch -D kingpin/x", wt, wt); got != want {
+		t.Errorf("ClosePRNote(local, worktree exists) = %q; want %q", got, want)
+	}
+	gone := filepath.Join(t.TempDir(), "gone")
+	if got, want := ClosePRNote(local(gone, false)), "the branch kingpin/x holds the work, and stays; to delete it: git branch -D kingpin/x"; got != want {
+		t.Errorf("ClosePRNote(local, worktree gone) = %q; want %q", got, want)
+	}
+	branch := &run.State{Kind: run.KindShip, Branch: "kingpin/x", Pushed: "abc", Worktree: gone}
+	branchRun(branch)
+	if got, want := ClosePRNote(branch), "the branch kingpin/x stays on origin; to delete it: git push origin --delete kingpin/x"; got != want {
+		t.Errorf("ClosePRNote(branch) = %q; want %q", got, want)
+	}
 }
