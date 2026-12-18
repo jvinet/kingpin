@@ -14,6 +14,7 @@ import (
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/review"
+	"github.com/jvinet/kingpin/internal/run"
 )
 
 // dismissApp is the foreground view of a run that stopped on a rejected fix,
@@ -158,6 +159,18 @@ func TestDismissRefuses(t *testing.T) {
 			t.Errorf("%s: %q, want %q", name, msg, want)
 		}
 	}
+	fOnly := newFixture(t).rejected()
+	fOnly.st.Rejected.Items = []run.Rejection{{Item: "ci", Reason: "a flaky test"}}
+	fOnly.save()
+	aOnly := New(Options{Dir: fOnly.dir, Foreground: true, Dismiss: func([]string) (string, error) {
+		calls++
+		return "", nil
+	}})
+	aOnly.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	aOnly.Update(loopDoneMsg{})
+	if msg := colon(aOnly, "dismiss"); !strings.Contains(msg, "rejected no finding of round 1's review, only ci") {
+		t.Errorf(":dismiss with no rejected finding: %q", msg)
+	}
 	watch := newFixture(t).rejected().app(false, 120, 40)
 	if msg := colon(watch, "dismiss R1-F1"); msg != "a dismissal needs a loop to run it: kingpin resume --run K7QX --dismiss R1-F1" || watch.modal.Active() {
 		t.Errorf("watching: %q, modal %v", msg, watch.modal.Active())
@@ -231,5 +244,52 @@ func TestCutAt(t *testing.T) {
 		if got := cutAt(c.in, c.n); got != c.want {
 			t.Errorf("cutAt(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
 		}
+	}
+}
+
+// A dismissal says what messages it carries to the lead's next turn.
+func TestDismissSaysWhatItCarries(t *testing.T) {
+	f := newFixture(t).rejected()
+	a, calls := dismissApp(t, f, nil)
+	a.Update(loopDoneMsg{})
+	message(a, "use the fixture")
+	colon(a, "dismiss R1-F1")
+	cmd := update(a, keyMsg("y"))
+	if cmd == nil || len(*calls) != 0 {
+		t.Fatalf("yes: command %v, calls %v", cmd != nil, *calls)
+	}
+	if want := "Dismissing R1-F1, with 1 message for the lead…"; a.flash != want {
+		t.Errorf("flash = %q, want %q", a.flash, want)
+	}
+}
+
+// A dismissal with no finding ID in its event is labeled dismissed.
+func TestADismissalWithNoIDIsLabeledDismissed(t *testing.T) {
+	f := newFixture(t).rejected()
+	f.log(harness.Event{Kind: flow.KindDismissed, Text: "a person dismissed findings"})
+	a := f.app(true, 120, 40)
+	lines := navText(a)
+	at := slices.IndexFunc(lines, func(l string) bool {
+		trimmed := strings.TrimRight(l, " ")
+		return strings.TrimSpace(trimmed) == "dismissed" || strings.HasSuffix(trimmed, " dismissed")
+	})
+	if at < 0 {
+		t.Fatalf("no timeline line is labeled dismissed:\n%s", strings.Join(lines, "\n"))
+	}
+	for _, l := range lines[at+1:] {
+		if strings.Contains(l, "stopped:") {
+			t.Errorf("a stopped line follows the dismissal: %q", l)
+		}
+	}
+	found := false
+	for _, g := range a.tl.groups {
+		for _, r := range g.rows {
+			if r.turn == 0 && a.tl.stretchLabel(r) == "dismissed" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Error("no stretch label is exactly dismissed")
 	}
 }

@@ -296,3 +296,27 @@ func TestTheViewDismissesOnlyWhenNoLoopRuns(t *testing.T) {
 		}
 	}
 }
+
+// A dismissal whose run cannot be read names the error and starts no loop.
+func TestTheViewDismissReportsAnUnreadableRun(t *testing.T) {
+	newEnv(t)
+	t.Setenv("FAKE_REJECT", "1")
+	dir, st, code, out := shipLocalIssue(t)
+	if code != 1 {
+		t.Fatalf("ship: exit %d:\n%s", code, out)
+	}
+	if err := os.WriteFile(dir.File("run.json"), []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fg := &foreground{ctx: t.Context(), dir: dir, deps: loopDeps(&github.Client{Slug: st.Slug}, nil), ui: make(loopReturns, 1)}
+	said, err := fg.dismiss([]string{"R1-F1"})
+	if err == nil {
+		t.Fatal("dismiss with an unreadable run.json returned nil")
+	}
+	if said != "" {
+		t.Errorf("said = %q, want empty", said)
+	}
+	if fg.running {
+		t.Error("a refused dismissal started a loop")
+	}
+}

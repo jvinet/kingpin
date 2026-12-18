@@ -615,7 +615,7 @@ func TestACheckThatIsNotAnActionsJobStops(t *testing.T) {
 		if calls := w.gh.rerunCalls(); len(calls) != 0 {
 			t.Errorf("rerunCalls = %v, want none", calls)
 		}
-		if comment := commentContaining(w, "kind=check-fix-t"); !strings.Contains(comment, "kingpin did not run the rejected checks again") {
+		if comment := commentContaining(w, "kind=check-fix-t"); !strings.Contains(comment, "kingpin did not run the rejected checks again: kingpin runs only the GitHub Actions jobs of") {
 			t.Errorf("the check fix comment lacks the rerun refusal:\n%s", comment)
 		}
 		before := len(w.prompts[profile.Lead])

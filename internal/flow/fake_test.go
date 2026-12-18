@@ -619,6 +619,8 @@ type fakeGH struct {
 	onRead func(c *github.PR)
 	// prErr makes PR fail.
 	prErr error
+	// commentErr makes Comment fail, recording nothing.
+	commentErr error
 }
 
 // mergeCall is one call of Merge.
@@ -736,6 +738,9 @@ func (g *fakeGH) Comments(context.Context, int) ([]github.Comment, error) {
 func (g *fakeGH) Comment(_ context.Context, n int, body string) (github.Comment, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.commentErr != nil {
+		return github.Comment{}, g.commentErr
+	}
 	id := int64(len(g.comments) + 1)
 	c := github.Comment{ID: id, URL: fmt.Sprintf("https://github.com/o/r/pull/%d#issuecomment-%d", n, id), Body: body}
 	g.comments = append(g.comments, c)
@@ -894,6 +899,22 @@ func TestFakeGHRunAttemptAndRerunFailed(t *testing.T) {
 	g.mu.Unlock()
 	if age, ok := g.rerunAge(8); !ok || age < time.Hour {
 		t.Fatalf("rerunAge for an hour-old rerun: %v, %v", age, ok)
+	}
+}
+
+func TestFakeGHCommentErrorRecordsNothing(t *testing.T) {
+	ctx := context.Background()
+	g := &fakeGH{}
+	if _, err := g.Comment(ctx, 7, "first"); err != nil {
+		t.Fatal(err)
+	}
+	g.commentErr = fmt.Errorf("cannot comment")
+	if _, err := g.Comment(ctx, 7, "second"); err == nil || err.Error() != "cannot comment" {
+		t.Fatalf("failed comment: %v", err)
+	}
+	cs, err := g.Comments(ctx, 7)
+	if err != nil || len(cs) != 1 || cs[0].Body != "first" {
+		t.Fatalf("comments = %+v, %v; want only the first", cs, err)
 	}
 }
 

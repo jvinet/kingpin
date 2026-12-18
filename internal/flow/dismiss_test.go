@@ -1,6 +1,7 @@
 package flow
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -532,6 +533,7 @@ func TestAnUnreadableEarlierReviewIsSkippedWithAWarning(t *testing.T) {
 		{ID: "R2-F2", Severity: "med", Path: "b.go", Line: 5, What: "y", Previous: "R5-F1"},
 		{ID: "R2-F3", Severity: "med", Path: "c.go", Line: 7, What: "z", Previous: "nonsense"},
 		{ID: "R2-F4", Severity: "med", Path: "d.go", Line: 9, What: "w", Previous: "r1-f1"},
+		{ID: "R2-F5", Severity: "med", Path: "e.go", Line: 11, What: "v", Previous: "R0-F1"},
 	}}
 	l.inheritDismissals(rev, 2)
 	for _, f := range rev.Findings {
@@ -571,4 +573,148 @@ func TestFixPromptNamesAReListedDismissedFinding(t *testing.T) {
 	if !strings.Contains(p, "- R2-F2 [med]") {
 		t.Errorf("the fix prompt lacks the blocking R2-F2:\n%s", p)
 	}
+}
+
+func TestDismissWithAPromptSetThatDoesNotLoadChangesNothing(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if _, err := profile.LoadPromptSet("no-such-prompt-set"); err == nil {
+		t.Fatal("no-such-prompt-set loaded")
+	}
+	w := newWorld(t)
+	d := w.newRun(func(st *run.State) {
+		st.Step, st.Round, st.Status = StepFix, 1, run.Stopped
+		st.Rejected = &run.Rejected{Round: 1, Turn: 4, Items: []run.Rejection{{Item: "R1-F1", Reason: "r1"}}}
+	})
+	rev := &review.Reviewed{Status: "reviewed", Findings: []review.Finding{
+		{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 3, What: "x"},
+	}}
+	if err := d.WriteJSON(filepath.Join(d.RoundDir(1), "findings.json"), rev); err != nil {
+		t.Fatal(err)
+	}
+	st := w.state(d)
+	st.Prompts = "no-such-prompt-set"
+	runBefore, err := os.ReadFile(d.File("run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	findBefore, err := os.ReadFile(filepath.Join(d.RoundDir(1), "findings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Dismiss(d, st, w.deps(), []string{"R1-F1"}); err == nil {
+		t.Fatal("Dismiss with an unknown prompt set returned nil")
+	}
+	runAfter, err := os.ReadFile(d.File("run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	findAfter, err := os.ReadFile(filepath.Join(d.RoundDir(1), "findings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(runAfter) != string(runBefore) {
+		t.Errorf("run.json changed when the prompt set did not load")
+	}
+	if string(findAfter) != string(findBefore) {
+		t.Errorf("findings.json changed when the prompt set did not load")
+	}
+}
+
+func TestDismissWithAnUnwritableRoundChangesNoRun(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write into a read-only directory")
+	}
+	w := newWorld(t)
+	d := w.newRun(func(st *run.State) {
+		st.Step, st.Round, st.Status = StepFix, 1, run.Stopped
+		st.Rejected = &run.Rejected{Round: 1, Turn: 4, Items: []run.Rejection{{Item: "R1-F1", Reason: "r1"}}}
+	})
+	rev := &review.Reviewed{Status: "reviewed", Findings: []review.Finding{
+		{ID: "R1-F1", Severity: "med", Path: "a.go", Line: 3, What: "x"},
+	}}
+	if err := d.WriteJSON(filepath.Join(d.RoundDir(1), "findings.json"), rev); err != nil {
+		t.Fatal(err)
+	}
+	st := w.state(d)
+	runBefore, err := os.ReadFile(d.File("run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(d.RoundDir(1), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(d.RoundDir(1), 0o700) })
+	if _, err := Dismiss(d, st, w.deps(), []string{"R1-F1"}); err == nil {
+		t.Fatal("Dismiss with an unwritable round returned nil")
+	}
+	runAfter, err := os.ReadFile(d.File("run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(runAfter) != string(runBefore) {
+		t.Errorf("run.json changed when findings.json could not be written")
+	}
+	after, err := d.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Step != st.Step || after.Rejected == nil {
+		t.Errorf("after refusal: Step %q, Rejected %+v; want step %q and the rejection kept", after.Step, after.Rejected, st.Step)
+	}
+}
+
+func TestADismissalWhoseCommentFailsIsPostedOnResume(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{1: {
+			{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"},
+		}}
+		rejected := false
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && !rejected && strings.Contains(prompt, "Step: fix the review's findings") {
+				rejected = true
+				return reply("The finding is wrong.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{
+					{Item: "R1-F1", Rejected: "the map is made on line 2"},
+				}}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || st.Rejected == nil {
+			t.Fatalf("before dismissal: %s %+v: %s", st.Status, st.Rejected, st.Reason)
+		}
+		if _, err := Dismiss(d, st, w.deps(), []string{"R1-F1"}); err != nil {
+			t.Fatal(err)
+		}
+		w.gh.mu.Lock()
+		w.gh.commentErr = errors.New("comment failed")
+		w.gh.mu.Unlock()
+		st = mustLoop(t, w, d)
+		if st.Status == run.Ended {
+			t.Fatalf("the run ended ready though the dismissal comment failed: %s", st.Reason)
+		}
+		if st.Dismissal == nil || st.Step != StepReview {
+			t.Errorf("after failed comment: Dismissal %+v, Step %q; want kept at review", st.Dismissal, st.Step)
+		}
+		w.gh.mu.Lock()
+		w.gh.commentErr = nil
+		w.gh.mu.Unlock()
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Dismissal != nil {
+			t.Fatalf("after resume: %s ready=%v Dismissal=%+v: %s", st.Status, st.Ready, st.Dismissal, st.Reason)
+		}
+		w.gh.mu.Lock()
+		n := 0
+		for _, c := range w.gh.comments {
+			if strings.Contains(c.Body, "a person dismissed findings of round 1's review") {
+				n++
+			}
+		}
+		w.gh.mu.Unlock()
+		if n != 1 {
+			t.Errorf("%d comments hold the dismissal, want 1", n)
+		}
+	})
 }
