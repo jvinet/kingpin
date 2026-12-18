@@ -422,14 +422,19 @@ func (l *Loop) localReopenable(ctx context.Context) error {
 			st.Branch, short(st.Reviewed), st.Round, st.Branch, st.Reviewed)
 	}
 	if at != st.Reviewed {
-		advice := fmt.Sprintf("git branch -f %s %s puts it back", st.Branch, st.Reviewed)
-		if _, err := os.Stat(st.Worktree); err == nil {
-			advice = fmt.Sprintf("git -C %s reset --keep %s puts it back", st.Worktree, st.Reviewed)
-		}
 		return fmt.Errorf("the branch %s is at %s, and round %d's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then %s",
-			st.Branch, short(at), st.Round, short(st.Reviewed), advice)
+			st.Branch, short(at), st.Round, short(st.Reviewed), localBranchBack(st))
 	}
 	return nil
+}
+
+// localBranchBack returns the advice that puts a local run's branch back at
+// the commit its review read.
+func localBranchBack(st *run.State) string {
+	if _, err := os.Stat(st.Worktree); err == nil {
+		return fmt.Sprintf("git -C %s reset --keep %s puts it back", st.Worktree, st.Reviewed)
+	}
+	return fmt.Sprintf("git branch -f %s %s puts it back", st.Branch, st.Reviewed)
 }
 
 // pickedIn returns the findings of a review that a person picked to fix and

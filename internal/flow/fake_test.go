@@ -110,9 +110,11 @@ type fakeRepo struct {
 	lacking       string
 	branchFetches int
 	// parents records the parents each commit made by CommitTree has, and
-	// commitTrees records each CommitTree call; commitTreeErr makes it fail.
+	// commitTrees records each CommitTree call; onCommitTree runs first,
+	// outside the lock, as a hook after the call; commitTreeErr makes it fail.
 	parents       map[string][]string
 	commitTrees   []commitTreeCall
+	onCommitTree  func()
 	commitTreeErr error
 	// remoteSHAs records each RemoteSHA call; remoteSHAErr makes it fail.
 	remoteSHAs   []string
@@ -464,10 +466,16 @@ func (r *fakeRepo) RemoteSHA(_ context.Context, branch string) (string, error) {
 // CommitTree records a merge commit made from tree with parents.
 func (r *fakeRepo) CommitTree(_ context.Context, tree, message string, parents ...string) (string, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	c := sha("commit " + tree + " " + strings.Join(parents, " "))
 	ps := append([]string(nil), parents...)
 	r.commitTrees = append(r.commitTrees, commitTreeCall{tree: tree, msg: message, parents: ps})
+	hook := r.onCommitTree
+	r.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.commitTreeErr != nil {
 		return "", r.commitTreeErr
 	}

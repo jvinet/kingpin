@@ -1214,6 +1214,31 @@ branch run from `run.json`'s `merged` alone, without git or gh. In `kingpin
 watch`, `:merge` opens the commands that merge the branch by hand in the primary
 checkout, with the reviewed commit, and records nothing.
 
+A run with no remote merges into the local base branch, and pushes nothing. It
+checks, in order: `refs/heads/<base>` names a commit, and whether it already
+holds the reviewed commit, in which case kingpin records the merge as found, as
+for a branch run; the run's branch is still at the reviewed commit, and a refusal
+gives the command that puts it back, as a reopen's does; and
+`git merge-tree --write-tree` says the reviewed commit merges cleanly into the
+base, while a conflict names `:fix`. The merge commit is made as a branch run's
+is, with the base's tip as its first parent. Then kingpin moves the base to it.
+When a worktree has the base checked out, often the primary checkout, kingpin
+reads the base again, refuses when it moved, either way, and runs
+`git merge --ff-only <merge>` in that worktree, so its files follow: git refuses
+when an uncommitted or untracked file there is in the way, and keeps one that is
+not. Otherwise kingpin runs `git branch -f <base> refs/heads/<base>`, which moves
+nothing but fails while a worktree uses the base, as one does during a rebase or
+a bisect, when `git worktree list` shows it detached; then
+`git update-ref refs/heads/<base> <merge> <old tip>`, which refuses when the base
+moved since kingpin read it. A refusal moves no branch, and `:merge` again merges
+onto the base as it is then. kingpin then deletes the run's branch at the
+reviewed commit; a failure is a warning that gives `git branch -D <branch>`. The
+run records the merge with method `merge`. A kill after the merge commit is made
+leaves the run unmerged; a kill after the base moved lands on the found path,
+which gives `git branch -D <branch>` while the branch is still there. In
+`kingpin watch`, `:merge` opens `git checkout <base> && git merge --no-ff
+<Reviewed>`, to run in the primary checkout.
+
 The test for a base that moves at the push writes a `pre-receive` hook that runs
 `env -u GIT_QUARANTINE_PATH git update-ref refs/heads/main refs/heads/moved`.
 Measured on git 2.56.1, plain `git update-ref` inside a `pre-receive` hook fails
@@ -2177,7 +2202,9 @@ the worktree stays. A merged run gets no note. `kingpin prune` deletes the run's
 directory, and with it the description and the comments. The branch stays.
 
 A person reopens a run that ended ready from its branch in this repository (see
-[Reopening a run after a ready verdict](#reopening-a-run-after-a-ready-verdict)).
+[Reopening a run after a ready verdict](#reopening-a-run-after-a-ready-verdict)),
+and merges it into its local base branch (see [Merging after a ready
+verdict](#merging-after-a-ready-verdict)).
 
 ### Reviewing an existing PR: `kingpin review <pr>`
 

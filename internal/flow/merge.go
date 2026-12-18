@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jvinet/kingpin/internal/git"
 	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/run"
@@ -19,6 +20,12 @@ func CanMerge(st *run.State) string {
 	switch {
 	case st.Merged != nil && st.PR != nil:
 		return fmt.Sprintf("run %s's PR is merged: %s", st.Handle(), st.PR.URL)
+	case st.Merged != nil && st.Local():
+		as := ""
+		if st.Merged.Commit != "" {
+			as = ", as " + short(st.Merged.Commit)
+		}
+		return fmt.Sprintf("run %s is merged: %s went into %s%s", st.Handle(), st.Branch, st.Merged.Base, as)
 	case st.Merged != nil:
 		as := ""
 		if st.Merged.Commit != "" {
@@ -38,6 +45,9 @@ func CanMerge(st *run.State) string {
 	case st.PR == nil && !st.NoPR():
 		return fmt.Sprintf("run %s has no pull request", st.Handle())
 	case st.Reviewed == "":
+		if st.Local() {
+			return fmt.Sprintf("run %s does not record the commit its last review read, so kingpin cannot tell that the branch %s is still that commit", st.Handle(), st.Branch)
+		}
 		if st.NoPR() {
 			return fmt.Sprintf("run %s does not record the commit its last review read, so kingpin cannot tell that origin's %s is still that commit", st.Handle(), st.Branch)
 		}
@@ -68,6 +78,9 @@ func Merge(ctx context.Context, dir *run.Dir, st *run.State, deps Deps) (string,
 }
 
 func (l *Loop) merge(ctx context.Context) (string, error) {
+	if l.st.Local() {
+		return l.mergeLocal(ctx)
+	}
 	if l.st.NoPR() {
 		return l.mergeBranch(ctx)
 	}
@@ -110,6 +123,150 @@ func (l *Loop) merge(ctx context.Context) (string, error) {
 	l.moveTo(func(p *place) { *p = place{step: st.Step, round: st.Round} })
 	l.info("asked GitHub to merge %s by %s; it is still open, so a merge queue or auto-merge holds it", st.PR.URL, method)
 	return fmt.Sprintf("GitHub has not merged %s: it is still open, so the base branch's merge queue or auto-merge holds it. :merge again records the merge once it lands.", st.PR.URL), nil
+}
+
+// BaseCheckout returns the path of the worktree that has the run's base branch
+// checked out, or "" when none has it. That worktree is where :merge
+// fast-forwards the base, so its files follow. A worktree in the middle of a
+// rebase shows as detached and is not counted.
+func BaseCheckout(ctx context.Context, st *run.State, d Deps) (string, error) {
+	wts, err := d.Git(st.Repo).Worktrees(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, w := range wts {
+		if w.Branch == st.Base {
+			return w.Path, nil
+		}
+	}
+	return "", nil
+}
+
+// mergeLocal merges a local run's branch into the local base branch and
+// pushes nothing: it resolves the base and records a merge already there,
+// checks the run's branch is still at the reviewed commit, merges with
+// merge-tree and commit-tree, then moves the base in the worktree that has it
+// checked out with merge --ff-only, or with branch -f and update-ref when no
+// worktree has it, and deletes the run's branch. A refusal moves no branch.
+func (l *Loop) mergeLocal(ctx context.Context) (string, error) {
+	st := l.st
+	g := l.deps.Git(st.Repo)
+	ref := l.baseRef()
+	base, err := g.Resolve(ctx, ref)
+	if err != nil {
+		return "", fmt.Errorf("%s names no commit: %v", ref, err)
+	}
+	if base == "" {
+		return "", fmt.Errorf("%s names no commit", ref)
+	}
+	// A merge cut short after the base moved may already have deleted the
+	// branch, so check that the base holds the reviewed commit before the
+	// branch.
+	if _, err := g.Resolve(ctx, st.Reviewed); err == nil {
+		in, err := g.IsAncestor(ctx, st.Reviewed, ref)
+		if err != nil {
+			return "", err
+		}
+		if in {
+			return l.recordLocalFound(ctx, g)
+		}
+	}
+	at, err := g.Resolve(ctx, "refs/heads/"+st.Branch)
+	if err != nil || at == "" {
+		return "", fmt.Errorf("the branch %s is gone, and %s does not hold %s, the commit round %d's review read: kingpin merges only the code a review found ready. git branch %s %s puts it back",
+			st.Branch, st.Base, short(st.Reviewed), st.Round, st.Branch, st.Reviewed)
+	}
+	if at != st.Reviewed {
+		return "", fmt.Errorf("the branch %s is at %s, and round %d's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then %s",
+			st.Branch, short(at), st.Round, short(st.Reviewed), localBranchBack(st))
+	}
+	tree, clean, err := g.MergeTree(ctx, base, st.Reviewed)
+	if err != nil {
+		return "", err
+	}
+	if !clean {
+		return "", fmt.Errorf("%s conflicts with %s at %s, so kingpin cannot merge it: :fix reopens the run, the lead merges %s in, and a review of the merge follows",
+			st.Branch, st.Base, short(base), st.Base)
+	}
+	msg := fmt.Sprintf("Merge branch '%s' into %s", st.Branch, st.Base)
+	if st.Done != nil && st.Done.Title != "" {
+		msg += "\n\n" + st.Done.Title
+	}
+	commit, err := g.CommitTree(ctx, tree, msg, base, st.Reviewed)
+	if err != nil {
+		return "", fmt.Errorf("creating the merge commit of %s into %s: %w", st.Branch, st.Base, err)
+	}
+	l.crash("merge:commit")
+	checkout, err := BaseCheckout(ctx, st, l.deps)
+	if err != nil {
+		return "", fmt.Errorf("listing the worktrees to move %s: %v. kingpin moved no branch, and :merge again merges", st.Base, err)
+	}
+	if checkout != "" {
+		now, err := g.Resolve(ctx, ref)
+		if err != nil {
+			return "", fmt.Errorf("%s names no commit: %v", ref, err)
+		}
+		if now != base {
+			return "", fmt.Errorf("%s moved from %s to %s while kingpin made the merge commit: kingpin moved no branch, and :merge again merges onto it",
+				st.Base, short(base), short(now))
+		}
+		if err := l.deps.Git(checkout).MergeFFOnly(ctx, commit); err != nil {
+			return "", fmt.Errorf("fast-forwarding %s in %s to the merge commit %s failed: %v. kingpin moved no branch: settle what git names in %s, and :merge again merges",
+				st.Base, checkout, short(commit), err, checkout)
+		}
+	} else {
+		if err := g.ForceBranch(ctx, st.Base, ref); err != nil {
+			if p := git.WorktreeInUse(err); p != "" {
+				return "", fmt.Errorf("%s is in use in the worktree %s, as during a rebase or a bisect there, so kingpin cannot move it: finish or abort what is under way there, and :merge again merges. kingpin moved no branch",
+					st.Base, p)
+			}
+			return "", fmt.Errorf("checking that no worktree uses %s failed: %v. kingpin moved no branch", st.Base, err)
+		}
+		if err := g.UpdateRef(ctx, ref, commit, base); err != nil {
+			return "", fmt.Errorf("moving %s to the merge commit %s failed: %v. kingpin moved no branch: %s may have moved since kingpin read it, and :merge again merges onto it",
+				st.Base, short(commit), err, st.Base)
+		}
+	}
+	l.crash("merge:moved")
+	var delErr error
+	if st.Kind == run.KindShip {
+		delErr = l.deps.DeleteBranch(ctx, st.Repo, st.Branch, st.Reviewed)
+	}
+	l.crash("merge:deleted")
+	what := fmt.Sprintf("%s into %s by merge, as %s", st.Branch, st.Base, short(commit))
+	said := "Merged " + what + "."
+	warn := ""
+	if delErr != nil {
+		warn = fmt.Sprintf("deleting the branch %s after the merge failed: %v", st.Branch, delErr)
+		said += fmt.Sprintf(" Deleting the branch %s then failed: %v; git branch -D %s deletes it.", st.Branch, delErr, st.Branch)
+	}
+	return l.recordMerged(mergedRun{
+		m:        &run.Merge{At: time.Now(), Base: st.Base, Method: "merge", Commit: commit},
+		what:     what,
+		event:    "a person merged " + what,
+		said:     said,
+		warn:     warn,
+		saveName: fmt.Sprintf("%s into %s", st.Branch, st.Base),
+	})
+}
+
+// recordLocalFound records a local run whose reviewed commit the local base
+// already holds, with no method or commit, and says whether a ship run's
+// branch is still there.
+func (l *Loop) recordLocalFound(ctx context.Context, g Git) (string, error) {
+	st := l.st
+	what := fmt.Sprintf("%s into %s", st.Branch, st.Base)
+	said := fmt.Sprintf("%s was already merged into %s: the run records it.", st.Branch, st.Base)
+	if at, err := g.Resolve(ctx, "refs/heads/"+st.Branch); err == nil && at != "" {
+		said += fmt.Sprintf(" The branch %s is still there: git branch -D %s deletes it.", st.Branch, st.Branch)
+	}
+	return l.recordMerged(mergedRun{
+		m:        &run.Merge{At: time.Now(), Base: st.Base},
+		what:     what,
+		event:    "found merged: " + what,
+		said:     said,
+		saveName: fmt.Sprintf("%s into %s", st.Branch, st.Base),
+	})
 }
 
 // mergeBranch merges the branch of a run with no pull request: it fetches
@@ -286,8 +443,12 @@ func (l *Loop) recordMerge(pr github.PR, method string, ghErr error) (string, er
 }
 
 // MergeByHand returns the one line that merges a branch run by hand in the
-// primary checkout, with the commit the review read.
+// primary checkout, with the commit the review read. A local run merges its
+// local base branch with no fetch or push.
 func MergeByHand(st *run.State) string {
+	if st.Local() {
+		return fmt.Sprintf("git checkout %s && git merge --no-ff %s", st.Base, st.Reviewed)
+	}
 	return fmt.Sprintf("git fetch origin %s && git checkout %s && git merge --ff-only origin/%s && git merge --no-ff %s && git push origin %s",
 		st.Base, st.Base, st.Base, st.Reviewed, st.Base)
 }
