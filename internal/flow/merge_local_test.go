@@ -386,8 +386,10 @@ func TestMergeALocalRunRefuses(t *testing.T) {
 	}
 }
 
-// A review kind run's branch is not deleted after a local merge: the branch is
-// the PR's, whatever the run's kind.
+// A local merge deletes the branch of a ship run only: a review run works on
+// a branch it did not make. Every local run is a ship run today, since kingpin
+// review refuses a repository with no origin, so this state is made by hand to
+// pin the guard.
 func TestMergeALocalReviewKindRunKeepsTheBranch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
