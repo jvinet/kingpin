@@ -1999,7 +1999,7 @@ standard input. The first line is the title and the rest is the body, as on GitH
 
 The loop treats a local issue like any other, except where GitHub is involved:
 
-- Set up names the branch and the worktree from the title.
+- Set up names the branch and the worktree from the title. With only `--worktree`, kingpin still picks the branch, taking the next free name (`<branch>-2`, …), so a run never starts on a branch an earlier run kept.
 - Clarify starts from it. A local issue is often a few lines typed in a minute, so
   expect more questions than a written GitHub issue would raise: this is where the
   interview happens.

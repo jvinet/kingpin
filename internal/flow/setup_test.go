@@ -3,6 +3,7 @@ package flow
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -315,6 +316,71 @@ func TestRestoreWorktreeForALocalRun(t *testing.T) {
 		st := &run.State{Kind: run.KindShip, Publish: run.PublishBranch, Repo: primary, Base: "main", Branch: "kingpin/x", Worktree: wt}
 		if _, err := RestoreWorktree(ctx, st); err == nil {
 			t.Error("RestoreWorktree for a branch run succeeded with a missing origin; want its fetch to fail")
+		}
+	})
+}
+
+func TestFreeNamesGivesAFreeBranchWithOnlyAWorktree(t *testing.T) {
+	ctx := context.Background()
+	isolateGit(t)
+	newRepo := func(t *testing.T) (primary, sha string) {
+		t.Helper()
+		primary = t.TempDir()
+		runGit(t, primary, "init", "--quiet", "-b", "main")
+		if err := os.WriteFile(filepath.Join(primary, "a.txt"), []byte("a\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, primary, "add", "a.txt")
+		runGit(t, primary, "commit", "--quiet", "-m", "init")
+		return primary, runGit(t, primary, "rev-parse", "HEAD")
+	}
+	t.Run("next free suffix", func(t *testing.T) {
+		primary, _ := newRepo(t)
+		runGit(t, primary, "branch", "kingpin/x")
+		runGit(t, primary, "branch", "kingpin/x-2")
+		wt := filepath.Join(t.TempDir(), "wt")
+		abs, err := filepath.Abs(wt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		branch, worktree, err := freeNames(ctx, primary, "kingpin/x", "/default-wt", "", wt)
+		if err != nil || branch != "kingpin/x-3" || worktree != abs {
+			t.Errorf("freeNames = %q, %q, %v; want kingpin/x-3, %q, nil", branch, worktree, err, abs)
+		}
+	})
+	t.Run("free default branch", func(t *testing.T) {
+		primary, _ := newRepo(t)
+		wt := filepath.Join(t.TempDir(), "wt")
+		branch, _, err := freeNames(ctx, primary, "kingpin/x", "/default-wt", "", wt)
+		if err != nil || branch != "kingpin/x" {
+			t.Errorf("freeNames = %q, %v; want kingpin/x, nil", branch, err)
+		}
+	})
+	t.Run("explicit branch must be free", func(t *testing.T) {
+		primary, _ := newRepo(t)
+		runGit(t, primary, "branch", "kingpin/x")
+		wt := filepath.Join(t.TempDir(), "wt")
+		_, _, err := freeNames(ctx, primary, "kingpin/x", "/default-wt", "kingpin/x", wt)
+		if err == nil || err.Error() != "the branch kingpin/x already exists" {
+			t.Errorf("freeNames with an existing explicit branch = %v; want the branch kingpin/x already exists", err)
+		}
+	})
+	t.Run("no free name", func(t *testing.T) {
+		primary, sha := newRepo(t)
+		var refs strings.Builder
+		fmt.Fprintf(&refs, "create refs/heads/kingpin/x %s\n", sha)
+		for i := 2; i <= 99; i++ {
+			fmt.Fprintf(&refs, "create refs/heads/kingpin/x-%d %s\n", i, sha)
+		}
+		cmd := exec.Command("git", "-C", primary, "update-ref", "--stdin")
+		cmd.Stdin = strings.NewReader(refs.String())
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git update-ref --stdin: %v: %s", err, out)
+		}
+		wt := filepath.Join(t.TempDir(), "wt")
+		_, _, err := freeNames(ctx, primary, "kingpin/x", "/default-wt", "", wt)
+		if err == nil || err.Error() != "no free name for kingpin/x" {
+			t.Errorf("freeNames with every suffix taken = %v; want no free name for kingpin/x", err)
 		}
 	})
 }

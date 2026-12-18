@@ -3,10 +3,12 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/review"
@@ -203,5 +205,68 @@ func TestShipALocalRunToReady(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A second local run given only --worktree still gets a free branch name, so
+// it starts at the base rather than on the earlier run's commits.
+func TestASecondLocalRunWithAWorktreeStartsAtTheBase(t *testing.T) {
+	e := newEnv(t)
+	sh(t, e.primary, "git", "remote", "remove", "origin")
+	issue := filepath.Join(t.TempDir(), "issue.md")
+	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ship := func(extra ...string) {
+		t.Helper()
+		args := append([]string{"ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet"}, extra...)
+		if code, out := kingpin(t, args...); code != 0 {
+			claudeLog, _ := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
+			t.Fatalf("ship: exit %d:\n%s\nclaude calls:\n%s", code, out, claudeLog)
+		}
+	}
+	ship()
+	_, first := onlyRun(t)
+	firstBranch, firstReviewed := first.Branch, first.Reviewed
+	if first.Status != run.Ended || !first.Ready {
+		t.Fatalf("first run: %s: %s", first.Status, first.Reason)
+	}
+	// RunID names a run to the second; give the second ship its own second so
+	// it gets its own directory.
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(1100 * time.Millisecond)))
+	secondWT := filepath.Join(t.TempDir(), "second")
+	ship("--worktree", secondWT)
+	ids, err := run.List(run.Root())
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("runs = %v, %v; want two", ids, err)
+	}
+	var second *run.State
+	for _, id := range ids {
+		dir, err := run.Open(run.Root(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := dir.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Created.After(first.Created) {
+			second = st
+		}
+	}
+	if second == nil {
+		t.Fatal("no later run found")
+	}
+	if second.Status != run.Ended || !second.Ready {
+		t.Fatalf("second run: %s: %s", second.Status, second.Reason)
+	}
+	if second.Branch != firstBranch+"-2" {
+		t.Errorf("second branch = %q, want %q", second.Branch, firstBranch+"-2")
+	}
+	if got := sh(t, e.primary, "git", "rev-parse", "refs/heads/"+firstBranch); got != firstReviewed {
+		t.Errorf("refs/heads/%s = %q, want %q", firstBranch, got, firstReviewed)
+	}
+	if err := exec.Command("git", "-C", e.primary, "merge-base", "--is-ancestor", firstReviewed, second.Reviewed).Run(); err == nil {
+		t.Errorf("second run holds the first run's reviewed commit %s", firstReviewed[:10])
 	}
 }

@@ -213,8 +213,9 @@ func create(root string, st *run.State, issueMD string) (*run.Dir, error) {
 	return dir, nil
 }
 
-// freeNames picks a branch and a worktree path that are not taken, adding -2,
-// -3 and so on. A name given explicitly must be free as it is.
+// freeNames picks a branch and a worktree path that are not taken. A name
+// kingpin chooses gets the next free suffix, -2, -3 and so on; a name given
+// explicitly must be free as it is.
 func freeNames(ctx context.Context, primary, branch, worktree, wantBranch, wantWorktree string) (string, string, error) {
 	repo := git.Repo{Dir: primary}
 	taken := func(b, w string) bool {
@@ -234,6 +235,14 @@ func freeNames(ctx context.Context, primary, branch, worktree, wantBranch, wantW
 		}
 		if b != "" && repo.BranchExists(ctx, b) && wantBranch != "" {
 			return "", "", fmt.Errorf("the branch %s already exists", b)
+		}
+		if wantBranch == "" && b != "" {
+			for i := 2; repo.BranchExists(ctx, b); i++ {
+				if i > 99 {
+					return "", "", fmt.Errorf("no free name for %s", branch)
+				}
+				b = fmt.Sprintf("%s-%d", branch, i)
+			}
 		}
 		return b, w, nil
 	}
