@@ -219,7 +219,8 @@ func (l *Loop) corrected(fs status.FixedStatus) (*status.DoneStatus, string) {
 
 // describe writes the pull request's description again with d, done's status
 // as a fix corrected it. It changes nothing when the description is already
-// that one: a loop that was killed after it wrote it.
+// that one: a loop that was killed after it wrote it. In a run with no pull
+// request it writes description.md again instead.
 func (l *Loop) describe(ctx context.Context, d *status.DoneStatus, what string) error {
 	if l.st.NoPR() {
 		path := l.descriptionPath()

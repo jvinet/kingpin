@@ -178,14 +178,18 @@ func (r Reopened) String() string {
 // what a person decided after reading the last review: fix the findings they
 // picked (PickFindings), though those do not block; do what they
 // asked, request, when it is not ""; and merge the base branch in when the
-// PR now conflicts with it, which Reopen asks GitHub itself. Reopen records
+// PR now conflicts with it, which Reopen asks GitHub itself. In a run with no
+// pull request, it reads origin's branch instead (branchReopenable): it
+// refuses when origin's base already holds the reviewed commit or origin's
+// branch moved, and fetches the reviewed commit when it is missing;
+// merge-tree on the primary checkout decides the conflict. Reopen records
 // what the person asked among the run's decisions, as a person's decision,
-// which goes into the PR's "## Decisions" with the fix. The caller holds
-// the run's lock, and st is the run's state, with any limit the person
-// changed. Reopen changes nothing until the PR is open and still at the
-// commit that the review read, there is something for the lead to do, and
-// the worktree is back on that commit. It then writes the run, stopped at
-// step Fix, for a loop to go on with, and returns what the lead does.
+// which goes into the PR's or description's "## Decisions" with the fix. The
+// caller holds the run's lock, and st is the run's state, with any limit the
+// person changed. Reopen changes nothing until the PR or origin's branch
+// passes those checks, there is something for the lead to do, and the
+// worktree is back on the reviewed commit. It then writes the run, stopped
+// at step Fix, for a loop to go on with, and returns what the lead does.
 func Reopen(ctx context.Context, dir *run.Dir, st *run.State, deps Deps, words []string, request string) (Reopened, error) {
 	if why := CanReopen(st); why != "" {
 		return Reopened{}, fmt.Errorf("%s", why)

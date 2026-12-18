@@ -563,7 +563,8 @@ func (l *Loop) briefs() string {
 }
 
 // publish pushes the branch and opens the pull request, or finds the one an
-// earlier loop opened.
+// earlier loop opened. In a run with no pull request it pushes the branch and
+// writes description.md instead.
 func (l *Loop) publish(ctx context.Context) error {
 	l.enter(StepPublish)
 	g := l.git()
@@ -649,7 +650,9 @@ func (l *Loop) push(ctx context.Context, head string) error {
 }
 
 // checks waits for the pushed commit's checks, and sends failing ones to the
-// lead before any review.
+// lead before any review. In a run with no pull request it writes
+// description.md if a resume came before decisions synced, checks for a
+// conflict with merge-tree, and has no checks to wait for.
 func (l *Loop) checks(ctx context.Context) error {
 	l.enter(StepChecks)
 	if l.st.NoPR() {
@@ -720,7 +723,8 @@ func (l *Loop) toCheckFix(ctx context.Context, failing []review.CheckRun, confli
 
 // waitChecks waits until the PR's head is the pushed commit and a check is
 // listed for it, or --checks-settle has passed with none; then until no check
-// is pending, for at most --checks-wait.
+// is pending, for at most --checks-wait. In a run with no pull request it
+// records that there are no checks and returns at once.
 func (l *Loop) waitChecks(ctx context.Context) ([]review.CheckRun, error) {
 	if l.st.NoPR() {
 		l.event(harness.Event{Kind: KindChecks, Text: "no checks: the run has no pull request"})
@@ -1348,6 +1352,8 @@ func (l *Loop) decide(ctx context.Context, rev *review.Reviewed, v review.Verdic
 }
 
 // postOnce posts a comment unless one with its marker is already on the PR.
+// In a run with no pull request it writes the comment file in the run
+// directory (recordOnce) instead.
 func (l *Loop) postOnce(ctx context.Context, round int, kind, body string) error {
 	if l.st.NoPR() {
 		return l.recordOnce(round, kind, body)
@@ -1377,7 +1383,8 @@ func (l *Loop) postOnce(ctx context.Context, round int, kind, body string) error
 	return nil
 }
 
-// syncDecisions writes the run's decisions into the PR description.
+// syncDecisions writes the run's decisions into the PR description. In a run
+// with no pull request it rewrites description.md instead.
 func (l *Loop) syncDecisions(ctx context.Context) {
 	if l.st.NoPR() {
 		if err := l.syncDescription(); err != nil {

@@ -31,7 +31,9 @@ const (
 // fix must bring into the branch's history. GitHub's own baseRefOid cannot
 // name it: on 2026-12-15 a PR conflicted with main at 344232cb3,
 // and its baseRefOid was 85de2b6c5, a commit of main from hours before. It
-// returns "" when the pull request merges cleanly.
+// returns "" when the pull request merges cleanly. In a run with no pull
+// request, merge-tree on the primary checkout decides, with no wait, and a
+// conflict returns the fetched base commit for the lead to merge in.
 func (l *Loop) conflict(ctx context.Context, wait func(context.Context, time.Duration) error) (string, error) {
 	if l.st.NoPR() {
 		return l.branchConflict(ctx)
