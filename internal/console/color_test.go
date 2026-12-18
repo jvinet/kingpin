@@ -41,6 +41,7 @@ func samples() []harness.Event {
 		{Kind: harness.KindUsage, Role: profile.Reviewer, Usage: used},
 		{Kind: flow.KindWarning, Text: "the sidekick's reply had no status"},
 		{Kind: flow.KindStopped, Text: "max rounds reached (kingpin resume goes on)"},
+		{Kind: flow.KindDismissed, Text: "a person dismissed R1-F1 [med], which the lead rejected in its fix of round 1's findings"},
 		{Kind: harness.KindError, Role: profile.Lead, Text: "429 rate limited"},
 		{Kind: harness.KindNotice, Role: profile.Lead, Tool: "Bash", Text: "asked to resend: no verdict · Bash: gh pr checks 9"},
 		{Kind: flow.KindEnded, Text: "ready"},
@@ -172,6 +173,15 @@ func TestAReopenLooksLikeTheEnd(t *testing.T) {
 	end := harness.Event{Time: at, Kind: flow.KindEnded, Text: "ready to merge"}
 	if a, b := styleOf(Render(re, 0, true), "REOPEN"), styleOf(Render(end, 0, true), "END"); a == nil || !slices.Equal(a, b) {
 		t.Errorf("REOPEN is %v and END %v:\n%q", a, b, Render(re, 0, true))
+	}
+}
+
+// A dismissal is tagged DISMISS, and looks as the run's end does.
+func TestADismissalLooksLikeTheEnd(t *testing.T) {
+	dis := harness.Event{Time: at, Kind: flow.KindDismissed, Text: "a person dismissed R1-F1 [med], which the lead rejected in its fix of round 1's findings"}
+	end := harness.Event{Time: at, Kind: flow.KindEnded, Text: "ready to merge"}
+	if a, b := styleOf(Render(dis, 0, true), "DISMISS"), styleOf(Render(end, 0, true), "END"); a == nil || !slices.Equal(a, b) {
+		t.Errorf("DISMISS is %v and END is %v:\n%q", a, b, Render(dis, 0, true))
 	}
 }
 

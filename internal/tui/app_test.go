@@ -768,6 +768,21 @@ func TestHelpKeysWork(t *testing.T) {
 				t.Errorf(":fix nit reopened the run for %v; loop done %v", got, a.loopDone)
 			}
 		},
+		"<:>dismiss": func(t *testing.T) {
+			f := newFixture(t).rejected()
+			var got []string
+			a := New(Options{Dir: f.dir, Foreground: true, Dismiss: func(ids []string) (string, error) {
+				got = append(got, ids...)
+				return "Dismissed.", nil
+			}})
+			a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+			a.Update(loopDoneMsg{})
+			command(a, "dismiss all")
+			drain(a, update(a, keyMsg("y")))
+			if !slices.Equal(got, []string{"R1-F1", "R1-F2"}) || a.loopDone {
+				t.Errorf(":dismiss all dismissed %v; loop done %v", got, a.loopDone)
+			}
+		},
 		"<:>merge": func(t *testing.T) {
 			f := newFixture(t).shipRun()
 			calls := 0

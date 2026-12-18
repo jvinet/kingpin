@@ -112,6 +112,7 @@ var kindStyle = map[string]Style{
 	flow.KindStopped:       StyleAlarm,
 	flow.KindEnded:         StyleBold,
 	flow.KindReopened:      StyleBold,
+	flow.KindDismissed:     StyleBold,
 	flow.KindMerged:        StyleBold,
 }
 

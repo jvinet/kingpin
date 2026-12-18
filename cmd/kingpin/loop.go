@@ -532,9 +532,10 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) 
 			}
 			return "Ending the run: the loop stops the running turn first.", nil
 		},
-		Fix:    fg.fix,
-		Resume: fg.resume,
-		Merge:  fg.merge,
+		Fix:     fg.fix,
+		Resume:  fg.resume,
+		Dismiss: fg.dismiss,
+		Merge:   fg.merge,
 	})
 	deps := loopDeps(gh, n)
 	deps.Sink = ui.Sink
@@ -588,7 +589,8 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) 
 }
 
 // foreground runs the loops of one view: the run's, and the loop of each fix
-// that a person starts with :fix after a ready verdict, and of each resume
+// that a person starts with :fix after a ready verdict, of each dismissal
+// that a person starts with :dismiss after a stopped fix, and of each resume
 // that a person starts with :resume after a stop. It also merges the PR when
 // a person asks with :merge, after a ready verdict.
 type foreground struct {
@@ -602,7 +604,7 @@ type foreground struct {
 	done    chan struct{}
 	err     error // what the last loop returned
 	running bool
-	closed  bool // the view has gone: no fix or resume starts a loop
+	closed  bool // the view has gone: no fix, dismissal or resume starts a loop
 	// merged is the run as a merge recorded it, after the last loop
 	// returned: that loop's state does not know of the merge.
 	merged *run.State
@@ -689,6 +691,39 @@ func (f *foreground) resume(maxRounds int) (string, error) {
 	l, err := flow.New(f.dir, f.deps)
 	if err != nil {
 		return "", fmt.Errorf("the run's loop did not start: %w; %s goes on with it", err, flow.ResumeCommand(st, "--run", st.Handle()))
+	}
+	f.start(l)
+	return said, nil
+}
+
+// dismiss accepts the lead's rejections of the findings its stopped fix
+// rejected, for a person who confirmed it in the view, and runs a new loop
+// on the run. It says what it did.
+func (f *foreground) dismiss(ids []string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case f.closed, f.ctx.Err() != nil:
+		return "", errors.New("the view is closing")
+	case f.running:
+		return "", errors.New("the run's loop has not returned yet")
+	}
+	st, err := f.dir.Load()
+	if err != nil {
+		return "", err
+	}
+	picked, err := flow.Dismiss(f.dir, st, f.deps, ids)
+	if err != nil {
+		return "", err
+	}
+	found := make([]review.Finding, len(picked))
+	for i, rf := range picked {
+		found[i] = rf.Finding
+	}
+	said := fmt.Sprintf("Dismissed %s: the review step reads round %d's findings again.", flow.ListFindings(found), st.Round)
+	l, err := flow.New(f.dir, f.deps)
+	if err != nil {
+		return "", fmt.Errorf("the findings are dismissed, and the run's loop did not start: %w; %s goes on with it", err, flow.ResumeCommand(st, "--run", st.Handle()))
 	}
 	f.start(l)
 	return said, nil

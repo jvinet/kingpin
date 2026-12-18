@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/review"
 	"github.com/jvinet/kingpin/internal/run"
 )
@@ -227,5 +229,70 @@ func TestResumeDismissRefusesAnotherStop(t *testing.T) {
 	}
 	if string(after) != string(before) {
 		t.Errorf("a refused --dismiss changed run.json")
+	}
+}
+
+// In the view's own process, :dismiss accepts a rejected finding, refuses a
+// finding the lead did not reject without starting a loop, and then runs the
+// loop to the ready verdict.
+func TestTheViewDismissesARejectedFinding(t *testing.T) {
+	newEnv(t)
+	t.Setenv("FAKE_REJECT", "1")
+	dir, st, code, out := shipLocalIssue(t)
+	if code != 1 {
+		t.Fatalf("ship: exit %d:\n%s", code, out)
+	}
+	lock, err := dir.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	returns := make(loopReturns, 1)
+	fg := &foreground{ctx: t.Context(), dir: dir, deps: loopDeps(&github.Client{Slug: st.Slug}, nil), ui: returns}
+	if _, err := fg.dismiss([]string{"R1-F9"}); err == nil || !strings.Contains(err.Error(), "is not a finding the lead rejected") {
+		t.Fatalf("dismiss R1-F9: %v", err)
+	}
+	if fg.running {
+		t.Fatal("a refused dismissal started a loop")
+	}
+	said, err := fg.dismiss([]string{"R1-F1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Dismissed R1-F1 [med]: the review step reads round 1's findings again."; said != want {
+		t.Errorf("said = %q, want %q", said, want)
+	}
+	if err := <-returns; err != nil {
+		t.Fatalf("the new loop returned %v", err)
+	}
+	st, err = dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Status != run.Ended || !st.Ready || st.Round != 1 {
+		t.Fatalf("after the dismissal: %s ready=%v round=%d: %s", st.Status, st.Ready, st.Round, st.Reason)
+	}
+}
+
+// A dismissal starts no loop while one runs, once the view is closing, or
+// when the view is leaving.
+func TestTheViewDismissesOnlyWhenNoLoopRuns(t *testing.T) {
+	newEnv(t)
+	dir, _, _, _ := shipToTheRoundLimit(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	canceled, stop := context.WithCancel(t.Context())
+	stop()
+	defer cancel()
+	for name, c := range map[string]struct {
+		fg   *foreground
+		want string
+	}{
+		"a loop runs":       {&foreground{ctx: ctx, dir: dir, running: true}, "the run's loop has not returned yet"},
+		"the view has gone": {&foreground{ctx: ctx, dir: dir, closed: true}, "the view is closing"},
+		"the view leaves":   {&foreground{ctx: canceled, dir: dir}, "the view is closing"},
+	} {
+		if _, err := c.fg.dismiss([]string{"R1-F1"}); err == nil || err.Error() != c.want {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+		}
 	}
 }
