@@ -123,10 +123,19 @@ func (l *Loop) branchConflict(ctx context.Context) (string, error) {
 }
 
 // readChecks returns the checks on the run: none for a run with no pull
-// request, and GitHub's checks otherwise.
+// request, and the checks the wait recorded for the round otherwise. An old
+// run keeps the checks its wait read when the review starts.
 func (l *Loop) readChecks(ctx context.Context) ([]review.CheckRun, error) {
 	if l.st.NoPR() {
 		return nil, nil
 	}
-	return l.deps.GitHub.Checks(ctx, l.st.PR.Number)
+	var checks []review.CheckRun
+	err := l.Dir.ReadJSON(filepath.Join(l.Dir.RoundDir(l.st.Round), "checks.json"), &checks)
+	if errors.Is(err, os.ErrNotExist) {
+		return l.deps.GitHub.Checks(ctx, l.st.PR.Number)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return checks, nil
 }

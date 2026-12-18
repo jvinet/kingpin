@@ -766,21 +766,86 @@ func (l *Loop) waitChecks(ctx context.Context) ([]review.CheckRun, error) {
 	return checks, l.saveChecks(checks)
 }
 
+// rerunState reads the checks against the request to run some of them again.
+// A check that shows a link recorded in l.st.Rerun, while the same check also
+// shows another link, is dropped: its new run is listed too. stale is each
+// recorded check whose link is still shown and not dropped, in the order
+// l.st.Rerun lists them, each once: its new run has not started. With no
+// request outstanding it returns checks unchanged and no stale check.
+func (l *Loop) rerunState(checks []review.CheckRun) (kept []review.CheckRun, stale []run.RerunCheck) {
+	if l.st.Rerun == nil {
+		return checks, nil
+	}
+	recorded := map[string]bool{}
+	for _, rc := range l.st.Rerun.Checks {
+		recorded[rc.Link] = true
+	}
+	for _, c := range checks {
+		if recorded[c.Link] {
+			dropped := false
+			for _, d := range checks {
+				if d.Name == c.Name && d.Link != c.Link {
+					dropped = true
+					break
+				}
+			}
+			if dropped {
+				continue
+			}
+		}
+		kept = append(kept, c)
+	}
+	seen := map[run.RerunCheck]bool{}
+	for _, rc := range l.st.Rerun.Checks {
+		if seen[rc] {
+			continue
+		}
+		for _, c := range kept {
+			if c.Link == rc.Link {
+				stale = append(stale, rc)
+				seen[rc] = true
+				break
+			}
+		}
+	}
+	return kept, stale
+}
+
 // waitPending waits until no check on the PR is pending, for at most
-// --checks-wait, and returns the checks as they then stand.
+// --checks-wait, and returns the checks as they then stand. A check whose
+// link is still a recorded rerun's failed run counts as pending until its new
+// run starts, for at most --checks-settle.
 func (l *Loop) waitPending(ctx context.Context) ([]review.CheckRun, error) {
 	gh, n := l.deps.GitHub, l.st.PR.Number
 	wait := l.st.Limits.ChecksWait.D()
 	deadline := time.Now().Add(wait)
+	settle := l.st.Limits.ChecksSettle.D()
+	settleBy := time.Now().Add(settle)
 	announced := false
 	for {
 		checks, err := gh.Checks(ctx, n)
 		if err != nil {
 			return nil, stopf("reading the checks on %s: %v", l.prURL(), err)
 		}
+		checks, stale := l.rerunState(checks)
+		if l.st.Rerun != nil && len(stale) == 0 {
+			started := make([]string, 0, len(l.st.Rerun.Checks))
+			for _, rc := range l.st.Rerun.Checks {
+				started = append(started, rc.Name)
+			}
+			l.st.Rerun = nil
+			if err := l.save(); err != nil {
+				return nil, err
+			}
+			l.event(harness.Event{Kind: KindChecks, Text: "GitHub started the new run of " + strings.Join(started, ", ")})
+		}
+		staleLinks := map[string]bool{}
+		for _, rc := range stale {
+			staleLinks[rc.Link] = true
+		}
 		pending := 0
 		for _, c := range checks {
-			if c.Pending() {
+			if staleLinks[c.Link] || c.Pending() {
 				pending++
 			}
 		}
@@ -788,7 +853,10 @@ func (l *Loop) waitPending(ctx context.Context) ([]review.CheckRun, error) {
 			l.event(harness.Event{Kind: KindChecks, Text: "checks on " + short(l.st.Pushed) + ": " + checksSummary(checks)})
 			return checks, nil
 		}
-		if !time.Now().Before(deadline) {
+		if len(stale) > 0 && !time.Now().Before(settleBy) {
+			return nil, l.rerunDidNotStart(stale)
+		}
+		if len(stale) == 0 && !time.Now().Before(deadline) {
 			l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("%s still pending after %s: %s", plural(pending, "check", "checks"), wait, checksSummary(checks))})
 			return checks, nil
 		}
@@ -796,10 +864,35 @@ func (l *Loop) waitPending(ctx context.Context) ([]review.CheckRun, error) {
 			l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("waiting for %s on %s (at most %s)", plural(pending, "pending check", "pending checks"), short(l.st.Pushed), wait)})
 			announced = true
 		}
-		if err := l.sleep(ctx, min(checksPoll, time.Until(deadline))); err != nil {
+		d := min(checksPoll, time.Until(deadline))
+		if len(stale) > 0 {
+			d = min(settlePoll, time.Until(settleBy))
+		}
+		if err := l.sleep(ctx, d); err != nil {
 			return nil, err
 		}
 	}
+}
+
+// rerunDidNotStart stops the run when a check that kingpin ran again still
+// shows its failed run after --checks-settle: GitHub did not start the new
+// run. The run stops at step checks, with the request forgotten, so a resume
+// reads the checks on the same commit again before it asks the lead anything.
+func (l *Loop) rerunDidNotStart(stale []run.RerunCheck) error {
+	staleNames := make([]string, 0, len(stale))
+	staleLinks := make([]string, 0, len(stale))
+	for _, rc := range stale {
+		staleNames = append(staleNames, rc.Name)
+		staleLinks = append(staleLinks, rc.Link)
+	}
+	l.st.Rerun = nil
+	l.st.Step = StepChecks
+	if err := l.save(); err != nil {
+		return err
+	}
+	return stopf("GitHub did not start the new run of %s: after --checks-settle %s, the pull request still shows the failed run (%s). "+
+		"Run the failed jobs again on GitHub, or fix what kept the new run from starting; a resume then reads the checks on %s again",
+		strings.Join(staleNames, ", "), l.st.Limits.ChecksSettle, strings.Join(staleLinks, ", "), short(l.st.Pushed))
 }
 
 func checksSummary(checks []review.CheckRun) string {
