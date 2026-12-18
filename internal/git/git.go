@@ -555,8 +555,9 @@ func (r Repo) DiffFiles(ctx context.Context, base, head string) ([]review.File, 
 // CommitTree creates a commit with tree as its tree, parents in the given
 // order, and message as its message. The author and committer are the ones
 // git uses in this repository. It returns the new commit's ID. It signs the
-// commit when commit.gpgSign is true, as git merge would: commit-tree reads no
-// signing config, so it passes -S.
+// commit when commit.gpgSign is true, as git merge would: commit-tree ignores
+// commit.gpgSign, though with -S it signs with the configured key and format,
+// so CommitTree passes -S when commit.gpgSign is true.
 func (r Repo) CommitTree(ctx context.Context, tree, message string, parents ...string) (string, error) {
 	signed, err := r.signs(ctx)
 	if err != nil {

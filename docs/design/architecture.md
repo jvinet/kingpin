@@ -1097,9 +1097,11 @@ The merge commit's parents are the fetched base commit first and the reviewed
 commit second, never a ref name; its message is `Merge branch '<branch>' into
 <base>`, then a blank line and the lead's `done` title when there is one; its
 author and committer are the ones git uses in the repository. It is signed when
-`commit.gpgSign` is true, as `git merge` would sign it, because `git commit-tree`
-reads no signing config and kingpin passes `-S`; a signing failure stops the
-merge before anything is pushed, with git's error. kingpin pushes it
+`commit.gpgSign` is true, as `git merge` would sign it: `git commit-tree`
+ignores only `commit.gpgSign`, though with `-S` it signs with the configured
+key and format, and kingpin passes `-S` when `commit.gpgSign` is true; a
+signing failure stops the merge before anything is pushed, with git's error.
+kingpin pushes it
 to origin's base without force, so a base that moved since the fetch rejects the
 push and kingpin changes nothing; `:merge` again merges onto the new base. It
 then deletes a ship run's branch with `--force-with-lease` at the reviewed
