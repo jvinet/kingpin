@@ -1222,6 +1222,11 @@ gives the command that puts it back, as a reopen's does; and
 `git merge-tree --write-tree` says the reviewed commit merges cleanly into the
 base, while a conflict names `:fix`. The merge commit is made as a branch run's
 is, with the base's tip as its first parent. Then kingpin moves the base to it.
+It asks first: when a worktree has the base checked out the dialog says `Merge
+<branch> into <base>? kingpin merges only <short sha>, the commit round <n>'s
+review read, and fast-forwards <base> in <path> to the merge commit.`; otherwise
+it ends `and moves <base> to the merge commit.` A failure to list the worktrees
+refuses before asking.
 When a worktree has the base checked out, often the primary checkout, kingpin
 reads the base again, refuses when it moved, either way, and runs
 `git merge --ff-only <merge>` in that worktree, so its files follow: git refuses

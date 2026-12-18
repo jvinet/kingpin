@@ -65,6 +65,9 @@ func TestTheViewMergesALocalRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			fg, lock := openBranchForeground(t, dir)
+			if got, err := fg.baseCheckout(); err != nil || got != e.primary {
+				t.Errorf("baseCheckout = %q, %v; want %q, nil", got, err, e.primary)
+			}
 			said, err := fg.merge()
 			if err != nil {
 				t.Fatalf("merge: %v", err)
@@ -136,6 +139,9 @@ func TestTheViewMergesALocalRunThatNoWorktreeHasCheckedOut(t *testing.T) {
 	sh(t, e.primary, "git", "checkout", "--quiet", "--detach")
 	fg, lock := openBranchForeground(t, dir)
 	defer lock.Release()
+	if got, err := fg.baseCheckout(); err != nil || got != "" {
+		t.Errorf("baseCheckout on a detached primary = %q, %v; want \"\", nil", got, err)
+	}
 	if _, err := fg.merge(); err != nil {
 		t.Fatalf("merge: %v", err)
 	}

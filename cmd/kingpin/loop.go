@@ -541,10 +541,11 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) 
 			}
 			return "Ending the run: the loop stops the running turn first.", nil
 		},
-		Fix:     fg.fix,
-		Resume:  fg.resume,
-		Dismiss: fg.dismiss,
-		Merge:   fg.merge,
+		Fix:          fg.fix,
+		Resume:       fg.resume,
+		Dismiss:      fg.dismiss,
+		Merge:        fg.merge,
+		BaseCheckout: fg.baseCheckout,
 	})
 	deps := loopDeps(gh, n)
 	deps.Sink = ui.Sink
@@ -741,6 +742,23 @@ func (f *foreground) dismiss(ids []string) (string, error) {
 // mergeWait bounds a merge, which goes on when the person leaves the view
 // meanwhile: GitHub may have merged by then, and the run must record it.
 const mergeWait = time.Minute
+
+// baseCheckout returns the worktree that has the run's base branch checked
+// out, or "" when none has it.
+func (f *foreground) baseCheckout() (string, error) {
+	f.mu.Lock()
+	if f.closed || f.ctx.Err() != nil {
+		f.mu.Unlock()
+		return "", errors.New("the view is closing")
+	}
+	dir, deps, ctx := f.dir, f.deps, f.ctx
+	f.mu.Unlock()
+	st, err := dir.Load()
+	if err != nil {
+		return "", err
+	}
+	return flow.BaseCheckout(ctx, st, deps)
+}
 
 // merge merges the run's PR after a ready verdict, for a person who asked to
 // in the view, once the run's loop has returned. It says what it did. A merge
