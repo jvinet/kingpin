@@ -1477,6 +1477,9 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 		unplaced = l.exemptOlder(ctx, rev, round, sc.own)
 	}
 	l.exempt(ctx, rev, round, unplaced)
+	if l.st.Reopened != nil {
+		l.inheritDismissals(rev, round)
+	}
 	dir := l.Dir.RoundDir(round)
 	if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte(rev.Notes), 0o600); err != nil {
 		return nil, err

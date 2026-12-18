@@ -3,6 +3,7 @@ package flow
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -165,6 +166,51 @@ func Dismiss(dir *run.Dir, st *run.State, deps Deps, words []string) ([]Rejected
 	l.moveTo(func(p *place) { *p = place{step: StepReview, round: round} })
 	l.event(harness.Event{Kind: KindDismissed, Text: fmt.Sprintf("a person dismissed %s, which the lead rejected in its fix of round %d's findings", ListFindings(found), round)})
 	return picked, nil
+}
+
+// inheritDismissals applies a person's dismissal in a review after a reopen:
+// a finding that re-lists a finding a person dismissed carries that
+// dismissal, the time and the lead's reason, with Of naming the dismissed
+// finding, and does not block. The reopen rule would let a re-listed finding
+// block even on older code; a person has ruled on this one. An earlier
+// review that cannot be read is skipped, with a warning.
+func (l *Loop) inheritDismissals(rev *review.Reviewed, round int) {
+	reviews := map[int]*review.Reviewed{}
+	for i := range rev.Findings {
+		f := &rev.Findings[i]
+		if f.Previous == "" {
+			continue
+		}
+		id := strings.ToUpper(f.Previous)
+		m := findingID.FindStringSubmatch(id)
+		if m == nil {
+			continue
+		}
+		r, err := strconv.Atoi(m[1])
+		if err != nil || r < 1 || r >= round {
+			continue
+		}
+		prev, cached := reviews[r]
+		if !cached {
+			prev, err = readFindings(l.Dir, r)
+			if err != nil {
+				reviews[r] = nil
+				l.warn("review round %d: reading round %d's review to check %s's previous %s: %v", round, r, f.ID, f.Previous, err)
+				continue
+			}
+			reviews[r] = prev
+		}
+		if prev == nil {
+			continue
+		}
+		for _, pf := range prev.Findings {
+			if pf.ID == id && pf.Dismissed != nil {
+				d := pf.Dismissed
+				f.Dismissed = &review.Dismissal{At: d.At, Reason: d.Reason, Of: id}
+				break
+			}
+		}
+	}
 }
 
 // dismissalBody is the comment for a person's dismissal: the findings they

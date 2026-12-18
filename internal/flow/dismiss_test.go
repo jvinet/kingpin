@@ -411,3 +411,164 @@ func TestDismissalBodyNamesAConflict(t *testing.T) {
 		})
 	}
 }
+
+func TestAfterAReopenAReListOfADismissedFindingDoesNotBlock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{
+			1: {{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"}},
+			2: {{Severity: "med", Path: "a.go", Line: 3, What: "nil map", Trigger: "an empty input", Consequence: "it panics", Previous: "R1-F1"}},
+		}
+		rejected := false
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && !rejected && strings.Contains(prompt, "Step: fix the review's findings") {
+				rejected = true
+				return reply("The finding is wrong.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{
+					{Item: "R1-F1", Rejected: "the map is made on line 2"},
+				}}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(func(st *run.State) { st.Limits.MaxRounds = 2 })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || st.Rejected == nil {
+			t.Fatalf("before dismissal: %s %+v: %s", st.Status, st.Rejected, st.Reason)
+		}
+		if _, err := Dismiss(d, st, w.deps(), []string{"R1-F1"}); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 1 {
+			t.Fatalf("after dismissal: %s ready=%v round=%d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		w.repo.mu.Lock()
+		w.repo.blame = map[string]string{"a.go:3": sha("fix: round 1")}
+		w.repo.mu.Unlock()
+		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("R1-F1"), ""); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 2 {
+			t.Fatalf("after reopen: %s ready=%v round=%d: %s", st.Status, st.Ready, st.Round, st.Reason)
+		}
+		rev := roundFindings(t, d, 2)
+		if len(rev.Findings) != 1 || rev.Findings[0].ID != "R2-F1" || rev.Findings[0].Dismissed == nil ||
+			rev.Findings[0].Dismissed.Of != "R1-F1" || rev.Findings[0].Dismissed.Reason != "the map is made on line 2" {
+			t.Errorf("round 2 findings = %+v, want R2-F1 dismissed as a re-list of R1-F1", rev.Findings)
+		}
+		found := false
+		for _, e := range eventsOf(t, d, KindVerdict) {
+			if strings.HasPrefix(e.Text, "round 2:") && strings.Contains(e.Text, "1 dismissed by a person") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no round 2 verdict says 1 dismissed by a person: %+v", eventsOf(t, d, KindVerdict))
+		}
+		rp := w.prompts[profile.Reviewer][len(w.prompts[profile.Reviewer])-1]
+		if strings.Contains(rp, "**Ledger.**") {
+			t.Errorf("round 2's review prompt has a Ledger for the dismissed R1-F1:\n%s", rp)
+		}
+	})
+}
+
+func TestWithoutAReopenAReListOfADismissedFindingBlocks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.gh.checksFor = passing
+		w.agent.findings = map[int][]review.Finding{
+			1: {
+				{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"},
+				{Severity: "med", Path: "b.go", Line: 5, What: "other bug", Trigger: "empty input", Consequence: "a bug"},
+			},
+			2: {{Severity: "med", Path: "a.go", Line: 3, What: "nil map", Trigger: "an empty input", Consequence: "it panics", Previous: "R1-F1"}},
+		}
+		rejected := false
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role == profile.Lead && !rejected && strings.Contains(prompt, "Step: fix the review's findings") {
+				rejected = true
+				return reply("Both are wrong.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{
+					{Item: "R1-F1", Rejected: "no map write"},
+					{Item: "R1-F2", Rejected: "no bug"},
+				}}), false, true
+			}
+			return "", false, false
+		}
+		d := w.newRun(func(st *run.State) { st.Limits.MaxRounds = 2 })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || st.Rejected == nil {
+			t.Fatalf("before dismissal: %s %+v: %s", st.Status, st.Rejected, st.Reason)
+		}
+		if _, err := Dismiss(d, st, w.deps(), []string{"R1-F1"}); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Stopped {
+			t.Fatalf("after round 2: %s: %s", st.Status, st.Reason)
+		}
+		rev := roundFindings(t, d, 2)
+		if len(rev.Findings) != 1 || rev.Findings[0].ID != "R2-F1" || rev.Findings[0].Dismissed != nil {
+			t.Errorf("round 2 findings = %+v, want R2-F1 with Dismissed nil", rev.Findings)
+		}
+		if text := verdictText(t, d, "round 2:"); !strings.Contains(text, "needs-work") {
+			t.Errorf("round 2 verdict = %q, want needs-work", text)
+		}
+	})
+}
+
+func TestAnUnreadableEarlierReviewIsSkippedWithAWarning(t *testing.T) {
+	w := newWorld(t)
+	d := w.newRun(func(st *run.State) { st.Round = 2 })
+	if err := d.WriteFile(filepath.Join("rounds", "1", "findings.json"), []byte("not json")); err != nil {
+		t.Fatal(err)
+	}
+	l, err := New(d, w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := &review.Reviewed{Findings: []review.Finding{
+		{ID: "R2-F1", Severity: "med", Path: "a.go", Line: 3, What: "x", Previous: "R1-F1"},
+		{ID: "R2-F2", Severity: "med", Path: "b.go", Line: 5, What: "y", Previous: "R5-F1"},
+		{ID: "R2-F3", Severity: "med", Path: "c.go", Line: 7, What: "z", Previous: "nonsense"},
+		{ID: "R2-F4", Severity: "med", Path: "d.go", Line: 9, What: "w", Previous: "r1-f1"},
+	}}
+	l.inheritDismissals(rev, 2)
+	for _, f := range rev.Findings {
+		if f.Dismissed != nil {
+			t.Errorf("%s inherited a dismissal: %+v", f.ID, f.Dismissed)
+		}
+	}
+	ws := eventsOf(t, d, KindWarning)
+	if len(ws) != 1 || !strings.Contains(ws[0].Text, "reading round 1's review to check R2-F1's previous R1-F1") {
+		t.Errorf("warnings = %+v, want one about reading round 1's review for R2-F1", ws)
+	}
+}
+
+func TestFixPromptNamesAReListedDismissedFinding(t *testing.T) {
+	w := newWorld(t)
+	d := w.newRun(func(st *run.State) { st.Round = 2 })
+	l, err := New(d, w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	rev := &review.Reviewed{Findings: []review.Finding{
+		{ID: "R2-F1", Severity: "med", Path: "a.go", Line: 3, What: "relit", Previous: "R1-F1",
+			Dismissed: &review.Dismissal{At: at, Reason: "r", Of: "R1-F1"}},
+		{ID: "R2-F2", Severity: "med", Path: "b.go", Line: 5, What: "blocks", Trigger: "t", Consequence: "c"},
+	}}
+	p := l.fixPrompt(rev, review.Decide(rev, nil, "med"))
+	var line string
+	for _, ln := range strings.Split(p, "\n") {
+		if strings.HasPrefix(ln, "- R2-F1 [med]") {
+			line = ln
+		}
+	}
+	if !strings.HasSuffix(line, "It does not block: it re-lists R1-F1, and a person accepted your rejection of that finding. Do not fix it.") {
+		t.Errorf("the R2-F1 line does not name the re-listed dismissal: %q", line)
+	}
+	if !strings.Contains(p, "- R2-F2 [med]") {
+		t.Errorf("the fix prompt lacks the blocking R2-F2:\n%s", p)
+	}
+}

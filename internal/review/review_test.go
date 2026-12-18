@@ -722,6 +722,34 @@ func TestRenderExemptFindings(t *testing.T) {
 	}
 }
 
+func TestRenderReviewMarksDismissedFindings(t *testing.T) {
+	at := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	rev := &Reviewed{Findings: []Finding{
+		{ID: "R3-F1", Severity: "med", Path: "a.go", Line: 3, What: "relit",
+			Previous:  "R1-F1",
+			Dismissed: &Dismissal{At: at, Reason: "the map is made on line 2", Of: "R1-F1"}},
+		{ID: "R3-F2", Severity: "med", Path: "b.go", Line: 5, What: "dismissed",
+			Dismissed: &Dismissal{At: at, Reason: "not a bug"}},
+		{ID: "R3-F3", Severity: "med", Path: "c.go", Line: 7, What: "blocks"},
+	}}
+	body := RenderReview(Input{Run: "r1", Round: 3, FullReviews: 2, BlockOn: "med", Rev: rev,
+		Verdict: Decide(rev, nil, "med"), HeadSHA: "abcdef1234567890", Reviewer: "`rev`"})
+	for _, want := range []string{
+		"(R3-F1, does not block)",
+		" Does not block: it re-lists R1-F1, which a person dismissed after the lead rejected it: the map is made on line 2.",
+		"(R3-F2, does not block)",
+		" Does not block: a person dismissed it after the lead rejected it: not a bug.",
+		"2 finding(s) rank " + GateNames("med") + " and do not block: a person dismissed each, or the finding it re-lists, after the lead rejected it.\n",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("review comment lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "(R3-F3, does not block)") {
+		t.Errorf("the plain blocking finding is labeled does not block:\n%s", body)
+	}
+}
+
 func TestGateNames(t *testing.T) {
 	for in, want := range map[string]string{"high": "high", "med": "high or med", "low": "high, med or low"} {
 		if got := GateNames(in); got != want {

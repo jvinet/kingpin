@@ -76,9 +76,10 @@ func RenderReview(in Input) string {
 	for _, f := range in.Rev.Findings {
 		exempt := f.Exempt && Blocks(f.Severity, in.BlockOn)
 		reopenExempt := f.ExemptReopen && Blocks(f.Severity, in.BlockOn)
+		dismissed := f.Dismissed != nil && Blocks(f.Severity, in.BlockOn)
 		id := f.ID
 		switch {
-		case exempt || reopenExempt:
+		case exempt || reopenExempt || dismissed:
 			id += ", does not block"
 		case f.Previous != "":
 			id += ", was " + f.Previous
@@ -95,6 +96,10 @@ func RenderReview(in Input) string {
 			fmt.Fprintf(&b, " Does not block: it is only a missing test, on code that round %d's review read, and round %d is past --full-reviews %d.", in.Round-1, in.Round, in.FullReviews)
 		case reopenExempt:
 			fmt.Fprintf(&b, " Does not block: it is %s, not on the change since.", note)
+		case dismissed && f.Dismissed.Of != "":
+			fmt.Fprintf(&b, " Does not block: it re-lists %s, which a person dismissed after the lead rejected it: %s.", f.Dismissed.Of, cell(f.Dismissed.Reason, false))
+		case dismissed:
+			fmt.Fprintf(&b, " Does not block: a person dismissed it after the lead rejected it: %s.", cell(f.Dismissed.Reason, false))
 		case note != "":
 			fmt.Fprintf(&b, " It is %s.", note)
 		}
@@ -176,6 +181,10 @@ func RenderReview(in Input) string {
 	}
 	if n := len(in.Verdict.ExemptReopen); n > 0 {
 		fmt.Fprintf(&b, "%d finding(s) rank %s and do not block: each is outside the change this review covers.\n",
+			n, GateNames(in.BlockOn))
+	}
+	if n := len(in.Verdict.Dismissed); n > 0 {
+		fmt.Fprintf(&b, "%d finding(s) rank %s and do not block: a person dismissed each, or the finding it re-lists, after the lead rejected it.\n",
 			n, GateNames(in.BlockOn))
 	}
 	footer := fmt.Sprintf("\nReviewed by %s in a fresh session, at `%s`.\n", in.Reviewer, short(in.HeadSHA))
