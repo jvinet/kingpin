@@ -1405,9 +1405,12 @@ func (a *App) mergeCommand(words []string) (string, tea.Cmd) {
 	return "", nil
 }
 
-// refused shows a refusal of :merge or :fix whole in a detail, as well as in
-// the flash, which is one row cut to the terminal's width: a refusal can end
-// with the git command that puts origin's branch back.
+// refused shows the error of a merge that failed after its confirmation, or of
+// a fix whose loop failed to start after its request was typed, whole in a
+// detail, as well as in the flash, which is one row cut to the terminal's
+// width: a refusal can end with the git command that puts origin's branch
+// back. A refusal that mergeCommand or fixCommand returns goes to the command
+// bar's row instead.
 func (a *App) refused(cmd string, err error) {
 	a.say(chrome.LevelError, false, "%s: %v", cmd, err)
 	a.detail = newDetail(&a.st, cmd+" refused", cmd, func(width int) []string {

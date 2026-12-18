@@ -960,9 +960,12 @@ lock, so no other loop can start on the run meanwhile. Once the view's loop has
 returned on a run that only stopped, `:fix` names `:resume`, which goes on with
 it. `kingpin watch` runs no loop, so there `:fix` shows the `kingpin resume`
 command to run instead. The line console exits when its loop returns, so after
-`--plain`, the command is the way. A refused `:fix` opens the whole refusal in a
-detail, titled `fix refused`, besides the one-row flash; a refused `:resume`
-only flashes.
+`--plain`, the command is the way. A `:fix` whose loop fails to start, after
+the request is typed, opens the whole refusal in a detail, titled `fix refused`,
+besides the one-row flash. A refusal that `:fix` gives before it asks for the
+request, such as a merge under way, a run not ended or not ready, a merged run,
+a bad pick, or under `kingpin watch` the `kingpin resume` command, shows only in
+the command bar's row, and a refused `:resume` only flashes.
 
 A run with no pull request reopens from origin's branch instead of a pull
 request. It checks, in order: fetch origin's base and resolve it, and refuse
@@ -1073,10 +1076,13 @@ on, for up to a minute, and the process waits for it before it exits, so the run
 records what GitHub did. `kingpin watch` runs no loop, so there `:merge` shows the
 `gh pr merge` command to run, with the reviewed commit, and kingpin records
 nothing. The line console exits when its loop returns, so after `--plain`, that
-command is the way too. A refused `:merge` opens the whole refusal in a detail,
-titled `merge refused`, besides the one-row flash, because a refusal can end
-with the git command that puts origin's branch back, which is longer than the
-row.
+command is the way too. A `:merge` that fails after its confirmation opens the
+whole refusal in a detail, titled `merge refused`, besides the one-row flash,
+because a refusal can end with the git command that puts origin's branch back,
+which is longer than the row. A refusal that `:merge` gives before it asks,
+such as an argument, a merge under way, a run not ended or not ready, a merged
+run, or under `kingpin watch` a pr run's `gh pr merge` command, shows only in
+the command bar's row.
 
 A run with no pull request has no PR for GitHub to merge: `:merge` has kingpin
 make the merge commit itself and push it to origin's base. It checks, in order:
