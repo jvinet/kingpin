@@ -192,7 +192,8 @@ named in the prompt with `git log --first-parent --no-merges -p` and
 `git show --remerge-diff` — and reads the rest of the PR only to judge it. A
 finding blocks when any line it names is on that change; one whose every line is
 older code does not block unless it ranks high or re-lists an earlier finding,
-and a fix's Paths pass covers the change too. A person who wants the whole PR
+and a finding that re-lists one a person dismissed does not block at all. A
+fix's Paths pass covers the change too. A person who wants the whole PR
 reviewed again runs `kingpin review <pr>`.
 
 A fix that makes no commit either runs its rejected checks again or stops for a
@@ -300,7 +301,7 @@ used.
 |---|---|---|
 | `max_rounds` | `3` | Stop after this many reviews without a ready verdict. |
 | `block_on` | `med` | Lowest finding severity that blocks a ready verdict: `high`, `med`, or `low`. |
-| `full_reviews` | `2` | Reviews in which every finding at or above `block_on` blocks. After a reopen, a review follows the reopen rule too (see [the review after a reopen](#managing-runs-from-another-terminal)): a finding on older code does not block unless it ranks high or re-lists an earlier finding. In a later round, a new finding that is only a missing test, on code the previous round's review read, does not block; it is reported as a finding below the gate is. A value at or above `max_rounds` makes every review a full one. |
+| `full_reviews` | `2` | Reviews in which every finding at or above `block_on` blocks. After a reopen, a review follows the reopen rule too (see [the review after a reopen](#managing-runs-from-another-terminal)): a finding on older code does not block unless it ranks high or re-lists an earlier finding, and a finding that re-lists one a person dismissed does not block at all. In a later round, a new finding that is only a missing test, on code the previous round's review read, does not block; it is reported as a finding below the gate is. A value at or above `max_rounds` makes every review a full one. |
 | `max_check_fixes` | `2` | Stop if checks still fail, or the PR still conflicts with its base branch, after this many consecutive fixes. |
 | `max_tasks` | `20` | Stop after this many delegations to the sidekick. |
 | `checks_settle` | `60s` | After a push, how long to wait for the first check and GitHub's conflict status. If none appear, counts as no checks / merging cleanly. It also bounds the wait for GitHub to start a check that kingpin runs again, and the run stops if GitHub has not. |

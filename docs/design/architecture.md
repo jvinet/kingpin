@@ -876,9 +876,10 @@ round's verdict, the checks on the commit, and the conflict, if there is one. Th
 run ends ready when nothing else blocks, every check passes and nothing conflicts;
 otherwise the lead gets what is left, and its fix prompt says that a dismissed
 finding does not block and is not to be fixed. A dismissal starts no round and no
-review. `--message` with `--dismiss` is a message for the lead's next turn, which
-comes only when something still blocks. A person's dismissal is a person's
-decision: kingpin records it and does not check it.
+review. `--message` with `--dismiss` is for the lead's next turn: the fix of what
+still blocks, or, when the run ends ready, the first turn of a later reopen. A
+person's dismissal is a person's decision: kingpin records it and does not
+check it.
 
 **After a reopen.** A finding whose `previous` names a dismissed finding carries
 that dismissal, with `of` naming the dismissed finding, and does not block,
@@ -904,8 +905,9 @@ before the merge. A ready verdict leaves every finding below `--block-on` open,
 the exempt missing tests, and the findings the reopen rule keeps from blocking:
 at the default gate, the lows and the nits, any finding the full_reviews rule
 exempts (which is a finding below the gate in every place that tells the two
-apart), and a finding on older code that does not rank high and re-lists no
-earlier finding. The person may want some of them fixed.
+apart), a finding on older code that does not rank high and re-lists no
+earlier finding, and a finding that re-lists one a person dismissed. The
+person may want some of them fixed.
 They may want something the issue did not ask for. And the base branch
 moves on: once another PR merges into it, this one can conflict with it, and
 GitHub cannot merge it until the base branch is merged in. Before this, a person
@@ -1804,7 +1806,8 @@ no stream holds a compaction event.
    [the review contract](#the-review-contract).
    After a reopen, the review covers the change since the ready review's commit; a
    finding on a line of that change blocks, a finding only on older code does not
-   unless it ranks high or re-lists an earlier finding, and kingpin falls back to
+   unless it ranks high or re-lists an earlier finding, and a finding that
+   re-lists one a person dismissed does not block at all. kingpin falls back to
    the whole PR with a warning when it cannot work the change out
    ([the review contract](#the-review-contract)).
    With no blocking finding but checks still pending, kingpin waits for them as in
@@ -2237,7 +2240,8 @@ finding from a bug. That is why the reviewer marks `missing_test`.
 The `full_reviews` limit (default 2) bounds how many rounds are full rounds. In
 rounds 1 to `full_reviews`, every finding at or above `--block-on` blocks, as
 before, except where the reopen rule applies: after a reopen, a finding on older
-code does not block unless it ranks high or re-lists an earlier finding (see
+code does not block unless it ranks high or re-lists an earlier finding, and a
+finding that re-lists one a person dismissed does not block at all (see
 [Reviewing the change since a ready verdict](#reviewing-the-change-since-a-ready-verdict)).
 A value at or above `--max-rounds` makes every round a full round; round numbers
 are the run's own, and a round after a reopen counts like any other, with the
@@ -2531,7 +2535,9 @@ The review after a reopen does not read the rest of the PR again. In the
 evidence below, those reviews raised 8 med findings on such lines. A person who
 wants a fresh whole review runs `kingpin review <pr>`. A finding on older code
 that does not rank high does not block, whatever its kind, unless it re-lists an
-earlier finding. Lines that a clean merge of the base branch brings in are not
+earlier finding; a finding that re-lists one a person dismissed does not block
+at all (see [a dismissal's re-list](#settling-a-fix-that-pushes-nothing)). Lines
+that a clean merge of the base branch brings in are not
 reviewed: they are the base branch's code, and the checks run on the merged
 result.
 
