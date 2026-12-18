@@ -94,22 +94,33 @@ func (e ghHostErr) Error() string {
 
 func (e ghHostErr) Unwrap() error { return e.err }
 
-// onGitHub reports whether origin is on GitHub: either form names
-// github.com, or a host that gh has an account for, or, when neither holds,
-// gh is on PATH and origin names a host, gh repo view in primary finds the
-// repository. kingpin asks gh only when gh is on PATH, never about
-// github.com, and never about an origin that names no host.
-func onGitHub(ctx context.Context, primary, configured, effective string) (bool, error) {
+// originHosts returns the hosts of configured and effective, in order, with
+// each read as gh reads it (github.ResolveHost), skipping empty ones and
+// repeats.
+func originHosts(ctx context.Context, configured, effective string) []string {
 	var hosts []string
 	for _, form := range []string{configured, effective} {
-		h := github.HostOf(form)
-		if h == "" || hosts != nil && contains(hosts, h) {
+		h := github.ResolveHost(ctx, form)
+		if h == "" || contains(hosts, h) {
 			continue
 		}
-		if h == "github.com" {
+		hosts = append(hosts, h)
+	}
+	return hosts
+}
+
+// onGitHub reports whether origin is on GitHub: either form names github.com,
+// or a host gh has an account for, each form's host read as gh reads it
+// (github.ResolveHost). It decides from origin alone: gh repo view would
+// answer about whichever of the checkout's remotes gh picks. kingpin asks gh
+// only when gh is on PATH, never about github.com, and never about an origin
+// that names no host.
+func onGitHub(ctx context.Context, configured, effective string) (bool, error) {
+	hosts := originHosts(ctx, configured, effective)
+	for _, host := range hosts {
+		if host == "github.com" {
 			return true, nil
 		}
-		hosts = append(hosts, h)
 	}
 	if _, err := exec.LookPath("gh"); err != nil {
 		return false, nil
@@ -123,31 +134,20 @@ func onGitHub(ctx context.Context, primary, configured, effective string) (bool,
 			return true, nil
 		}
 	}
-	// gh's own rules are the last word on an origin that names a host: it
-	// resolves an ssh host alias with ssh -G and folds ssh.github.com into
-	// github.com, and the two rules above cannot. Its failure is the usual
-	// answer for an origin off GitHub. An origin that names no host, a path,
-	// is never a GitHub repository to gh, so gh is not asked about it.
-	if len(hosts) > 0 {
-		if _, err := github.New(ctx, primary); err == nil {
-			return true, nil
-		}
-	}
 	return false, nil
 }
 
 // unaskedHost is origin's host when onGitHub could not ask gh about it,
 // because gh is not on PATH: kingpin does not know whether it is a GitHub
-// host. It is empty when gh is on PATH or origin names no host. Call it only
-// once onGitHub has said false, so no form names github.com.
-func unaskedHost(configured, effective string) string {
+// host. The host is resolved as onGitHub resolves it. It is empty when gh is
+// on PATH or origin names no host. Call it only once onGitHub has said false,
+// so no form names github.com.
+func unaskedHost(ctx context.Context, configured, effective string) string {
 	if _, err := exec.LookPath("gh"); err == nil {
 		return ""
 	}
-	for _, form := range []string{configured, effective} {
-		if h := github.HostOf(form); h != "" {
-			return h
-		}
+	if hosts := originHosts(ctx, configured, effective); len(hosts) > 0 {
+		return hosts[0]
 	}
 	return ""
 }
@@ -168,7 +168,7 @@ func shipWay(ctx context.Context, primary, flag string) (way, error) {
 	if flag == "branch" {
 		return way{run.PublishBranch, "--publish branch chose it", configured}, nil
 	}
-	on, err := onGitHub(ctx, primary, configured, effective)
+	on, err := onGitHub(ctx, configured, effective)
 	if err != nil {
 		if flag == "pr" {
 			// gh cannot say whether origin's host is a GitHub it has an account
@@ -178,7 +178,7 @@ func shipWay(ctx context.Context, primary, flag string) (way, error) {
 		return way{}, fmt.Errorf("%w; --publish pr or --publish branch chooses how the run publishes instead", err)
 	}
 	if flag == "pr" && !on {
-		if host := unaskedHost(configured, effective); host != "" {
+		if host := unaskedHost(ctx, configured, effective); host != "" {
 			return way{}, usageErr{msg: fmt.Sprintf("--publish pr opens a pull request through gh, and gh is not on PATH to ask whether origin's host, %s, is a GitHub host: install gh and sign in with gh auth login --hostname %s", host, host)}
 		}
 		return way{}, usageErr{msg: fmt.Sprintf("--publish pr opens a pull request on GitHub, and origin (%s) is not on GitHub", configured)}
@@ -193,7 +193,7 @@ func shipWay(ctx context.Context, primary, flag string) (way, error) {
 		}
 		return way{run.PublishPR, why, configured}, nil
 	}
-	if host := unaskedHost(configured, effective); host != "" {
+	if host := unaskedHost(ctx, configured, effective); host != "" {
 		why := fmt.Sprintf("origin (%s) is not on github.com, and gh is not on PATH to ask whether %s is a GitHub host: with gh signed in to it (gh auth login --hostname %s), a new run opens a pull request", configured, host, host)
 		return way{run.PublishBranch, why, configured}, nil
 	}

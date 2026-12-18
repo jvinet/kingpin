@@ -259,6 +259,31 @@ func slowOnce(step string) bool {
 	return true
 }
 
+// fakeSSH stands in for ssh when the test binary runs as ssh. It accepts only
+// `ssh -G -- <host>`, logs the arguments, and answers with the host mapped by
+// $FAKE_STATE/ssh-hosts.
+func fakeSSH(args []string) int {
+	logTo("ssh.log", strings.Join(args, " ")+"\n")
+	if len(args) != 3 || args[0] != "-G" || args[1] != "--" {
+		fmt.Fprintln(os.Stderr, "fake ssh: only ssh -G -- <host>")
+		return 255
+	}
+	fmt.Printf("hostname %s\nport 22\n", fakeSSHHost(args[2]))
+	return 0
+}
+
+// fakeSSHHost reads $FAKE_STATE/ssh-hosts, whose lines are <host> <hostname>.
+func fakeSSHHost(host string) string {
+	if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "ssh-hosts")); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if f := strings.Fields(line); len(f) >= 2 && f[0] == host {
+				return strings.ToLower(f[1])
+			}
+		}
+	}
+	return host
+}
+
 // fakeGit stands in for git when the test binary runs as git: it refuses
 // --write-tree as an old git does, answers version, and forwards everything
 // else to $FAKE_REAL_GIT.
@@ -479,33 +504,41 @@ func fakeGH(args []string) int {
 		}
 		return 0
 	case sub == "repo view":
-		known := false
+		if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "gh-repo-view.err")); err == nil {
+			_, _ = os.Stderr.Write(b)
+			return 1
+		}
 		git := os.Getenv("FAKE_REAL_GIT")
 		if git == "" {
 			git = "git"
 		}
-		remote, _ := exec.Command(git, "config", "--get", "remote.origin.url").Output()
-		host := github.HostOf(strings.TrimSpace(string(remote)))
-		if host == "github.com" {
-			known = true
-		}
-		if host != "" {
-			if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "gh-auth.json")); err == nil {
-				var auth struct {
-					Hosts map[string]json.RawMessage `json:"hosts"`
-				}
-				if json.Unmarshal(b, &auth) == nil && auth.Hosts != nil {
-					if _, ok := auth.Hosts[host]; ok {
-						known = true
-					}
-				}
+		remoteLines, _ := exec.Command(git, "config", "--get-regexp", `^remote\..*\.url$`).Output()
+		authHosts := map[string]json.RawMessage{}
+		if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "gh-auth.json")); err == nil {
+			var auth struct {
+				Hosts map[string]json.RawMessage `json:"hosts"`
 			}
-			if b, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_STATE"), "gh-repo-view-hosts")); err == nil {
-				for _, line := range strings.Split(string(b), "\n") {
-					if strings.TrimSpace(line) == host {
-						known = true
-					}
-				}
+			if json.Unmarshal(b, &auth) == nil && auth.Hosts != nil {
+				authHosts = auth.Hosts
+			}
+		}
+		known := false
+		for _, line := range strings.Split(string(remoteLines), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 2 {
+				continue
+			}
+			host := fakeSSHHost(github.HostOf(fields[1]))
+			if host == "ssh.github.com" {
+				host = "github.com"
+			}
+			if host == "github.com" {
+				known = true
+				break
+			}
+			if _, ok := authHosts[host]; ok && host != "" {
+				known = true
+				break
 			}
 		}
 		if !known {

@@ -240,43 +240,130 @@ func TestTheseOriginsAreOnGitHub(t *testing.T) {
 	}
 }
 
-// gh's own rules find an ssh alias of github.com and ssh.github.com that
-// kingpin's URL host rules miss.
-func TestGHFindsAGitHubOriginTheRulesMiss(t *testing.T) {
+// ssh hosts count as the host ssh -G names, as gh reads them.
+func TestSSHHostsResolveAsGHResolvesThem(t *testing.T) {
 	ctx := context.Background()
-	e := newEnv(t)
-	for _, c := range []struct {
-		name, origin, host string
-	}{
-		{"ssh host alias", "git@github-work:o/r.git", "github-work"},
-		{"ssh.github.com", "ssh://git@ssh.github.com:443/o/r.git", "ssh.github.com"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			for _, name := range []string{"gh-auth.exit", "gh.log"} {
-				_ = os.Remove(filepath.Join(e.fakes, name))
+	t.Run("ssh alias of github.com", func(t *testing.T) {
+		e := newEnv(t)
+		if err := os.WriteFile(filepath.Join(e.fakes, "ssh-hosts"), []byte("github-work github.com\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dir := tempRepoWithOrigin(t, func(d string) {
+			sh(t, d, "git", "config", "remote.origin.url", "git@github-work:o/r.git")
+		})
+		w, err := shipWay(ctx, dir, "")
+		if err != nil || w.publish != run.PublishPR || w.why != "origin (git@github-work:o/r.git) is on GitHub" {
+			t.Errorf("shipWay = %+v, %v; want pr origin git@github-work:o/r.git", w, err)
+		}
+		w, err = shipWay(ctx, dir, "pr")
+		if err != nil || w.publish != run.PublishPR {
+			t.Errorf("shipWay --publish pr = %+v, %v; want pr", w, err)
+		}
+		if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+			t.Errorf("gh.log exists without a gh call: %v", err)
+		}
+		b, err := os.ReadFile(filepath.Join(e.fakes, "ssh.log"))
+		if err != nil || !strings.Contains(string(b), "-G -- github-work\n") {
+			t.Errorf("ssh.log = %q, %v; want -G -- github-work", b, err)
+		}
+	})
+	t.Run("ssh.github.com", func(t *testing.T) {
+		e := newEnv(t)
+		dir := tempRepoWithOrigin(t, func(d string) {
+			sh(t, d, "git", "config", "remote.origin.url", "ssh://git@ssh.github.com:443/o/r.git")
+		})
+		w, err := shipWay(ctx, dir, "")
+		if err != nil || w.publish != run.PublishPR || w.why != "origin (ssh://git@ssh.github.com:443/o/r.git) is on GitHub" {
+			t.Errorf("shipWay = %+v, %v; want pr origin ssh.github.com", w, err)
+		}
+		if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+			t.Errorf("gh.log exists without a gh call: %v", err)
+		}
+		b, err := os.ReadFile(filepath.Join(e.fakes, "ssh.log"))
+		if err != nil || !strings.Contains(string(b), "-G -- ssh.github.com\n") {
+			t.Errorf("ssh.log = %q, %v; want -G -- ssh.github.com", b, err)
+		}
+	})
+	t.Run("ghe through ssh alias", func(t *testing.T) {
+		e := newEnv(t)
+		if err := os.WriteFile(filepath.Join(e.fakes, "ssh-hosts"), []byte("work-ghe ghe.example\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(e.fakes, "gh-auth.json"), []byte(`{"hosts":{"ghe.example":[{"state":"success"}]}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dir := tempRepoWithOrigin(t, func(d string) {
+			sh(t, d, "git", "config", "remote.origin.url", "git@work-ghe:o/r.git")
+		})
+		w, err := shipWay(ctx, dir, "")
+		if err != nil || w.publish != run.PublishPR || w.why != "origin (git@work-ghe:o/r.git) is on GitHub" {
+			t.Errorf("shipWay = %+v, %v; want pr origin git@work-ghe:o/r.git", w, err)
+		}
+		b, err := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		if err != nil || !strings.Contains(string(b), "auth status --hostname ghe.example") || strings.Contains(string(b), "work-ghe") {
+			t.Errorf("gh.log = %q, %v; want auth status for ghe.example and not work-ghe", b, err)
+		}
+	})
+}
+
+func TestAnotherRemoteOnGitHubLeavesOriginOffGitHub(t *testing.T) {
+	ctx := context.Background()
+	for _, name := range []string{"upstream", "mirror"} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			const origin = "ssh://git@example.org/tool.git"
+			sh(t, e.primary, "git", "config", "--unset", "url."+e.origin+".insteadOf")
+			sh(t, e.primary, "git", "config", "remote.origin.url", origin)
+			sh(t, e.primary, "git", "remote", "add", name, "https://github.com/o/r.git")
+			w, err := shipWay(ctx, e.primary, "")
+			if err != nil || w.publish != run.PublishBranch || w.why != "origin ("+origin+") is not on GitHub" {
+				t.Errorf("shipWay = %+v, %v; want branch origin %s", w, err, origin)
 			}
-			if err := os.WriteFile(filepath.Join(e.fakes, "gh-auth.json"), []byte(`{"hosts":{}}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(e.fakes, "gh-repo-view-hosts"), []byte(c.host+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			dir := tempRepoWithOrigin(t, func(d string) {
-				sh(t, d, "git", "config", "remote.origin.url", c.origin)
-			})
-			w, err := shipWay(ctx, dir, "")
-			if err != nil || w.publish != run.PublishPR || w.why != "origin ("+c.origin+") is on GitHub" {
-				t.Errorf("shipWay = %+v, %v; want pr origin %s", w, err, c.origin)
-			}
-			w, err = shipWay(ctx, dir, "pr")
-			if err != nil || w.publish != run.PublishPR {
-				t.Errorf("shipWay --publish pr = %+v, %v; want pr", w, err)
-			}
-			b, err := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
-			if err != nil || !strings.Contains(string(b), "repo view") {
-				t.Errorf("gh.log = %q, %v; want a repo view call", b, err)
+			code, out := kingpin(t, "review", "1", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+			if code != 1 || !strings.Contains(out, "origin ("+origin+") is not on GitHub") {
+				t.Errorf("review: exit %d:\n%s; want exit 1 saying origin is not on GitHub", code, out)
 			}
 		})
+	}
+}
+
+func TestAGitHubAliasGHCannotReadStopsWithGHsError(t *testing.T) {
+	e := newEnv(t)
+	const alias = "git@github-work:o/r.git"
+	sh(t, e.primary, "git", "config", "--unset", "url."+e.origin+".insteadOf")
+	sh(t, e.primary, "git", "config", "remote.origin.url", alias)
+	sh(t, e.primary, "git", "config", "url."+e.origin+".insteadOf", alias)
+	if err := os.WriteFile(filepath.Join(e.fakes, "ssh-hosts"), []byte("github-work github.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.fakes, "gh-repo-view.err"), []byte("GraphQL: Could not resolve to a Repository with the name 'o/r'.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	w, err := shipWay(ctx, e.primary, "")
+	if err != nil || w.publish != run.PublishPR || w.why != "origin ("+alias+") is on GitHub" {
+		t.Errorf("shipWay = %+v, %v; want pr origin %s", w, err, alias)
+	}
+	issue := writeLocalIssue(t)
+	for _, c := range []struct {
+		name string
+		args []string
+	}{
+		{"ship --file", []string{"ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet"}},
+		{"ship --file --publish pr", []string{"ship", "--file", issue, "--publish", "pr", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet"}},
+		{"ship issue", []string{"ship", "12", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet"}},
+		{"review", []string{"review", "6", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			code, out := kingpin(t, c.args...)
+			if code != 1 || !strings.Contains(out, "Could not resolve to a Repository") ||
+				strings.Contains(out, "is not on GitHub") || strings.Contains(out, "issue numbers need a GitHub repository") {
+				t.Errorf("exit %d:\n%s; want exit 1 with gh's error and no fallback", code, out)
+			}
+		})
+	}
+	if ids, _ := run.List(e.state); len(ids) != 0 {
+		t.Errorf("a failed ship left run directories: %v", ids)
 	}
 }
 
@@ -312,8 +399,8 @@ func TestAnotherHostIsABranchRun(t *testing.T) {
 			t.Errorf("shipWay = %+v, %v; want branch origin %s", w, err, ghe)
 		}
 		b, err := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
-		if err != nil || !strings.Contains(string(b), "repo view") {
-			t.Errorf("gh.log = %q, %v; want a repo view call", b, err)
+		if err != nil || !strings.Contains(string(b), "auth status --hostname ghe.example") || strings.Contains(string(b), "repo view") {
+			t.Errorf("gh.log = %q, %v; want auth status for ghe.example and no repo view", b, err)
 		}
 	})
 	t.Run("account with error state", func(t *testing.T) {
@@ -587,8 +674,8 @@ func TestReviewIsRefusedWithoutGitHub(t *testing.T) {
 	}
 }
 
-// Review reaches a github.com origin and an ssh alias gh's repo view finds,
-// without an "is not on GitHub" refusal.
+// Review reaches a github.com origin and an ssh alias ssh -G resolves to
+// github.com, without an "is not on GitHub" refusal.
 func TestReviewReachesGitHubOrigins(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -604,7 +691,7 @@ func TestReviewReachesGitHubOrigins(t *testing.T) {
 			sh(t, e.primary, "git", "config", "remote.origin.url", c.origin)
 			if c.alias {
 				sh(t, e.primary, "git", "config", "url."+e.origin+".insteadOf", c.origin)
-				if err := os.WriteFile(filepath.Join(e.fakes, "gh-repo-view-hosts"), []byte("github-work\n"), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(e.fakes, "ssh-hosts"), []byte("github-work github.com\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -619,6 +706,7 @@ func TestReviewReachesGitHubOrigins(t *testing.T) {
 // unaskedHost names the host of the first form of origin that has one,
 // whichever form that is, and nothing while gh is on PATH to ask.
 func TestUnaskedHost(t *testing.T) {
+	ctx := context.Background()
 	t.Run("no gh", func(t *testing.T) {
 		t.Setenv("PATH", noGHPath(t))
 		for _, c := range []struct{ configured, effective, want string }{
@@ -626,15 +714,34 @@ func TestUnaskedHost(t *testing.T) {
 			{"/srv/r.git", "https://ghe.example/o/r.git", "ghe.example"},
 			{"/srv/r.git", "/srv/r.git", ""},
 		} {
-			if got := unaskedHost(c.configured, c.effective); got != c.want {
+			if got := unaskedHost(ctx, c.configured, c.effective); got != c.want {
 				t.Errorf("unaskedHost(%q, %q) = %q, want %q", c.configured, c.effective, got, c.want)
 			}
 		}
 	})
 	t.Run("gh on PATH", func(t *testing.T) {
 		newEnv(t)
-		if got := unaskedHost("https://ghe.example/o/r.git", ""); got != "" {
+		if got := unaskedHost(ctx, "https://ghe.example/o/r.git", ""); got != "" {
 			t.Errorf("unaskedHost with gh on PATH = %q, want none", got)
+		}
+	})
+	t.Run("ssh alias without gh", func(t *testing.T) {
+		dir := noGHPath(t)
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(self, filepath.Join(dir, "ssh")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir)
+		state := t.TempDir()
+		t.Setenv("FAKE_STATE", state)
+		if err := os.WriteFile(filepath.Join(state, "ssh-hosts"), []byte("work-alias ghe.example\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := unaskedHost(ctx, "git@work-alias:o/r.git", ""); got != "ghe.example" {
+			t.Errorf("unaskedHost alias = %q, want ghe.example", got)
 		}
 	})
 }

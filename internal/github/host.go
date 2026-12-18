@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"os/exec"
 	"strings"
 )
 
@@ -35,6 +36,57 @@ func HostOf(remote string) string {
 		host = host[i+1:]
 	}
 	return strings.ToLower(host)
+}
+
+// ResolveHost returns the host of remote as gh reads it. For an ssh form — a
+// URL whose scheme, case-insensitively, is ssh, git+ssh or ssh+git, or the
+// scp-like [user@]host:path — it runs `ssh -G -- <host>` and takes the first
+// non-empty hostname line from its output, lowercased; ssh -G prints the
+// configuration for the host and connects to nothing. gh reads an ssh remote's
+// host this way before it matches the remote to a host it knows: with a stub
+// ssh on PATH that answered `ssh -G github-work` with hostname github.com,
+// gh 2.107.0 took `git@github-work:…` for github.com (measured 2026-12-17).
+// So an ssh host alias counts as the host it names, and ssh.github.com,
+// GitHub's ssh over port 443, counts as github.com. Measured with OpenSSH
+// 10.6p2 on 2026-12-17: it prints hostname in lower case, and with --, a host
+// that starts with - is refused (`hostname contains invalid characters`, exit
+// 255) instead of read as an option. When ssh is not on PATH, fails, or prints
+// no hostname line, the URL's own host is the fallback.
+func ResolveHost(ctx context.Context, remote string) string {
+	host := HostOf(remote)
+	if host == "" {
+		return host
+	}
+	sshForm := true
+	if i := strings.Index(remote, "://"); i >= 0 {
+		switch strings.ToLower(remote[:i]) {
+		case "ssh", "git+ssh", "ssh+git":
+		default:
+			sshForm = false
+		}
+	}
+	if !sshForm {
+		return host
+	}
+	if out, err := exec.CommandContext(ctx, "ssh", "-G", "--", host).Output(); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			trimmed := strings.TrimLeft(line, " \t")
+			fields := strings.Fields(trimmed)
+			if len(fields) == 0 || fields[0] != "hostname" {
+				continue
+			}
+			value := strings.TrimSpace(strings.TrimPrefix(trimmed, "hostname"))
+			if value == "" {
+				continue
+			}
+			host = strings.ToLower(value)
+			break
+		}
+	}
+	if host == "ssh.github.com" {
+		return "github.com"
+	}
+	return host
 }
 
 // HasAccount reports whether gh has an account for host: whether

@@ -68,7 +68,7 @@ A run's files live under `$XDG_STATE_HOME/kingpin/runs/` (`$KINGPIN_STATE_DIR` o
   - the `git blame` the full_reviews and reopen rules read;
   - the base branch's `REVIEW.md` (`FileAt`);
   - and, for a run with no pull request, origin's URLs and HEAD, the changed files, `merge-tree`, `commit-tree` and the push of a merge commit.
-- `internal/github/` — GitHub through the `gh` CLI: the issue, the PR, its changed files, comments and checks, and its merge; `host.go` reads a remote's host and whether gh has an account for it.
+- `internal/github/` — GitHub through the `gh` CLI: the issue, the PR, its changed files, comments and checks, and its merge; `host.go` reads a remote's host (an ssh host resolved with `ssh -G`, as gh does) and whether gh has an account for it.
 - `internal/notify/` — the config's notify command, which tells a terminal such as Pigeon what a run is doing: one word per change, its data in `KINGPIN_*` variables, run in a process group of its own with no terminal, and killed after 5s. The loop sends through `Deps.Notify`; `cmd/kingpin` sends `exit` as the process exits.
 - `docs/design/architecture.md` — the design.
 

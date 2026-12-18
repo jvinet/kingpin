@@ -1848,25 +1848,31 @@ run publishes.
 kingpin chooses the way when it creates the run, from origin. It is on GitHub
 when either form of origin's URL, `git config --get remote.origin.url` or
 `git remote get-url origin` with `insteadOf` applied, names `github.com`, or a
-host that gh has an account for, or, as a last check when gh is on `PATH`,
-neither holds and origin names a host, `gh repo view` in the primary checkout
-finds the repository; gh
-resolves an ssh host alias with `ssh -G` and folds `ssh.github.com` into
-`github.com`, which kingpin's rules do not. For an origin on no host gh knows,
-`gh repo view` fails in about 30 ms (gh 2.107.0, measured 2026-12-17), and the
-run is a branch run. It asks gh only when gh is on `PATH`, never about
+host that gh has an account for. An ssh form's host (the scp-like
+`[user@]host:path`, or a URL whose scheme is `ssh`, `git+ssh` or `ssh+git`) is
+read as gh reads it: kingpin runs `ssh -G -- <host>`, takes its `hostname` line,
+and folds `ssh.github.com` into `github.com`, so an ssh host alias counts as the
+host it names. With no `ssh` on `PATH`, a failing `ssh`, or no `hostname` line,
+the URL's own host is used, and `ssh.github.com` still folds. It decides from
+origin alone and never asks `gh repo view`, which answers about whichever of the
+checkout's remotes gh picks: with origin on another host and a second remote on
+`github.com`, gh 2.107.0 printed the second remote's repository (measured
+2026-12-17). When origin is on GitHub and gh cannot read the repository (another
+account, an expired token, an organization's SSO), `ship` and `review` stop
+with gh's own error from `gh repo view`, before a run is created; they do not
+fall back to a branch run. It asks gh only when gh is on `PATH`, never about
 `github.com` and never about an origin that names no host, such as a path, and
-asks a host by `auth status --hostname <host> --json hosts`,
-with the evidence in `HasAccount`'s comment. When gh is there but answers
-with no such JSON, the run is refused, naming `--publish`; with `--publish pr`
-it is not refused, because kingpin takes the person's word and makes a pr run.
-Any other origin
-gives a branch run, and no origin is refused with "this repository has no origin: kingpin pushes the run's branch to origin, and runs without a remote are not built yet".
-With no gh on `PATH`, an origin on a host other than `github.com` still gives a
-branch run, but its reason, the refusal of `--publish pr` and the refusal of
-`kingpin review` say that gh was not there to ask about the host, and name
-`gh auth login --hostname <host>`; an origin with no host reads as not on
-GitHub.
+asks a host by `auth status --hostname <host> --json hosts`, with the evidence
+in `HasAccount`'s comment. When gh is there but answers with no such JSON, the
+run is refused, naming `--publish`; with `--publish pr` it is not refused, because
+kingpin takes the person's word and makes a pr run. Any other origin gives a
+branch run, and no origin is refused with "this repository has no origin:
+kingpin pushes the run's branch to origin, and runs without a remote are not
+built yet". With no gh on `PATH`, an origin on a host other than `github.com`
+still gives a branch run, but its reason, the refusal of `--publish pr` and the
+refusal of `kingpin review` say that gh was not there to ask about the host, and
+name `gh auth login --hostname <host>`, where `<host>` is origin's host as
+resolved above; an origin with no host reads as not on GitHub.
 
 `--publish pr|branch` on `ship` chooses instead. `--publish branch` calls gh for
 nothing; `--publish pr` with an origin not on GitHub is a usage error naming

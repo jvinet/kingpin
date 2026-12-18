@@ -75,3 +75,66 @@ exit "${FAKE_GH_EXIT:-0}"
 		})
 	}
 }
+
+func TestResolveHost(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_SSH_LOG"
+printf '%b' "$FAKE_SSH_OUT"
+exit "${FAKE_SSH_EXIT:-0}"
+`
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx := context.Background()
+	for _, c := range []struct {
+		name, remote, out, exit, want, logged string
+	}{
+		{"a", "https://ghe.example/o/r.git", "", "0", "ghe.example", ""},
+		{"b", "git://example.org/r.git", "", "0", "example.org", ""},
+		{"c", "/srv/r.git", "", "0", "", ""},
+		{"d", "file:///srv/r.git", "", "0", "", ""},
+		{"e", "git@github-work:o/r.git", "hostname github.com\nport 22\n", "0", "github.com", "-G -- github-work"},
+		{"f", "ssh://git@Work-Alias:2222/o/r.git", "port 22\nhostname GHE.example\n", "0", "ghe.example", "-G -- work-alias"},
+		{"g", "git+ssh://git@alias/o/r.git", "hostname github.com\n", "0", "github.com", "-G -- alias"},
+		{"h", "ssh+git://git@alias/o/r.git", "hostname github.com\n", "0", "github.com", "-G -- alias"},
+		{"i", "ssh://git@ssh.github.com:443/o/r.git", "hostname ssh.github.com\n", "0", "github.com", "-G -- ssh.github.com"},
+		{"j", "git@alias:o/r.git", "hostname ssh.github.com\n", "0", "github.com", "-G -- alias"},
+		{"k", "git@github-work:o/r.git", "hostname github.com\n", "255", "github-work", "-G -- github-work"},
+		{"l", "git@github-work:o/r.git", "port 22\n", "0", "github-work", "-G -- github-work"},
+		{"m", "git@github-work:o/r.git", "hostname \n", "0", "github-work", "-G -- github-work"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			logPath := filepath.Join(t.TempDir(), "ssh.log")
+			t.Setenv("FAKE_SSH_LOG", logPath)
+			t.Setenv("FAKE_SSH_OUT", c.out)
+			t.Setenv("FAKE_SSH_EXIT", c.exit)
+			got := ResolveHost(ctx, c.remote)
+			if got != c.want {
+				t.Errorf("ResolveHost(%q) = %q, want %q", c.remote, got, c.want)
+			}
+			b, err := os.ReadFile(logPath)
+			if c.logged == "" {
+				if !os.IsNotExist(err) {
+					t.Errorf("ssh was called: %q (%v); want no call", b, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("ssh log: %v; want %q", err, c.logged)
+			} else if got := strings.TrimSpace(string(b)); got != c.logged {
+				t.Errorf("ssh log = %q, want %q", got, c.logged)
+			}
+		})
+	}
+	t.Run("no ssh on PATH", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		if got := ResolveHost(ctx, "git@github-work:o/r.git"); got != "github-work" {
+			t.Errorf("ResolveHost without ssh = %q, want github-work", got)
+		}
+		if got := ResolveHost(ctx, "ssh://git@ssh.github.com:443/o/r.git"); got != "github.com" {
+			t.Errorf("ResolveHost ssh.github.com without ssh = %q, want github.com", got)
+		}
+	})
+}

@@ -26,6 +26,8 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeGH(os.Args[1:]))
 	case "notify":
 		os.Exit(fakeNotify(os.Args[1:]))
+	case "ssh":
+		os.Exit(fakeSSH(os.Args[1:]))
 	case "git":
 		os.Exit(fakeGit(os.Args[1:]))
 	}
@@ -41,8 +43,8 @@ type env struct {
 	primary, origin, state, fakes, bin string
 }
 
-// newEnv makes a repository with a bare origin, puts the fake claude, gh and
-// notify command on PATH, points kingpin's state and config at empty
+// newEnv makes a repository with a bare origin, puts the fake claude, gh,
+// notify and ssh commands on PATH, points kingpin's state and config at empty
 // directories, and runs the test from the primary checkout.
 func newEnv(t *testing.T) *env {
 	t.Helper()
@@ -69,7 +71,7 @@ func newEnv(t *testing.T) *env {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"claude", "gh", "notify"} {
+	for _, name := range []string{"claude", "gh", "notify", "ssh"} {
 		if err := os.Symlink(self, filepath.Join(bin, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -266,14 +268,15 @@ func TestShipALocalIssueToReady(t *testing.T) {
 	_ = dir
 }
 
-// An origin ssh alias that gh's repo view resolves is a pr run end to end.
+// An origin ssh alias that ssh -G resolves to github.com is a pr run end to
+// end.
 func TestShipAnSSHHostAliasToReady(t *testing.T) {
 	e := newEnv(t)
 	const alias = "git@github-work:o/r.git"
 	sh(t, e.primary, "git", "config", "--unset", "url."+e.origin+".insteadOf")
 	sh(t, e.primary, "git", "config", "remote.origin.url", alias)
 	sh(t, e.primary, "git", "config", "url."+e.origin+".insteadOf", alias)
-	if err := os.WriteFile(filepath.Join(e.fakes, "gh-repo-view-hosts"), []byte("github-work\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(e.fakes, "ssh-hosts"), []byte("github-work github.com\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	issue := filepath.Join(t.TempDir(), "issue.md")
