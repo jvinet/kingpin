@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -436,6 +437,73 @@ func TestResumeFixABranchRun(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
 		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
 		t.Errorf("a branch reopen called gh:\n%s", b)
+	}
+}
+
+// A branch run whose worktree has a commit past the ready commit is refused
+// with advice that works: keep the commit on a branch, reset the worktree to
+// the reviewed commit, and the same resume reopens the run.
+func TestResumeFixABranchRunAfterAMovedWorktree(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("FAKE_LOW", "1")
+	branchOrigin(t, e)
+	issue := filepath.Join(t.TempDir(), "issue.md")
+	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet"); code != 0 {
+		t.Fatalf("ship: exit %d:\n%s", code, out)
+	}
+	dir, st := onlyRun(t)
+	if st.Status != run.Ended || !st.Ready || st.Round != 1 {
+		t.Fatalf("status %s, ready %v, round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+	}
+	readyCommit := st.Reviewed
+	// A branch run's end removes its clean, pushed worktree and its local
+	// branch, so make the worktree again at the ready commit before adding a
+	// commit of its own.
+	sh(t, e.primary, "git", "worktree", "add", "--quiet", "-B", st.Branch, st.Worktree, readyCommit)
+	sh(t, st.Worktree, "git", "commit", "--allow-empty", "-m", "later")
+	later := sh(t, st.Worktree, "git", "rev-parse", "HEAD")
+
+	const request = "Keep the old flag as an alias."
+	code, out := kingpin(t, "resume", "--run", st.Code, "--fix", "none", "--message", request)
+	if code != 1 {
+		t.Fatalf("resume with a moved worktree: exit %d:\n%s; want exit 1", code, out)
+	}
+	want := "move what differs out of the worktree, to a branch of its own or a stash, leave the worktree at " + readyCommit[:10] + " with nothing uncommitted, and reopen the run again"
+	if !strings.Contains(out, want) {
+		t.Errorf("resume refusal lacks %q:\n%s", want, out)
+	}
+	checkBranchOutput(t, out)
+	if got := sh(t, st.Worktree, "git", "rev-parse", "HEAD"); got != later {
+		t.Errorf("worktree HEAD = %s, want the new commit %s", got, later)
+	}
+
+	sh(t, st.Worktree, "git", "branch", "keep")
+	sh(t, st.Worktree, "git", "reset", "--keep", readyCommit)
+	code, out = kingpin(t, "resume", "--run", st.Code, "--fix", "none", "--message", request)
+	if code != 0 {
+		claudeLog, _ := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
+		t.Fatalf("resume after following the advice: exit %d:\n%s\nclaude calls:\n%s", code, out, claudeLog)
+	}
+	if want := "kingpin: reopened run " + st.Code + " after round 1's review: its lead does what you asked\n"; !strings.Contains(out, want) {
+		t.Errorf("the reopen was not printed, want %q:\n%s", want, out)
+	}
+	checkBranchOutput(t, out)
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Status != run.Ended || !st.Ready || st.Round != 2 {
+		t.Fatalf("after the fix: %s, ready %v, round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+	}
+	if st.Reopened == nil || *st.Reopened != (review.Ready{Round: 1, Commit: readyCommit}) {
+		t.Errorf("Reopened = %+v, want round 1 at %s", st.Reopened, readyCommit)
+	}
+	wantDecision := "After round 1's review found the branch ready, a person asked for this: " + request
+	if !slices.ContainsFunc(st.Decisions, func(d run.Decision) bool { return d.Decision == wantDecision }) {
+		t.Errorf("decisions %+v lack %q", st.Decisions, wantDecision)
 	}
 }
 

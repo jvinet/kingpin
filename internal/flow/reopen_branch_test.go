@@ -197,6 +197,7 @@ func TestReopenABranchRunRefuses(t *testing.T) {
 		wantErr  string
 		contains []string
 		restored bool
+		kept     bool
 	}{
 		{
 			name: "branch moved",
@@ -305,7 +306,22 @@ func TestReopenABranchRunRefuses(t *testing.T) {
 					return sha("elsewhere"), os.MkdirAll(st.Worktree, 0o700)
 				}
 			},
-			contains: []string{"A fix starts clean, from the commit that review read", "and reopen the run again"},
+			contains: []string{
+				"A fix starts clean, from the commit that review read",
+				"move what differs out of the worktree, to a branch of its own or a stash, leave the worktree at " + short(sha("fix: round 1")) + " with nothing uncommitted, and reopen the run again",
+			},
+		},
+		{
+			name:     "uncommitted changes",
+			restored: true,
+			kept:     true,
+			mod: func(_ *testing.T, w *world, _ *run.Dir, _ *run.State, _ *Deps) {
+				w.repo.dirty = " M a.go\n"
+			},
+			contains: []string{
+				" M a.go",
+				"move what differs out of the worktree, to a branch of its own or a stash, leave the worktree at " + short(sha("fix: round 1")) + " with nothing uncommitted, and reopen the run again",
+			},
 		},
 	}
 	for _, c := range cases {
@@ -338,6 +354,9 @@ func TestReopenABranchRunRefuses(t *testing.T) {
 				if c.name == "on another commit" && strings.Contains(err.Error(), "kingpin review") {
 					t.Errorf("branch worktree error names kingpin review: %q", err)
 				}
+				if (c.name == "on another commit" || c.name == "uncommitted changes") && strings.Contains(err.Error(), "push") {
+					t.Errorf("branch worktree error tells the person to push: %q", err)
+				}
 				noPR(t, err)
 				after, err := os.ReadFile(d.File("run.json"))
 				if err != nil {
@@ -356,10 +375,14 @@ func TestReopenABranchRunRefuses(t *testing.T) {
 				if w.restored != wantRestored {
 					t.Errorf("restored %d times, want %d", w.restored, wantRestored)
 				}
-				if _, err := os.Stat(w.wt); err == nil {
-					t.Error("a worktree was left behind")
+				if _, err := os.Stat(w.wt); (err == nil) != c.kept {
+					if c.kept {
+						t.Error("the worktree of a dirty branch run was removed")
+					} else {
+						t.Error("a worktree was left behind")
+					}
 				}
-				if c.restored && w.removed != 2 {
+				if c.restored && !c.kept && w.removed != 2 {
 					t.Errorf("worktree removed %d times, want 2", w.removed)
 				}
 			})

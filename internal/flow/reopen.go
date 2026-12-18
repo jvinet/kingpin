@@ -258,7 +258,7 @@ func (l *Loop) reopen(ctx context.Context, r *Reopened) error {
 			why += "; " + RemoveWorktreeIfDone(ctx, st, l.deps)
 		}
 		if st.NoPR() {
-			return fmt.Errorf("%s. A fix starts clean, from the commit that review read: commit, push or remove what differs, and reopen the run again", why)
+			return fmt.Errorf("%s. A fix starts clean, from the commit that review read: move what differs out of the worktree, to a branch of its own or a stash, leave the worktree at %s with nothing uncommitted, and reopen the run again", why, short(st.Reviewed))
 		}
 		return fmt.Errorf("%s. A fix starts clean, from the commit that review read: commit, push or remove what differs, or start a new run with kingpin review %d", why, st.PR.Number)
 	}
