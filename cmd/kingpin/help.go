@@ -169,8 +169,9 @@ var pages = map[string]page{
 			"or none. --message says what else the lead is to do, and the lead " +
 			"answers for it. When the PR now conflicts with its base branch, the lead " +
 			"merges the base in, and needs neither findings nor a message for that. " +
-			"The PR must be open and still at the commit that review read, or, in a " +
-			"run with no PR, origin's branch must be at it. A review " +
+			"The PR must be open and still at the commit that review read. In a run " +
+			"with no PR, origin's branch must be at it, or, with no remote, the local " +
+			"branch must be at it and the base branch must not already hold it. A review " +
 			"of the fix follows, at the run's --block-on: it covers the change since the " +
 			"ready verdict, and a finding on older code does not block unless it ranks " +
 			"high or re-lists an earlier finding; a finding that re-lists one a person " +

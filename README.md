@@ -223,8 +223,8 @@ to `max_check_fixes`. A fix of findings that rejects them stops the run, and
   stopped/detached runs too (never active loops, and never worktrees with unpushed
   work). Prune keeps a local run's branch. Use `--dry-run` to preview.
 - **Help:** `kingpin help` and `kingpin help <command>` show every flag and
-  example. The pages cover both ways a run publishes: a PR, or a branch with no
-  PR.
+  example. The pages cover three ways a run publishes: a PR, a branch with no
+  PR, or a branch with no remote.
 
 ## Configuration
 

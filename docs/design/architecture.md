@@ -1466,8 +1466,8 @@ commands: `round 2`, `turn 3`, `brief 1`, a step's name, `all`, `wrap`, `tools`,
 (see [Restarting a run](#restarting-a-run)), and `q`. `takeover` needs a loop that
 runs: once the view's loop has returned, it says so, and sends no request that a
 later loop would read. `kingpin help` lists the keys on the page of each command
-that opens the view. Its pages cover both ways a run publishes: a PR, or a branch
-with no PR.
+that opens the view. Its pages cover three ways a run publishes: a PR, a branch
+with no PR, or a branch with no remote.
 
 **Long lines.** Unwrapped, a line too long for the events pane is cut, and a `…`
 takes its last cell. In the events pane, `h` and `l`, or the arrow keys, scroll the

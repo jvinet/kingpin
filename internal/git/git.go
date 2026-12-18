@@ -614,8 +614,9 @@ func (r Repo) DeleteRemoteBranch(ctx context.Context, branch, at string) error {
 // uncommitted change to a file the merge does not touch. git refuses, and
 // moves nothing, when the checkout's own changes would be overwritten (an
 // untracked file in the way, or a change to a file the merge touches), when a
-// merge or a rebase is in progress there, and when the commit is not ahead of
-// the branch.
+// merge or a rebase is in progress there, and when the branch cannot
+// fast-forward to the commit. When the branch already holds the commit, git
+// prints `Already up to date.`, exits 0 and moves nothing.
 func (r Repo) MergeFFOnly(ctx context.Context, commit string) error {
 	_, err := r.Run(ctx, "merge", "--ff-only", commit)
 	return err
