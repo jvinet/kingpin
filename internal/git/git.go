@@ -89,7 +89,7 @@ func (r Repo) Head(ctx context.Context) (string, error) {
 
 // Branch returns the checked-out branch, or "" when HEAD is detached.
 func (r Repo) Branch(ctx context.Context) (string, error) {
-	out, err := r.Run(ctx, "symbolic-ref", "--quiet", "--short", "HEAD")
+	out, err := r.Run(ctx, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil {
 		var ge *Error
 		if errors.As(err, &ge) && strings.TrimSpace(ge.Stderr) == "" {
@@ -97,7 +97,7 @@ func (r Repo) Branch(ctx context.Context) (string, error) {
 		}
 		return "", err
 	}
-	return out, nil
+	return strings.TrimPrefix(out, "refs/heads/"), nil
 }
 
 // Status returns `git status --porcelain`: empty when nothing is uncommitted.

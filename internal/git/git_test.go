@@ -65,6 +65,16 @@ func commit(t *testing.T, dir, file, msg string) string {
 	return run(t, dir, "rev-parse", "HEAD")
 }
 
+// A branch named main is still main when a tag has the same name.
+func TestBranchNameDespiteATagOfTheSameName(t *testing.T) {
+	ctx := context.Background()
+	dir := localRepo(t)
+	run(t, dir, "tag", "main", "HEAD")
+	if got, err := (Repo{Dir: dir}).Branch(ctx); err != nil || got != "main" {
+		t.Errorf("Branch with a tag named main = %q, %v; want main, nil", got, err)
+	}
+}
+
 func TestWorktreeBranchAndPush(t *testing.T) {
 	ctx := context.Background()
 	primary := origin(t)
