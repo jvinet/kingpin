@@ -120,7 +120,9 @@ type Dismissal struct {
 	Of     string    `json:"of,omitempty"` // in a review after a reopen, the dismissed finding this one re-lists
 }
 
-// Blocks reports whether the finding blocks a ready verdict under the gate blockOn: a finding at or above the gate does, unless the full_reviews rule or the reopen rule exempts it, or a person dismissed it.
+// Blocks reports whether the finding blocks a ready verdict under the gate
+// blockOn: a finding at or above the gate does, unless the full_reviews rule
+// or the reopen rule exempts it, or a person dismissed it.
 func (f Finding) Blocks(blockOn string) bool {
 	return !f.Exempt && !f.ExemptReopen && f.Dismissed == nil && Blocks(f.Severity, blockOn)
 }
@@ -339,7 +341,8 @@ func (r *Reviewed) Tally() map[string]int {
 }
 
 // Blocking returns the findings that block: those at or above the gate that
-// neither the full_reviews rule nor the reopen rule exempts, nor a person dismissed.
+// neither the full_reviews rule nor the reopen rule exempts, and that no
+// person dismissed.
 func (r *Reviewed) Blocking(blockOn string) []Finding {
 	var out []Finding
 	for _, f := range r.Findings {

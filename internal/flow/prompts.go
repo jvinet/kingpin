@@ -1079,7 +1079,9 @@ func uncommittedPrompt(porcelain, terminal string) string {
 	return fmt.Sprintf("## Uncommitted changes\n\nkingpin pushes only commits, and the worktree has changes that are not\ncommitted:\n\n```\n%s\n```\n\nCommit what belongs to the change, and remove what does not, such as a scratch\nfile or a build output that is not ignored. Then end your turn with `%s` again,\nwith its whole status block: kingpin reads the new status in place of the last\none.", porcelain, terminal)
 }
 
-// nothingPushedPrompt is a resumed lead's prompt after its fix of a review's findings made no commit and stopped the run. A check fix that makes none does not stop: kingpin runs its checks again (rerunFailing).
+// nothingPushedPrompt is a resumed lead's prompt after its fix of a review's
+// findings made no commit and stopped the run. A check fix that makes none does
+// not stop: kingpin runs its checks again (rerunFailing).
 func nothingPushedPrompt(items []string) string {
 	return fmt.Sprintf("## Your fix made no commit\n\n"+
 		"Your last fix of the review's findings made no new commit, so kingpin pushed\n"+

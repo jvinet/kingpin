@@ -1110,7 +1110,7 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 	if !pushed && !inDescription {
 		rej := &run.Rejected{Round: l.st.Round, Turn: l.st.Turn.N}
 		for _, f := range fs.Fixes {
-			if r := strings.TrimSpace(f.Rejected); r != "" && f.Commit == "" && !f.Description {
+			if r := strings.TrimSpace(f.Rejected); r != "" {
 				rej.Items = append(rej.Items, run.Rejection{Item: f.Item, Reason: r})
 			}
 		}
