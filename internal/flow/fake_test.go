@@ -599,6 +599,8 @@ type fakeGH struct {
 	// attemptErr fails RunAttempt.
 	rerunErr   error
 	attemptErr error
+	// rerunErrs fails RerunFailed for one run; rerunErr, when set, fails every run.
+	rerunErrs map[int64]error
 	// method is MergeMethod's answer; "" is squash. methodErr fails it.
 	method    string
 	methodErr error
@@ -778,6 +780,9 @@ func (g *fakeGH) RerunFailed(_ context.Context, id int64) error {
 	if g.rerunErr != nil {
 		return g.rerunErr
 	}
+	if err := g.rerunErrs[id]; err != nil {
+		return err
+	}
 	if g.attempts == nil {
 		g.attempts = map[int64]int{}
 	}
@@ -862,6 +867,20 @@ func TestFakeGHRunAttemptAndRerunFailed(t *testing.T) {
 	calls[0] = 99
 	if again := g.rerunCalls(); again[0] != 7 {
 		t.Fatalf("rerunCalls did not return a copy: %v", again)
+	}
+
+	g.rerunErrs = map[int64]error{8: fmt.Errorf("run 8 is too old to rerun")}
+	if err := g.RerunFailed(ctx, 8); err == nil || err.Error() != "run 8 is too old to rerun" {
+		t.Fatalf("per-run rerun failure: %v", err)
+	}
+	if n, err := g.RunAttempt(ctx, 8); err != nil || n != 1 {
+		t.Fatalf("after a per-run rerun failure: %d, %v; want 1, nil", n, err)
+	}
+	if _, ok := g.rerunAge(8); ok {
+		t.Fatal("rerunAge reported a rerun after a per-run rerun failure")
+	}
+	if calls := g.rerunCalls(); len(calls) != 4 || calls[3] != 8 {
+		t.Fatalf("reruns after a per-run failure: %v; want the failed call appended", calls)
 	}
 
 	g.attemptErr = fmt.Errorf("attempt failed")

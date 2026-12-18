@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/profile"
 	"github.com/jvinet/kingpin/internal/review"
@@ -1031,11 +1032,15 @@ func (l *Loop) fix(ctx context.Context) error {
 // pushFix pushes a fix, corrects the pull request's description with the
 // summary and the requirement map the fix sends, if any, and posts the fix's
 // map as a comment. A fix that made no commit is still posted, for its
-// rejections, and stops the run: the lead and the reviewer disagree, and a
-// person settles it. It does not stop when the description is where the fix
+// rejections. A check fix that made none asks GitHub to run the rejected
+// checks again (rerunFailing) and goes back to the checks step: a flaky test
+// or an outage passes when it runs again. A fix of a review's findings that
+// made none stops the run: the lead and the reviewer disagree, and a person
+// settles it. It does not stop when the description is where the fix
 // of one of its items is, and the fix changed it: the next review reads the
 // description again.
 func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []string, kind, title string, advance func()) error {
+	checkFix := kind == review.KindCheckFix
 	l.addDecisions(fs.Decisions)
 	// The fix's own turn names its comment, so a fix after a resume is not
 	// mistaken for the one before it.
@@ -1067,11 +1072,22 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 		}
 	}
 	body := review.RenderFix(l.st.ID, l.st.Round, kind, title, fs, from, head, described, l.st.NoPR())
+	rerun := !pushed && !inDescription && checkFix
+	var unsent []int64
+	var rerunErr error
+	if rerun {
+		var note string
+		note, unsent, rerunErr = l.rerunFailing(ctx)
+		body += "\n" + note + "\n"
+	}
 	if err := l.postOnce(ctx, l.st.Round, kind, body); err != nil {
 		return err
 	}
 	if done != nil {
 		l.st.Done = done
+	}
+	if rerun {
+		return l.afterRerun(ctx, unsent, rerunErr)
 	}
 	if !pushed && !inDescription && l.st.RoundReviewed && l.st.Verdict == readyLabel {
 		// A fix of what a person picked or asked for after a ready verdict,
@@ -1106,6 +1122,138 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 	if err := l.save(); err != nil {
 		return err
 	}
+	l.syncDecisions(ctx)
+	return nil
+}
+
+// rerunFailing asks GitHub to run the failed jobs of the check fix's failing
+// checks again, on the pushed commit, after the lead rejected every failure
+// and committed nothing: a flaky test or an outage passes when it runs again.
+// Checks of one workflow run share one request. It records the request in
+// run.json before it sends it, once per fix turn, with each workflow run's
+// attempt, and sends no request for a run whose attempt is now higher: an
+// earlier loop sent it. note is the line for the fix comment. unsent are the
+// workflow runs whose request was not sent. err is a *Stop when kingpin could
+// not run a check again.
+func (l *Loop) rerunFailing(ctx context.Context) (note string, unsent []int64, err error) {
+	if l.st.Rerun == nil || l.st.Rerun.Turn != l.st.Turn.N {
+		var invalid []string
+		records := make([]run.RerunCheck, 0, len(l.st.Failing))
+		var order []int64
+		namesByRun := map[int64][]string{}
+		seenRun := map[int64]bool{}
+		for _, c := range l.st.Failing {
+			id, ok := github.ActionsRun(c.Link, l.st.Slug)
+			if !ok {
+				invalid = append(invalid, fmt.Sprintf("%s (%s)", c.Name, c.Link))
+				continue
+			}
+			records = append(records, run.RerunCheck{Name: c.Name, Link: c.Link, Run: id})
+			if !seenRun[id] {
+				seenRun[id] = true
+				order = append(order, id)
+			}
+			namesByRun[id] = append(namesByRun[id], c.Name)
+		}
+		if len(invalid) > 0 {
+			stop := stopf("kingpin runs only the GitHub Actions jobs of %s again, and not %s. Run the check again on GitHub; a resume then reads the checks on %s again",
+				l.st.Slug, strings.Join(invalid, ", "), short(l.st.Pushed))
+			return "kingpin did not run the rejected checks again: " + stop.Error(), nil, stop
+		}
+		attempts := map[int64]int{}
+		for _, id := range order {
+			n, err := l.deps.GitHub.RunAttempt(ctx, id)
+			if err != nil {
+				stop := stopf("kingpin could not read workflow run %d to run %s again: %v. Run the failed jobs again on GitHub; a resume then reads the checks on %s again",
+					id, strings.Join(namesByRun[id], ", "), err, short(l.st.Pushed))
+				return "kingpin did not run the rejected checks again: " + stop.Error(), nil, stop
+			}
+			attempts[id] = n
+		}
+		for i := range records {
+			records[i].Attempt = attempts[records[i].Run]
+		}
+		l.st.Rerun = &run.Rerun{Turn: l.st.Turn.N, Checks: records}
+		if err := l.save(); err != nil {
+			return "", nil, err
+		}
+	}
+	l.crash("rerun:before")
+	var order []int64
+	namesByRun := map[int64][]string{}
+	attemptByRun := map[int64]int{}
+	seenRun := map[int64]bool{}
+	for _, rc := range l.st.Rerun.Checks {
+		if !seenRun[rc.Run] {
+			seenRun[rc.Run] = true
+			order = append(order, rc.Run)
+			attemptByRun[rc.Run] = rc.Attempt
+		}
+		namesByRun[rc.Run] = append(namesByRun[rc.Run], rc.Name)
+	}
+	var texts []string
+	for _, id := range order {
+		names := strings.Join(namesByRun[id], ", ")
+		now, err := l.deps.GitHub.RunAttempt(ctx, id)
+		if err != nil {
+			unsent = append(unsent, id)
+			texts = append(texts, fmt.Sprintf("kingpin could not read workflow run %d to run %s again: %v", id, names, err))
+			continue
+		}
+		if now > attemptByRun[id] {
+			continue
+		}
+		if err := l.deps.GitHub.RerunFailed(ctx, id); err != nil {
+			unsent = append(unsent, id)
+			texts = append(texts, fmt.Sprintf("GitHub did not run %s again: %v", names, err))
+		}
+	}
+	l.crash("rerun:after")
+	if len(texts) > 0 {
+		reason := strings.Join(texts, "; ") + ". Run the failed jobs again on GitHub, or fix what refused the request; a resume then reads the checks on " + short(l.st.Pushed) + " again"
+		return "kingpin did not run the rejected checks again: " + reason, unsent, &Stop{Reason: reason}
+	}
+	allNames := make([]string, 0, len(l.st.Rerun.Checks))
+	for _, rc := range l.st.Rerun.Checks {
+		allNames = append(allNames, rc.Name)
+	}
+	return fmt.Sprintf("kingpin asked GitHub to run the failed jobs of %s again on `%s`: the next run settles the lead's rejection, and a check that fails again goes back to the lead.",
+		strings.Join(allNames, ", "), short(l.st.Pushed)), nil, nil
+}
+
+// afterRerun leaves a check fix that pushed nothing at the checks step, on
+// the same commit, with no new round: the request to run its checks again,
+// or the stop when kingpin could not send it. A workflow run whose request
+// was not sent leaves the request, so a resume does not wait for its new
+// run. CheckFixes does not change: a check that fails again starts another
+// check fix, within --max-check-fixes.
+func (l *Loop) afterRerun(ctx context.Context, unsent []int64, stop error) error {
+	if l.st.Rerun != nil {
+		if len(unsent) > 0 {
+			l.st.Rerun.Checks = slices.DeleteFunc(l.st.Rerun.Checks, func(rc run.RerunCheck) bool {
+				return slices.Contains(unsent, rc.Run)
+			})
+		}
+		if len(l.st.Rerun.Checks) == 0 {
+			l.st.Rerun = nil
+		}
+	}
+	l.st.Failing, l.st.FixBase = nil, ""
+	l.st.Turn, l.st.LeadInput, l.st.CleanAsked = nil, "", false
+	l.st.Step = StepChecks
+	if err := l.save(); err != nil {
+		return err
+	}
+	if stop != nil {
+		return stop
+	}
+	var recordedNames []string
+	if l.st.Rerun != nil {
+		for _, rc := range l.st.Rerun.Checks {
+			recordedNames = append(recordedNames, rc.Name)
+		}
+	}
+	l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("kingpin asked GitHub to run %s again on %s, whose failures the lead rejected", strings.Join(recordedNames, ", "), short(l.st.Pushed))})
 	l.syncDecisions(ctx)
 	return nil
 }
