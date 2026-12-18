@@ -1920,8 +1920,9 @@ what stopped the request, then `kingpin resume`.
 **Prompts.** `kingpinDoes` and the check-fix prompt tell the lead that kingpin
 runs a rejected check again, that the lead is to reject an unrelated failure with
 its evidence and commit nothing for it, and that the lead is not to run a check
-again itself. kingpin would not know about a run the lead started, and one run on
-2026-12-17 stopped anyway, with every check green.
+again itself. kingpin would not know about a run the lead started, and one of the
+runs measured on 2026-12-17 stopped anyway, with every check on the pull request's
+head green.
 
 **Evidence.** Measured on 2026-12-17 over 34 runs created 2026-12-11 to 12-17: 5
 runs stopped on "the lead's fix made no commit", 8 times in all, every one in a
