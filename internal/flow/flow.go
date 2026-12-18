@@ -501,10 +501,11 @@ func WhyWorktreeStays(ctx context.Context, st *run.State, d Deps) string {
 // canceled, or how to delete the branch on origin of a ship run with no pull
 // request. kingpin leaves it there, since a person may cancel a run to finish
 // it by hand. A review run's PR or branch was there before the run, so it
-// gets no note; neither does a branch run with nothing on origin or one whose
-// merge deleted the branch. Call it after RemoveWorktreeIfDone: while the
-// worktree stays, so does the branch checked out in it, which gh pr close
-// --delete-branch would fail to delete.
+// gets no note; neither does a branch run with nothing on origin, nor one
+// that recorded its merge, even when its branch is still on origin: the
+// merge's own message named the command that deletes it then. Call it after
+// RemoveWorktreeIfDone: while the worktree stays, so does the branch checked
+// out in it, which gh pr close --delete-branch would fail to delete.
 func ClosePRNote(st *run.State) string {
 	if st.Kind == run.KindReview {
 		return ""
