@@ -1176,7 +1176,9 @@ func TestFixThatPushesNothing(t *testing.T) {
 			t.Fatalf("after resume: %s: %s", st.Status, st.Reason)
 		}
 		last := w.prompts["lead"][len(w.prompts["lead"])-1]
-		if !strings.Contains(last, "## Your fix made no commit") || !strings.Contains(last, "- R1-F1") {
+		if !strings.Contains(last, "## Your fix made no commit") || !strings.Contains(last, "- R1-F1") ||
+			!strings.Contains(last, "A person can accept your rejection") ||
+			!strings.Contains(last, "Your last fix of the review's findings made no new commit") {
 			t.Errorf("resumed lead prompt:\n%s", last)
 		}
 	})
