@@ -742,6 +742,14 @@ func TestCanMergeALocalRun(t *testing.T) {
 	if got, want := CanMerge(merged), "run K7QX is merged: kingpin/1-do-x went into main, as abcdef1234"; got != want {
 		t.Errorf("CanMerge(merged local) = %q, want %q", got, want)
 	}
+	foundNoCommit := &run.State{
+		ID: "r-1", Code: "K7QX", Kind: run.KindShip, Publish: run.PublishLocal,
+		Status: run.Ended, Ready: true, Branch: "kingpin/1-do-x", Base: "main",
+		Reviewed: "abcdef1234567890", Merged: &run.Merge{Base: "main"},
+	}
+	if got, want := CanMerge(foundNoCommit), "run K7QX is merged: kingpin/1-do-x went into main"; got != want {
+		t.Errorf("CanMerge(local found merged with no commit) = %q, want %q", got, want)
+	}
 	noReviewed := &run.State{
 		ID: "r-1", Code: "K7QX", Kind: run.KindShip, Publish: run.PublishLocal,
 		Status: run.Ended, Ready: true, Branch: "kingpin/1-do-x", Base: "main",
