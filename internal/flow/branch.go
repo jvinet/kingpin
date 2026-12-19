@@ -82,7 +82,8 @@ func (l *Loop) recordOnce(round int, kind, body string) error {
 
 // publishBranch publishes a run that opens no pull request: it writes the
 // description file, records that the checks step is next, and logs where the
-// branch and its description are.
+// branch and its description are. A local run logs that its branch holds the
+// work, with no remote.
 func (l *Loop) publishBranch() error {
 	path := l.descriptionPath()
 	if _, err := l.writeDescription(l.prBody()); err != nil {
@@ -95,21 +96,31 @@ func (l *Loop) publishBranch() error {
 	if err := l.save(); err != nil {
 		return err
 	}
+	if l.st.Local() {
+		l.event(harness.Event{Kind: KindPublish, Text: fmt.Sprintf("%s (local) holds the work, with no remote; its description is %s", l.st.Branch, path)})
+		return nil
+	}
 	l.event(harness.Event{Kind: KindPR, Text: fmt.Sprintf("%s is on origin, with no pull request; its description is %s", l.st.Branch, path)})
 	return nil
 }
 
 // branchConflict reports whether the pushed commit merges into the base
 // branch as origin has it now, with no wait: it fetches the base branch,
-// resolves it, and asks git whether the pushed commit merges into it. It
-// returns the commit the lead must merge in, or "" when the merge is clean.
+// resolves it, and asks git whether the pushed commit merges into it. A local
+// run fetches nothing and resolves the local base branch. It returns the
+// commit the lead must merge in, or "" when the merge is clean.
 func (l *Loop) branchConflict(ctx context.Context) (string, error) {
 	g := l.deps.Git(l.st.Repo)
-	if err := g.Fetch(ctx, l.st.Base); err != nil {
-		return "", stopf("fetching %s to check that %s merges into it: %v", l.st.Base, l.prURL(), err)
+	if !l.st.Local() {
+		if err := g.Fetch(ctx, l.st.Base); err != nil {
+			return "", stopf("fetching %s to check that %s merges into it: %v", l.st.Base, l.prURL(), err)
+		}
 	}
 	base, err := g.Resolve(ctx, l.baseRef())
 	if err != nil || base == "" {
+		if l.st.Local() {
+			return "", stopf("%s names no commit: %v", l.baseRef(), err)
+		}
 		return "", stopf("%s names no commit after a fetch: %v", l.baseRef(), err)
 	}
 	_, clean, err := g.MergeTree(ctx, base, l.st.Pushed)

@@ -2,7 +2,10 @@
 // run's worktree and branch, every push, and the checks it makes on what
 // agents committed. It also does what a run with no pull request needs: it
 // reads origin's URLs and HEAD, lists the changed files, checks whether a
-// branch merges, and makes and pushes a merge commit.
+// branch merges, and makes and pushes a merge commit. For a run with no
+// remote, it fast-forwards the checkout that has the base branch, asks git
+// whether a worktree uses a branch, and moves a branch with update-ref only
+// while it is at the commit kingpin read.
 package git
 
 import (
@@ -12,6 +15,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -85,7 +89,7 @@ func (r Repo) Head(ctx context.Context) (string, error) {
 
 // Branch returns the checked-out branch, or "" when HEAD is detached.
 func (r Repo) Branch(ctx context.Context) (string, error) {
-	out, err := r.Run(ctx, "symbolic-ref", "--quiet", "--short", "HEAD")
+	out, err := r.Run(ctx, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil {
 		var ge *Error
 		if errors.As(err, &ge) && strings.TrimSpace(ge.Stderr) == "" {
@@ -93,7 +97,7 @@ func (r Repo) Branch(ctx context.Context) (string, error) {
 		}
 		return "", err
 	}
-	return out, nil
+	return strings.TrimPrefix(out, "refs/heads/"), nil
 }
 
 // Status returns `git status --porcelain`: empty when nothing is uncommitted.
@@ -602,4 +606,76 @@ func (r Repo) PushCommit(ctx context.Context, commit, branch string) error {
 func (r Repo) DeleteRemoteBranch(ctx context.Context, branch, at string) error {
 	_, err := r.Run(ctx, "push", "--quiet", "--force-with-lease=refs/heads/"+branch+":"+at, "origin", ":refs/heads/"+branch)
 	return err
+}
+
+// MergeFFOnly fast-forwards the checked-out branch of this checkout to
+// commit. kingpin runs it in the checkout that has the base branch checked
+// out, to move that branch and that checkout to a merge commit. git keeps an
+// uncommitted change to a file the merge does not touch. git refuses, and
+// moves nothing, when the checkout's own changes would be overwritten (an
+// untracked file in the way, or a change to a file the merge touches), when
+// the checkout has unmerged files, and when the branch cannot fast-forward to
+// the commit. Measured on git 2.56.1: with unmerged files, as a conflicted
+// merge or rebase leaves them, `git merge --ff-only <descendant>` exits 128
+// with `error: Merging is not possible because you have unmerged files.` and
+// moves nothing; but in a rebase stopped with none, its conflict resolved and
+// added, it fast-forwards the detached HEAD and exits 0. kingpin does not run
+// it during a rebase: a stopped rebase shows the checkout detached, so
+// BaseCheckout does not pick it, and ForceBranch refuses. When the branch
+// already holds the commit, git prints `Already up to date.`, exits 0 and
+// moves nothing.
+func (r Repo) MergeFFOnly(ctx context.Context, commit string) error {
+	_, err := r.Run(ctx, "merge", "--ff-only", commit)
+	return err
+}
+
+// ForceBranch runs git branch -f branch commit. kingpin calls it with the
+// branch's own tip, to ask git whether a worktree uses the branch. With the
+// branch in use nowhere, it exits 0 and changes nothing. git refuses with
+// `used by worktree at '<path>'` when a worktree has the branch checked out,
+// and also when a rebase of the branch has stopped there, which
+// `git worktree list` reports as detached.
+func (r Repo) ForceBranch(ctx context.Context, branch, commit string) error {
+	_, err := r.Run(ctx, "branch", "-f", branch, commit)
+	return err
+}
+
+// UpdateRef runs git update-ref ref newSHA oldSHA. git refuses when the ref is
+// no longer at oldSHA.
+func (r Repo) UpdateRef(ctx context.Context, ref, newSHA, oldSHA string) error {
+	_, err := r.Run(ctx, "update-ref", ref, newSHA, oldSHA)
+	return err
+}
+
+// Remotes runs git remote. It returns the names in git's order, and nil when
+// there are none.
+func (r Repo) Remotes(ctx context.Context) ([]string, error) {
+	out, err := r.Run(ctx, "remote")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, name := range strings.Split(out, "\n") {
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	return names, nil
+}
+
+var worktreeInUseRE = regexp.MustCompile("used by worktree at '([^']+)'")
+
+// WorktreeInUse returns the path in `used by worktree at '<path>'` from err's
+// *Error stderr, so a wrapped error works too. It returns "" when err is nil,
+// is not an *Error, or has no such phrase.
+func WorktreeInUse(err error) string {
+	var ge *Error
+	if !errors.As(err, &ge) {
+		return ""
+	}
+	m := worktreeInUseRE.FindStringSubmatch(ge.Stderr)
+	if m == nil {
+		return ""
+	}
+	return m[1]
 }

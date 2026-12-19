@@ -65,6 +65,16 @@ func commit(t *testing.T, dir, file, msg string) string {
 	return run(t, dir, "rev-parse", "HEAD")
 }
 
+// A branch named main is still main when a tag has the same name.
+func TestBranchNameDespiteATagOfTheSameName(t *testing.T) {
+	ctx := context.Background()
+	dir := localRepo(t)
+	run(t, dir, "tag", "main", "HEAD")
+	if got, err := (Repo{Dir: dir}).Branch(ctx); err != nil || got != "main" {
+		t.Errorf("Branch with a tag named main = %q, %v; want main, nil", got, err)
+	}
+}
+
 func TestWorktreeBranchAndPush(t *testing.T) {
 	ctx := context.Background()
 	primary := origin(t)
@@ -1171,5 +1181,302 @@ func TestDeleteRemoteBranch(t *testing.T) {
 	}
 	if got := run(t, primary, "--git-dir", bare, "branch", "--list", "kingpin/x"); got != "" {
 		t.Errorf("origin still lists kingpin/x: %q", got)
+	}
+}
+
+// localRepo makes a repository with no remote, holding a.txt on main.
+func localRepo(t *testing.T) string {
+	t.Helper()
+	isolate(t)
+	dir := t.TempDir()
+	run(t, filepath.Dir(dir), "init", "--quiet", "-b", "main", dir)
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "add", "a.txt")
+	run(t, dir, "commit", "--quiet", "-m", "init")
+	return dir
+}
+
+func TestMergeFFOnly(t *testing.T) {
+	ctx := context.Background()
+
+	// sideAhead makes a branch side one commit ahead of main, adding new.txt,
+	// and leaves main checked out.
+	sideAhead := func(t *testing.T, dir string) string {
+		t.Helper()
+		run(t, dir, "checkout", "--quiet", "-b", "side")
+		if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("new\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run(t, dir, "add", "new.txt")
+		run(t, dir, "commit", "--quiet", "-m", "add new.txt")
+		tip := run(t, dir, "rev-parse", "HEAD")
+		run(t, dir, "checkout", "--quiet", "main")
+		return tip
+	}
+
+	t.Run("keeps an unrelated change", func(t *testing.T) {
+		dir := localRepo(t)
+		tip := sideAhead(t, dir)
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("changed\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := (Repo{Dir: dir}).MergeFFOnly(ctx, tip); err != nil {
+			t.Fatalf("MergeFFOnly = %v; want nil", err)
+		}
+		if got := run(t, dir, "rev-parse", "main"); got != tip {
+			t.Errorf("main = %q; want %q", got, tip)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "new.txt")); err != nil {
+			t.Errorf("new.txt is not in the checkout: %v", err)
+		}
+		out, err := exec.Command("git", "-C", dir, "status", "--porcelain").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimRight(string(out), "\n"); got != " M a.txt" {
+			t.Errorf("git status --porcelain = %q; want %q", got, " M a.txt")
+		}
+	})
+
+	t.Run("refuses an untracked file in the way", func(t *testing.T) {
+		dir := localRepo(t)
+		before := run(t, dir, "rev-parse", "main")
+		tip := sideAhead(t, dir)
+		if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("mine\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := (Repo{Dir: dir}).MergeFFOnly(ctx, tip)
+		if err == nil {
+			t.Fatal("MergeFFOnly with an untracked file in the way succeeded")
+		}
+		var ge *Error
+		if !errors.As(err, &ge) {
+			t.Fatalf("error %v is not a *Error from git", err)
+		}
+		if !strings.Contains(ge.Stderr, "untracked working tree files would be overwritten") {
+			t.Errorf("stderr = %q; want untracked working tree files would be overwritten", ge.Stderr)
+		}
+		if got := run(t, dir, "rev-parse", "main"); got != before {
+			t.Errorf("main = %q after the refusal; want %q", got, before)
+		}
+		body, rerr := os.ReadFile(filepath.Join(dir, "new.txt"))
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if string(body) != "mine\n" {
+			t.Errorf("new.txt = %q after the refusal; want %q", body, "mine\n")
+		}
+	})
+
+	t.Run("refuses a change the merge would overwrite", func(t *testing.T) {
+		dir := localRepo(t)
+		before := run(t, dir, "rev-parse", "main")
+		sideAhead(t, dir)
+		run(t, dir, "checkout", "--quiet", "side")
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("side\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run(t, dir, "add", "a.txt")
+		run(t, dir, "commit", "--quiet", "-m", "change a.txt")
+		tip := run(t, dir, "rev-parse", "HEAD")
+		run(t, dir, "checkout", "--quiet", "main")
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("local\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := (Repo{Dir: dir}).MergeFFOnly(ctx, tip)
+		if err == nil {
+			t.Fatal("MergeFFOnly over a local change to a merged file succeeded")
+		}
+		var ge *Error
+		if !errors.As(err, &ge) {
+			t.Fatalf("error %v is not a *Error from git", err)
+		}
+		if !strings.Contains(ge.Stderr, "would be overwritten by merge") {
+			t.Errorf("stderr = %q; want would be overwritten by merge", ge.Stderr)
+		}
+		if got := run(t, dir, "rev-parse", "main"); got != before {
+			t.Errorf("main = %q after the refusal; want %q", got, before)
+		}
+		body, rerr := os.ReadFile(filepath.Join(dir, "a.txt"))
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if string(body) != "local\n" {
+			t.Errorf("a.txt = %q after the refusal; want %q", body, "local\n")
+		}
+	})
+
+	t.Run("refuses a commit that is not ahead", func(t *testing.T) {
+		dir := localRepo(t)
+		tip := sideAhead(t, dir)
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("main moves\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run(t, dir, "add", "a.txt")
+		run(t, dir, "commit", "--quiet", "-m", "main moves")
+		before := run(t, dir, "rev-parse", "main")
+		err := (Repo{Dir: dir}).MergeFFOnly(ctx, tip)
+		if err == nil {
+			t.Fatal("MergeFFOnly of a commit that is not ahead succeeded")
+		}
+		var ge *Error
+		if !errors.As(err, &ge) {
+			t.Fatalf("error %v is not a *Error from git", err)
+		}
+		if !strings.Contains(ge.Stderr, "Not possible to fast-forward") {
+			t.Errorf("stderr = %q; want Not possible to fast-forward", ge.Stderr)
+		}
+		if got := run(t, dir, "rev-parse", "main"); got != before {
+			t.Errorf("main = %q after the refusal; want %q", got, before)
+		}
+	})
+}
+
+func TestForceBranch(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("in use nowhere", func(t *testing.T) {
+		dir := localRepo(t)
+		tip := run(t, dir, "rev-parse", "main")
+		run(t, dir, "checkout", "--quiet", "--detach")
+		if err := (Repo{Dir: dir}).ForceBranch(ctx, "main", tip); err != nil {
+			t.Fatalf("ForceBranch = %v; want nil", err)
+		}
+		if got := run(t, dir, "rev-parse", "main"); got != tip {
+			t.Errorf("main = %q; want %q", got, tip)
+		}
+		if got := WorktreeInUse(nil); got != "" {
+			t.Errorf("WorktreeInUse(nil) = %q; want %q", got, "")
+		}
+	})
+
+	t.Run("checked out in a worktree", func(t *testing.T) {
+		dir := localRepo(t)
+		tip := run(t, dir, "rev-parse", "main")
+		err := (Repo{Dir: dir}).ForceBranch(ctx, "main", tip)
+		if err == nil {
+			t.Fatal("ForceBranch of a checked-out branch succeeded")
+		}
+		wts, werr := (Repo{Dir: dir}).Worktrees(ctx)
+		if werr != nil || len(wts) == 0 {
+			t.Fatalf("Worktrees = %v, %v", wts, werr)
+		}
+		if got := WorktreeInUse(err); got != wts[0].Path {
+			t.Errorf("WorktreeInUse(err) = %q; want %q", got, wts[0].Path)
+		}
+	})
+
+	t.Run("a stopped rebase", func(t *testing.T) {
+		dir := localRepo(t)
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("main\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run(t, dir, "add", "a.txt")
+		run(t, dir, "commit", "--quiet", "-m", "main's change")
+		mainTip := run(t, dir, "rev-parse", "main")
+		run(t, dir, "checkout", "--quiet", "-b", "other", "main~1")
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("other\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run(t, dir, "add", "a.txt")
+		run(t, dir, "commit", "--quiet", "-m", "other's change")
+		run(t, dir, "checkout", "--quiet", "main")
+		if err := exec.Command("git", "-C", dir, "rebase", "other").Run(); err == nil {
+			t.Fatal("git rebase other succeeded; want it to stop on the conflict")
+		}
+		wts, err := (Repo{Dir: dir}).Worktrees(ctx)
+		if err != nil || len(wts) == 0 || wts[0].Branch != "" {
+			t.Fatalf("Worktrees during the stopped rebase = %+v, %v; want the primary checkout detached", wts, err)
+		}
+		primary := wts[0].Path
+		err = (Repo{Dir: dir}).ForceBranch(ctx, "main", mainTip)
+		if err == nil {
+			t.Fatal("ForceBranch of the branch being rebased succeeded")
+		}
+		if got := WorktreeInUse(err); got != primary {
+			t.Errorf("WorktreeInUse(err) = %q; want %q", got, primary)
+		}
+		if got := run(t, dir, "rev-parse", "refs/heads/main"); got != mainTip {
+			t.Errorf("refs/heads/main = %q after the refusal; want %q", got, mainTip)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("resolved\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		run(t, dir, "add", "a.txt")
+		cmd := exec.Command("git", "-C", dir, "-c", "core.editor=true", "rebase", "--continue")
+		cmd.Env = append(os.Environ(), "GIT_EDITOR=true")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git rebase --continue: %v: %s", err, out)
+		}
+	})
+}
+
+func TestUpdateRef(t *testing.T) {
+	ctx := context.Background()
+	dir := localRepo(t)
+	a := commit(t, dir, "b.txt", "a")
+	b := commit(t, dir, "c.txt", "b")
+	if err := (Repo{Dir: dir}).UpdateRef(ctx, "refs/heads/main", a, b); err != nil {
+		t.Fatalf("UpdateRef(main, A, B) = %v; want nil", err)
+	}
+	if got := run(t, dir, "rev-parse", "main"); got != a {
+		t.Errorf("main = %q; want %q", got, a)
+	}
+	err := (Repo{Dir: dir}).UpdateRef(ctx, "refs/heads/main", b, b)
+	if err == nil {
+		t.Fatal("UpdateRef with a stale old value succeeded")
+	}
+	var ge *Error
+	if errors.As(err, &ge) {
+		if !strings.Contains(ge.Stderr, "cannot lock ref") {
+			t.Errorf("stderr = %q; want cannot lock ref", ge.Stderr)
+		}
+	}
+	if got := run(t, dir, "rev-parse", "main"); got != a {
+		t.Errorf("main = %q after the stale UpdateRef; want %q", got, a)
+	}
+}
+
+func TestRemotes(t *testing.T) {
+	ctx := context.Background()
+	dir := localRepo(t)
+	if got, err := (Repo{Dir: dir}).Remotes(ctx); err != nil || got != nil {
+		t.Fatalf("Remotes with no remote = %#v, %v; want nil, nil", got, err)
+	}
+	run(t, dir, "remote", "add", "upstream", "/x")
+	run(t, dir, "remote", "add", "backup", "/y")
+	if got, err := (Repo{Dir: dir}).Remotes(ctx); err != nil || !reflect.DeepEqual(got, []string{"backup", "upstream"}) {
+		t.Errorf("Remotes = %#v, %v; want [backup upstream]", got, err)
+	}
+	primary := origin(t)
+	if got, err := (Repo{Dir: primary}).Remotes(ctx); err != nil || !reflect.DeepEqual(got, []string{"origin"}) {
+		t.Errorf("Remotes of origin = %#v, %v; want [origin]", got, err)
+	}
+	if got, err := (Repo{Dir: t.TempDir()}).Remotes(ctx); err == nil || got != nil {
+		t.Errorf("Remotes outside a repository = %#v, %v; want nil and an error", got, err)
+	}
+}
+
+func TestWorktreeInUse(t *testing.T) {
+	e := &Error{Stderr: "fatal: cannot force update the branch 'main' used by worktree at '/x/y z'\n"}
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"nil", nil, ""},
+		{"not a git error", errors.New("x"), ""},
+		{"other stderr", &Error{Stderr: "fatal: something else"}, ""},
+		{"worktree", e, "/x/y z"},
+		{"wrapped", fmt.Errorf("ctx: %w", e), "/x/y z"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := WorktreeInUse(tc.err); got != tc.want {
+				t.Errorf("WorktreeInUse(%v) = %q; want %q", tc.err, got, tc.want)
+			}
+		})
 	}
 }

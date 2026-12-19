@@ -33,15 +33,20 @@ func sha(s string) string {
 
 // fakeRepo is the run's worktree and its origin, in memory.
 type fakeRepo struct {
-	mu       sync.Mutex
-	base     string
-	commits  []git.Commit
-	dirty    string
-	branch   string
-	remote   map[string]string
-	pushedAt map[string]time.Time
-	pushes   int  // pushes that moved the remote
-	deleted  bool // the local branch was deleted
+	mu        sync.Mutex
+	base      string
+	commits   []git.Commit
+	dirty     string
+	statusErr error // when set, Status fails
+	branch    string
+	remote    map[string]string
+	pushedAt  map[string]time.Time
+	pushes    int  // pushes that moved the remote
+	deleted   bool // the local branch was deleted
+	// branchAt is where refs/heads/<branch> is, "" while it is at the head.
+	branchAt string
+	// unpushedCalls counts every Unpushed call.
+	unpushedCalls int
 	// origin is where origin's base branch is, "" while it is at base; a
 	// fetch brings it into fetched, which origin/main then names.
 	origin, fetched string
@@ -105,9 +110,11 @@ type fakeRepo struct {
 	lacking       string
 	branchFetches int
 	// parents records the parents each commit made by CommitTree has, and
-	// commitTrees records each CommitTree call; commitTreeErr makes it fail.
+	// commitTrees records each CommitTree call; onCommitTree runs first,
+	// outside the lock, as a hook after the call; commitTreeErr makes it fail.
 	parents       map[string][]string
 	commitTrees   []commitTreeCall
+	onCommitTree  func()
 	commitTreeErr error
 	// remoteSHAs records each RemoteSHA call; remoteSHAErr makes it fail.
 	remoteSHAs   []string
@@ -122,6 +129,29 @@ type fakeRepo struct {
 	// fail.
 	deletes         []deleteRemoteCall
 	deleteRemoteErr error
+	// localBase is where refs/heads/main is, "" while it is at base;
+	// localHistory holds every commit the local base was moved to, and the
+	// parents of each, as baseHistory does for origin.
+	localBase    string
+	localHistory []string
+	// worktrees is what Worktrees returns; worktreesErr makes it fail.
+	worktrees    []git.Worktree
+	worktreesErr error
+	// ffOnlys records each MergeFFOnly commit; ffOnlyErr makes it fail.
+	ffOnlys   []string
+	ffOnlyErr error
+	// forceBranches records each ForceBranch call as "branch commit";
+	// forceBranchErr makes it fail.
+	forceBranches  []string
+	forceBranchErr error
+	// updateRefs records each UpdateRef call as "ref new old"; updateRefErr
+	// makes it fail.
+	updateRefs   []string
+	updateRefErr error
+	// fetchCalls and pushCalls count every Fetch and Push call, before any
+	// error return; fetches and pushes count only some calls.
+	fetchCalls int
+	pushCalls  int
 }
 
 type commitTreeCall struct {
@@ -159,9 +189,34 @@ func (r *fakeRepo) originLocked() string {
 	return r.base
 }
 
+// localBaseLocked is the commit refs/heads/main is at.
+func (r *fakeRepo) localBaseLocked() string {
+	if r.localBase != "" {
+		return r.localBase
+	}
+	return r.base
+}
+
+// moveLocalBaseLocked moves refs/heads/main to c and records c and its
+// parents in localHistory.
+func (r *fakeRepo) moveLocalBaseLocked(c string) {
+	r.localBase = c
+	r.localHistory = append(r.localHistory, c)
+	r.localHistory = append(r.localHistory, r.parents[c]...)
+}
+
+// moveLocalBase moves refs/heads/main to c, as a person committing to main
+// during the run would.
+func (r *fakeRepo) moveLocalBase(c string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.moveLocalBaseLocked(c)
+}
+
 func (r *fakeRepo) Fetch(_ context.Context, branch string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.fetchCalls++
 	if r.fetchErr != nil {
 		return r.fetchErr
 	}
@@ -190,6 +245,15 @@ func (r *fakeRepo) Resolve(_ context.Context, ref string) (string, error) {
 	if r.resolveRefErrFor != "" && ref == r.resolveRefErrFor && r.resolveRefErr != nil {
 		return "", r.resolveRefErr
 	}
+	if ref == "refs/heads/"+r.branch {
+		if r.deleted {
+			return "", fmt.Errorf("unknown revision %s", ref)
+		}
+		if r.branchAt != "" {
+			return r.branchAt, nil
+		}
+		return r.headLocked(), nil
+	}
 	if ref == "origin/main" {
 		if r.resolveErr != nil {
 			return "", r.resolveErr
@@ -201,6 +265,12 @@ func (r *fakeRepo) Resolve(_ context.Context, ref string) (string, error) {
 			return r.fetched, nil
 		}
 		return r.base, nil
+	}
+	if ref == "refs/heads/main" {
+		if r.resolveEmpty {
+			return "", nil
+		}
+		return r.localBaseLocked(), nil
 	}
 	for _, c := range r.commits {
 		if c.SHA == ref {
@@ -223,6 +293,9 @@ func (r *fakeRepo) IsAncestor(_ context.Context, a, b string) (bool, error) {
 	}
 	if b == "origin/main" {
 		return a == r.base || slices.Contains(r.baseHistory, a), nil
+	}
+	if b == "refs/heads/main" {
+		return a == r.base || slices.Contains(r.localHistory, a) || a == r.localBaseLocked(), nil
 	}
 	if b == "HEAD" {
 		b = r.headLocked()
@@ -393,10 +466,16 @@ func (r *fakeRepo) RemoteSHA(_ context.Context, branch string) (string, error) {
 // CommitTree records a merge commit made from tree with parents.
 func (r *fakeRepo) CommitTree(_ context.Context, tree, message string, parents ...string) (string, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	c := sha("commit " + tree + " " + strings.Join(parents, " "))
 	ps := append([]string(nil), parents...)
 	r.commitTrees = append(r.commitTrees, commitTreeCall{tree: tree, msg: message, parents: ps})
+	hook := r.onCommitTree
+	r.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.commitTreeErr != nil {
 		return "", r.commitTreeErr
 	}
@@ -449,12 +528,18 @@ func (r *fakeRepo) DeleteRemoteBranch(_ context.Context, branch, at string) erro
 	return nil
 }
 
-// mergeOrigin commits a merge of the fetched base branch, once.
+// mergeOrigin commits a merge of the fetched base branch, once, or of the
+// local base branch when nothing was fetched.
 func (r *fakeRepo) mergeOrigin() string {
 	r.mu.Lock()
 	at := r.fetched
+	subject := "Merge origin/main at "
+	if at == "" {
+		at = r.localBaseLocked()
+		subject = "Merge refs/heads/main at "
+	}
 	r.mu.Unlock()
-	c := r.commit("Merge origin/main at " + at[:10])
+	c := r.commit(subject + at[:10])
 	r.mu.Lock()
 	if r.merges == nil {
 		r.merges = map[string]string{}
@@ -462,6 +547,59 @@ func (r *fakeRepo) mergeOrigin() string {
 	r.merges[c] = at
 	r.mu.Unlock()
 	return c
+}
+
+// Worktrees returns a copy of the fake's worktrees, or worktreesErr.
+func (r *fakeRepo) Worktrees(context.Context) ([]git.Worktree, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.worktreesErr != nil {
+		return nil, r.worktreesErr
+	}
+	return append([]git.Worktree(nil), r.worktrees...), nil
+}
+
+// MergeFFOnly fast-forwards the local base branch to commit while commit's
+// first parent is the local base.
+func (r *fakeRepo) MergeFFOnly(_ context.Context, commit string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ffOnlys = append(r.ffOnlys, commit)
+	if r.ffOnlyErr != nil {
+		return r.ffOnlyErr
+	}
+	ps := r.parents[commit]
+	if len(ps) == 0 || ps[0] != r.localBaseLocked() {
+		return fmt.Errorf("fatal: Not possible to fast-forward, aborting.") //nolint:revive // git's message
+	}
+	r.moveLocalBaseLocked(commit)
+	return nil
+}
+
+// ForceBranch records the call and returns forceBranchErr.
+func (r *fakeRepo) ForceBranch(_ context.Context, branch, commit string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.forceBranches = append(r.forceBranches, branch+" "+commit)
+	return r.forceBranchErr
+}
+
+// UpdateRef moves refs/heads/main to newSHA only while it is at oldSHA.
+func (r *fakeRepo) UpdateRef(_ context.Context, ref, newSHA, oldSHA string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.updateRefs = append(r.updateRefs, ref+" "+newSHA+" "+oldSHA)
+	if r.updateRefErr != nil {
+		return r.updateRefErr
+	}
+	if ref == "refs/heads/main" {
+		cur := r.localBaseLocked()
+		if cur != oldSHA {
+			return fmt.Errorf("fatal: update_ref failed for ref 'refs/heads/main': cannot lock ref 'refs/heads/main': is at %s but expected %s", cur, oldSHA)
+		}
+		r.moveLocalBaseLocked(newSHA)
+	}
+	return nil
 }
 
 func (r *fakeRepo) Head(context.Context) (string, error) {
@@ -479,6 +617,9 @@ func (r *fakeRepo) Branch(context.Context) (string, error) {
 func (r *fakeRepo) Status(context.Context) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.statusErr != nil {
+		return "", r.statusErr
+	}
 	return r.dirty, nil
 }
 
@@ -508,6 +649,7 @@ func (r *fakeRepo) Log(_ context.Context, from, _ string) ([]git.Commit, error) 
 func (r *fakeRepo) Push(_ context.Context, branch string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.pushCalls++
 	if h := r.headLocked(); r.remote[branch] != h {
 		r.remote[branch] = h
 		r.pushedAt[h] = time.Now()
@@ -521,6 +663,7 @@ func (r *fakeRepo) Push(_ context.Context, branch string) error {
 func (r *fakeRepo) Unpushed(_ context.Context, branch, _ string) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.unpushedCalls++
 	n := 0
 	for i := len(r.commits) - 1; i >= 0 && r.commits[i].SHA != r.remote[branch]; i-- {
 		n++
@@ -935,6 +1078,240 @@ func TestFakeGHCommentErrorRecordsNothing(t *testing.T) {
 	}
 }
 
+func TestFakeRepoLocalBase(t *testing.T) {
+	ctx := context.Background()
+	r := newFakeRepo("kingpin/x")
+	base := sha("base")
+	if got, err := r.Resolve(ctx, "refs/heads/main"); err != nil || got != base {
+		t.Fatalf("Resolve(refs/heads/main) = %q, %v; want %q", got, err, base)
+	}
+	// resolveErr is for origin/main, not the local branch; resolveEmpty makes
+	// the local base resolve empty too.
+	r.resolveErr = fmt.Errorf("resolve failed")
+	if got, err := r.Resolve(ctx, "refs/heads/main"); err != nil || got != base {
+		t.Fatalf("Resolve(refs/heads/main) with resolveErr = %q, %v; want %q, nil", got, err, base)
+	}
+	r.resolveErr = nil
+	r.resolveEmpty = true
+	if got, err := r.Resolve(ctx, "refs/heads/main"); err != nil || got != "" {
+		t.Fatalf("Resolve(refs/heads/main) with resolveEmpty = %q, %v; want empty, nil", got, err)
+	}
+	r.resolveEmpty = false
+	moved := sha("moved")
+	r.moveLocalBase(moved)
+	if got, err := r.Resolve(ctx, "refs/heads/main"); err != nil || got != moved {
+		t.Fatalf("Resolve(refs/heads/main) after moveLocalBase = %q, %v; want %q", got, err, moved)
+	}
+	if !slices.Contains(r.localHistory, moved) {
+		t.Errorf("localHistory = %v; want it to hold %q", r.localHistory, moved)
+	}
+
+	// UpdateRef with a stale old value fails and moves nothing; with the
+	// right one it moves the base.
+	newSHA := sha("new")
+	if err := r.UpdateRef(ctx, "refs/heads/main", newSHA, base); err == nil {
+		t.Fatal("UpdateRef with a stale old value succeeded")
+	}
+	if want := "refs/heads/main " + newSHA + " " + base; r.updateRefs[0] != want {
+		t.Errorf("updateRefs[0] = %q; want %q, recording the failed call", r.updateRefs[0], want)
+	}
+	if got, _ := r.Resolve(ctx, "refs/heads/main"); got != moved {
+		t.Errorf("Resolve after a stale UpdateRef = %q; want %q", got, moved)
+	}
+	if err := r.UpdateRef(ctx, "refs/heads/main", newSHA, moved); err != nil {
+		t.Fatalf("UpdateRef with the right old value: %v", err)
+	}
+	if got, _ := r.Resolve(ctx, "refs/heads/main"); got != newSHA {
+		t.Errorf("Resolve after UpdateRef = %q; want %q", got, newSHA)
+	}
+	if ok, err := r.IsAncestor(ctx, newSHA, "refs/heads/main"); err != nil || !ok {
+		t.Errorf("IsAncestor(new local base, refs/heads/main) = %v, %v; want true, nil", ok, err)
+	}
+	if ok, err := r.IsAncestor(ctx, base, "refs/heads/main"); err != nil || !ok {
+		t.Errorf("IsAncestor(base, refs/heads/main) = %v, %v; want true, nil", ok, err)
+	}
+	if ok, err := r.IsAncestor(ctx, sha("nope"), "refs/heads/main"); err != nil || ok {
+		t.Errorf("IsAncestor(unknown, refs/heads/main) = %v, %v; want false, nil", ok, err)
+	}
+	r.updateRefErr = fmt.Errorf("update-ref failed")
+	if err := r.UpdateRef(ctx, "refs/heads/main", sha("x"), newSHA); err == nil || err.Error() != "update-ref failed" {
+		t.Errorf("UpdateRef with updateRefErr = %v; want update-ref failed", err)
+	}
+	if got, _ := r.Resolve(ctx, "refs/heads/main"); got != newSHA {
+		t.Errorf("Resolve after a failed UpdateRef = %q; want %q", got, newSHA)
+	}
+	r.updateRefErr = nil
+	if want := "refs/heads/main " + newSHA + " " + moved; r.updateRefs[1] != want {
+		t.Errorf("updateRefs[1] = %q; want %q", r.updateRefs[1], want)
+	}
+	if err := r.UpdateRef(ctx, "refs/heads/other", sha("o"), sha("stale")); err != nil {
+		t.Fatalf("UpdateRef of another ref: %v", err)
+	}
+	if got, _ := r.Resolve(ctx, "refs/heads/main"); got != newSHA {
+		t.Errorf("Resolve after UpdateRef of another ref = %q; want %q", got, newSHA)
+	}
+	if len(r.updateRefs) != 4 {
+		t.Errorf("updateRefs = %v; want the four calls, failed ones included", r.updateRefs)
+	}
+
+	// MergeFFOnly of a commit whose first parent is the local base moves the
+	// base, and then commits in its history are ancestors of it.
+	c, err := r.CommitTree(ctx, "tree-c", "commit c", newSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merge, err := r.CommitTree(ctx, "tree-m", "merge c", newSHA, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.MergeFFOnly(ctx, merge); err != nil {
+		t.Fatalf("MergeFFOnly(merge) = %v; want nil", err)
+	}
+	if got, _ := r.Resolve(ctx, "refs/heads/main"); got != merge {
+		t.Errorf("Resolve after MergeFFOnly = %q; want %q", got, merge)
+	}
+	if ok, err := r.IsAncestor(ctx, c, "refs/heads/main"); err != nil || !ok {
+		t.Errorf("IsAncestor(c, refs/heads/main) = %v, %v; want true, nil", ok, err)
+	}
+	if ok, err := r.IsAncestor(ctx, newSHA, "refs/heads/main"); err != nil || !ok {
+		t.Errorf("IsAncestor(previous local base, refs/heads/main) = %v, %v; want true, nil", ok, err)
+	}
+
+	// A commit whose first parent is not the local base cannot be
+	// fast-forwarded to.
+	notAhead, err := r.CommitTree(ctx, "tree-x", "not ahead", newSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = r.MergeFFOnly(ctx, notAhead)
+	if err == nil || !strings.Contains(err.Error(), "Not possible to fast-forward") {
+		t.Errorf("MergeFFOnly(notAhead) = %v; want Not possible to fast-forward", err)
+	}
+	if got, _ := r.Resolve(ctx, "refs/heads/main"); got != merge {
+		t.Errorf("Resolve after a refused MergeFFOnly = %q; want %q", got, merge)
+	}
+	// A commit the fake knows no parents for cannot be fast-forwarded to.
+	unknown := sha("unknown")
+	err = r.MergeFFOnly(ctx, unknown)
+	if err == nil || !strings.Contains(err.Error(), "Not possible to fast-forward") {
+		t.Errorf("MergeFFOnly(unknown) = %v; want Not possible to fast-forward", err)
+	}
+	r.ffOnlyErr = fmt.Errorf("ff-only failed")
+	if err := r.MergeFFOnly(ctx, merge); err == nil || err.Error() != "ff-only failed" {
+		t.Errorf("MergeFFOnly with ffOnlyErr = %v; want ff-only failed", err)
+	}
+	r.ffOnlyErr = nil
+	if want := []string{merge, notAhead, unknown, merge}; !slices.Equal(r.ffOnlys, want) {
+		t.Errorf("ffOnlys = %v; want %v", r.ffOnlys, want)
+	}
+
+	// ForceBranch and Worktrees record and answer as configured.
+	if err := r.ForceBranch(ctx, "main", merge); err != nil {
+		t.Fatalf("ForceBranch = %v; want nil", err)
+	}
+	if want := "main " + merge; len(r.forceBranches) != 1 || r.forceBranches[0] != want {
+		t.Errorf("forceBranches = %v; want [%q]", r.forceBranches, want)
+	}
+	r.forceBranchErr = fmt.Errorf("branch in use")
+	if err := r.ForceBranch(ctx, "main", merge); err == nil || err.Error() != "branch in use" {
+		t.Errorf("ForceBranch with forceBranchErr = %v; want branch in use", err)
+	}
+	if len(r.forceBranches) != 2 {
+		t.Errorf("forceBranches = %v; want the failed call recorded too", r.forceBranches)
+	}
+	r.forceBranchErr = nil
+	wts := []git.Worktree{{Path: "/x", Branch: "main"}}
+	r.worktrees = wts
+	got, err := r.Worktrees(ctx)
+	if err != nil || len(got) != 1 || got[0] != wts[0] {
+		t.Errorf("Worktrees = %+v, %v; want %+v", got, err, wts)
+	}
+	if len(got) > 0 {
+		got[0].Path = "/changed"
+		if r.worktrees[0].Path != "/x" {
+			t.Error("Worktrees did not return a copy")
+		}
+	}
+	r.worktreesErr = fmt.Errorf("worktree list failed")
+	if _, err := r.Worktrees(ctx); err == nil || err.Error() != "worktree list failed" {
+		t.Errorf("Worktrees with worktreesErr = %v; want worktree list failed", err)
+	}
+	r.worktreesErr = nil
+
+	// mergeOrigin merges the local base when nothing was fetched.
+	merged := r.mergeOrigin()
+	r.mu.Lock()
+	subject := r.commits[len(r.commits)-1].Subject
+	from := r.merges[merged]
+	r.mu.Unlock()
+	if want := "Merge refs/heads/main at " + merge[:10]; subject != want {
+		t.Errorf("mergeOrigin subject = %q; want %q", subject, want)
+	}
+	if from != merge {
+		t.Errorf("mergeOrigin merged %q; want the local base %q", from, merge)
+	}
+
+	// fetchCalls and pushCalls count every call, including one that fails
+	// and a push that moves nothing.
+	r.fetchErr = fmt.Errorf("fetch failed")
+	if err := r.Fetch(ctx, "main"); err == nil {
+		t.Fatal("Fetch with fetchErr succeeded")
+	}
+	if r.fetchCalls != 1 {
+		t.Errorf("fetchCalls after a failed Fetch = %d; want 1", r.fetchCalls)
+	}
+	r.fetchErr = nil
+	if err := r.Fetch(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	if r.fetchCalls != 2 {
+		t.Errorf("fetchCalls after two Fetches = %d; want 2", r.fetchCalls)
+	}
+	if err := r.Push(ctx, "kingpin/x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Push(ctx, "kingpin/x"); err != nil {
+		t.Fatal(err)
+	}
+	if r.pushCalls != 2 {
+		t.Errorf("pushCalls = %d; want 2, counting a Push that moved nothing", r.pushCalls)
+	}
+	if r.pushes != 1 {
+		t.Errorf("pushes = %d; want 1: the second Push moved nothing", r.pushes)
+	}
+
+	// IsAncestor answers for a local base set directly, even when
+	// localHistory does not hold it.
+	direct := newFakeRepo("kingpin/x")
+	at := sha("direct")
+	direct.localBase = at
+	if ok, err := direct.IsAncestor(ctx, at, "refs/heads/main"); err != nil || !ok {
+		t.Errorf("IsAncestor(direct local base, refs/heads/main) = %v, %v; want true, nil", ok, err)
+	}
+
+	// The run's branch resolves to the head, branchAt while set, and fails
+	// when deleted; refs/heads/main honors resolveEmpty.
+	br := newFakeRepo("kingpin/x")
+	bc := br.commit("feat: x")
+	if got, err := br.Resolve(ctx, "refs/heads/kingpin/x"); err != nil || got != bc {
+		t.Errorf("Resolve(refs/heads/kingpin/x) = %q, %v; want head %q", got, err, bc)
+	}
+	movedBranch := sha("moved")
+	br.branchAt = movedBranch
+	if got, err := br.Resolve(ctx, "refs/heads/kingpin/x"); err != nil || got != movedBranch {
+		t.Errorf("Resolve(refs/heads/kingpin/x) with branchAt = %q, %v; want %q", got, err, movedBranch)
+	}
+	br.deleted = true
+	if _, err := br.Resolve(ctx, "refs/heads/kingpin/x"); err == nil {
+		t.Error("Resolve(refs/heads/kingpin/x) with deleted = true returned nil error")
+	}
+	br.deleted = false
+	br.resolveEmpty = true
+	if got, err := br.Resolve(ctx, "refs/heads/main"); err != nil || got != "" {
+		t.Errorf("Resolve(refs/heads/main) with resolveEmpty = %q, %v; want empty, nil", got, err)
+	}
+}
+
 func (g *fakeGH) MergeMethod(context.Context) (string, error) {
 	if g.methodErr != nil {
 		return "", g.methodErr
@@ -1168,6 +1545,15 @@ func branchRun(st *run.State) {
 	st.Issue = &run.Issue{Title: "Do X", Local: true}
 }
 
+// localRun makes st a run with no remote.
+func localRun(st *run.State) {
+	st.Publish = run.PublishLocal
+	st.Slug, st.Origin = "", ""
+	st.PublishWhy = "this repository has no remote"
+	st.BaseWhy = "the branch checked out in /x/r"
+	st.Issue = &run.Issue{Title: "Do X", Local: true}
+}
+
 // loop runs a loop on the run until it stops, ends or crashes.
 func (w *world) loop(ctx context.Context, d *run.Dir) (crashed string, err error) {
 	w.t.Helper()
@@ -1370,7 +1756,7 @@ func (sc *script) noteStep(prompt string) {
 		text = m[1] + "\n" + prompt
 	}
 	for _, s := range []string{"Step: Clarify", "Clarify:", "Step: Implement", "Implement:", "Step: fix the review's findings", "findings (",
-		"Step: do what a person asked", "Step: merge origin/main in", "fix what round", "merge origin/main in to resolve",
+		"Step: do what a person asked", "Step: merge origin/main in", "Step: merge refs/heads/main in", "fix what round", "merge origin/main in to resolve",
 		"Step: fix failing checks", "failing checks (", "the failing checks and the conflict"} {
 		if strings.Contains(text, s) {
 			sc.step = s
@@ -1422,7 +1808,7 @@ func (sc *script) lead(prompt string) string {
 		return reply("Done.", status.DoneStatus{Status: "done", Title: "feat: X", Summary: "Makes X work.",
 			Requirements: []status.Requirement{{Requirement: "X works", Commits: cs, Test: "TestX"}},
 			CodePaths:    new(3), Untested: []status.Untested{}})
-	case "Step: fix the review's findings", "findings (", "Step: do what a person asked", "Step: merge origin/main in", "fix what round", "merge origin/main in to resolve":
+	case "Step: fix the review's findings", "findings (", "Step: do what a person asked", "Step: merge origin/main in", "Step: merge refs/heads/main in", "fix what round", "merge origin/main in to resolve":
 		if r := roundRE.FindStringSubmatch(text); r != nil {
 			sc.fixRound = r[1]
 		}
@@ -1503,7 +1889,7 @@ func (sc *script) extras(text string) []status.Fix {
 		c := sc.w.repo.commit("fix: what the person asked, round " + sc.fixRound)
 		fixes = append(fixes, status.Fix{Item: ItemRequest, Commit: c[:10]})
 	}
-	if strings.Contains(text, "kingpin has fetched") || strings.Contains(text, "("+ItemConflict+")") || strings.Contains(text, ", "+ItemConflict+")") {
+	if strings.Contains(text, "kingpin has fetched") || strings.Contains(text, "git merge refs/heads/") || strings.Contains(text, "("+ItemConflict+")") || strings.Contains(text, ", "+ItemConflict+")") {
 		fixes = append(fixes, status.Fix{Item: ItemConflict, Commit: sc.w.repo.mergeOrigin()[:10]})
 	}
 	return fixes

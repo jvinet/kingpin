@@ -369,3 +369,142 @@ func TestMergeRefusesAMergedBranchRun(t *testing.T) {
 		t.Errorf(":merge on a merged branch run: %q", msg)
 	}
 }
+
+// localMergeFixture is a local run that ended ready, with no PR and a
+// primary checkout path.
+func localMergeFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := branchMergeFixture(t)
+	f.st.Publish = run.PublishLocal
+	f.save()
+	return f
+}
+
+// In a local run, :merge asks whether to move the local base, naming the
+// worktree that fast-forwards it when one has it checked out, and refuses
+// before asking when the worktrees cannot be listed.
+func TestMergeALocalRunAsksThenMerges(t *testing.T) {
+	f := localMergeFixture(t)
+	calls := 0
+	var checkout func() (string, error)
+	a := New(Options{Dir: f.dir, Foreground: true,
+		BaseCheckout: func() (string, error) { return checkout() },
+		Merge: func() (string, error) {
+			calls++
+			f.st.Merged = &run.Merge{At: t0, Base: "main", Commit: "1a2b3c4d5e6f", Method: "merge"}
+			f.st.Reason = "merged: kingpin/123-fix-login into main by merge, as 1a2b3c4d5e"
+			f.save()
+			return "Merged kingpin/123-fix-login into main by merge, as 1a2b3c4d5e.", nil
+		}})
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	checkout = func() (string, error) { return "/src/repo", nil }
+	if msg, _ := mergeColon(a, ""); msg != "the loop has not returned yet: try again in a moment" {
+		t.Errorf(":merge while the loop runs: %q", msg)
+	}
+	a.Update(loopDoneMsg{})
+	if msg, _ := mergeColon(a, ""); msg != "" || !a.modal.Active() {
+		t.Fatalf(":merge: error %q, asks %v", msg, a.modal.Active())
+	}
+	const ffQuestion = "Merge kingpin/123-fix-login into main? kingpin merges only def4567890, the commit round 2's review read, and fast-forwards main in /src/repo to the merge commit."
+	if got := a.modal.Prompt(); got != ffQuestion {
+		t.Errorf("fast-forward prompt = %q, want %q", got, ffQuestion)
+	}
+	if got := a.modal.Prompt(); strings.Contains(got, "origin") || strings.Contains(got, "push") {
+		t.Errorf("the local merge prompt names origin or push: %q", got)
+	}
+	for _, line := range []string{
+		"Merge kingpin/123-fix-login into main? kingpin merges only",
+		"def4567890, the commit round 2's review read, and fast-forwards",
+		"in /src/repo to the merge commit.",
+	} {
+		shows(t, a, line)
+	}
+	// Enter with the focus untouched (Cancel) merges nothing.
+	drain(a, update(a, keyMsg("enter")))
+	if calls != 0 || a.modal.Active() || a.merging {
+		t.Fatalf("enter: %d merges, asks %v, merging %v", calls, a.modal.Active(), a.merging)
+	}
+
+	checkout = func() (string, error) { return "", nil }
+	if msg, _ := mergeColon(a, ""); msg != "" || !a.modal.Active() {
+		t.Fatalf(":merge without a checkout: error %q, asks %v", msg, a.modal.Active())
+	}
+	const moveQuestion = "Merge kingpin/123-fix-login into main? kingpin merges only def4567890, the commit round 2's review read, and moves main to the merge commit."
+	if got := a.modal.Prompt(); got != moveQuestion {
+		t.Errorf("move prompt = %q, want %q", got, moveQuestion)
+	}
+	drain(a, update(a, keyMsg("esc")))
+	if calls != 0 || a.modal.Active() {
+		t.Fatalf("esc: %d merges, asks %v", calls, a.modal.Active())
+	}
+
+	checkout = func() (string, error) { return "", errors.New("worktrees boom") }
+	if msg, _ := mergeColon(a, ""); msg != "listing the worktrees to merge into main failed: worktrees boom" || a.modal.Active() {
+		t.Errorf(":merge with a worktrees error: error %q, asks %v", msg, a.modal.Active())
+	}
+
+	checkout = func() (string, error) { return "/src/repo", nil }
+	if msg, _ := mergeColon(a, ""); msg != "" || !a.modal.Active() {
+		t.Fatalf(":merge: error %q, asks %v", msg, a.modal.Active())
+	}
+	cmd := update(a, keyMsg("y"))
+	if cmd == nil || calls != 0 || !a.merging || a.flash != "Merging the branch…" {
+		t.Fatalf("yes: command %v, %d merges, merging %v, flash %q", cmd != nil, calls, a.merging, a.flash)
+	}
+	a.Update(cmd())
+	if calls != 1 || a.merging || a.flashLvl != chrome.LevelInfo ||
+		a.flash != "Merged kingpin/123-fix-login into main by merge, as 1a2b3c4d5e. :q quits." {
+		t.Errorf("after the merge: %d merges, merging %v, flash %q", calls, a.merging, a.flash)
+	}
+}
+
+// Without a BaseCheckout callback, a local run's :merge asks the question
+// that moves the base, not the one that names a worktree.
+func TestMergeALocalRunWithNoBaseCheckout(t *testing.T) {
+	f := localMergeFixture(t)
+	a := New(Options{Dir: f.dir, Foreground: true, Merge: func() (string, error) { return "", nil }})
+	a.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	a.Update(loopDoneMsg{})
+	if msg, _ := mergeColon(a, ""); msg != "" || !a.modal.Active() {
+		t.Fatalf(":merge: error %q, asks %v", msg, a.modal.Active())
+	}
+	const moveQuestion = "Merge kingpin/123-fix-login into main? kingpin merges only def4567890, the commit round 2's review read, and moves main to the merge commit."
+	if got := a.modal.Prompt(); got != moveQuestion {
+		t.Errorf("prompt = %q, want %q", got, moveQuestion)
+	}
+}
+
+// Watching a local run, :merge opens the commands that merge the local
+// branch by hand, with no gh, origin or push.
+func TestMergeALocalRunWatchShowsTheHandCommands(t *testing.T) {
+	f := localMergeFixture(t)
+	a := f.app(false, 120, 40)
+	msg, cmd := mergeColon(a, "")
+	if msg != "" || cmd != nil {
+		t.Errorf(":merge while watching: msg %q, cmd %v", msg, cmd)
+	}
+	if a.detail == nil || a.detail.title != "merge by hand" || a.detail.crumb != "merge" {
+		t.Fatalf("detail %+v", a.detail)
+	}
+	if a.flash != "a merge needs the view that runs the run's loop: the commands that merge by hand are open" {
+		t.Errorf("flash %q", a.flash)
+	}
+	var lines []string
+	for _, line := range a.detail.lines(200) {
+		lines = append(lines, ansi.Strip(line))
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "git checkout main && git merge --no-ff "+reviewedSHA) {
+		t.Errorf("detail lacks the local hand command:\n%s", joined)
+	}
+	if !strings.Contains(joined, "/src/repo") {
+		t.Errorf("detail lacks the primary checkout path:\n%s", joined)
+	}
+	for _, line := range lines {
+		for _, bad := range []string{"gh ", "origin", "push"} {
+			if strings.Contains(line, bad) {
+				t.Errorf("a local merge-by-hand line names %q: %q", bad, line)
+			}
+		}
+	}
+}

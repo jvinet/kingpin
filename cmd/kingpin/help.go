@@ -117,7 +117,10 @@ var pages = map[string]page{
 			"until a review finds the PR ready. It never merges on its own: :merge in " +
 			"the view merges the PR when you ask. When origin is not on GitHub, ship " +
 			"pushes the branch to origin and opens no PR, and keeps the description and " +
-			"the review comments in the run directory; --publish chooses instead.",
+			"the review comments in the run directory. With no origin, it pushes " +
+			"nothing: the branch stays in the repository and holds the work, and the " +
+			"base branch is the one checked out in the primary checkout. --publish " +
+			"chooses instead.",
 		groups: []group{
 			{title: "Issue and branch", flags: []string{"file", "base", "publish", "branch", "worktree"}},
 			rolesGroup,
@@ -166,8 +169,9 @@ var pages = map[string]page{
 			"or none. --message says what else the lead is to do, and the lead " +
 			"answers for it. When the PR now conflicts with its base branch, the lead " +
 			"merges the base in, and needs neither findings nor a message for that. " +
-			"The PR must be open and still at the commit that review read, or, in a " +
-			"run with no PR, origin's branch must be at it. A review " +
+			"The PR must be open and still at the commit that review read. In a run " +
+			"with no PR, origin's branch must be at it, or, with no remote, the local " +
+			"branch must be at it and the base branch must not already hold it. A review " +
 			"of the fix follows, at the run's --block-on: it covers the change since the " +
 			"ready verdict, and a finding on older code does not block unless it ranks " +
 			"high or re-lists an earlier finding; a finding that re-lists one a person " +
@@ -247,7 +251,9 @@ var pages = map[string]page{
 		usage:   []string{"[flags]"},
 		about: "Ends the run, and stops its running turn. Its worktree is removed unless " +
 			"something in it is uncommitted or unpushed, and a ship run's local branch " +
-			"with it. Origin's branch and the PR stay, and for a ship run it prints the " +
+			"with it. In a run with no remote the branch holds the work and always " +
+			"stays, and the note gives `git branch -D <branch>` for a person who wants " +
+			"it gone. Origin's branch and the PR stay, and for a ship run it prints the " +
 			"command that closes the PR, or, with no PR, the one that deletes the " +
 			"branch on origin. Leaving a run instead keeps all of it for kingpin " +
 			"resume.",
@@ -264,7 +270,9 @@ var pages = map[string]page{
 			"never one that a loop is running. First it does what kingpin cancel " +
 			"does: it stops the worker that a loop which died left running, and " +
 			"removes the worktree, and a ship run's local branch, unless something " +
-			"in them is uncommitted or unpushed. A run whose worktree stays is kept, " +
+			"in them is uncommitted or unpushed. In a run with no remote the branch " +
+			"holds the work and always stays, and the note gives `git branch -D <branch>` " +
+			"for a person who wants it gone. A run whose worktree stays is kept, " +
 			"for kingpin resume. A worktree or a PR that a newer run names is that " +
 			"run's, and stays as it is.\n\n" +
 			"No later run is given a deleted run's code.",

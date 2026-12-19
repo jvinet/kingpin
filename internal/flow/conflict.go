@@ -33,7 +33,8 @@ const (
 // and its baseRefOid was 85de2b6c5, a commit of main from hours before. It
 // returns "" when the pull request merges cleanly. In a run with no pull
 // request, merge-tree on the primary checkout decides, with no wait, and a
-// conflict returns the fetched base commit for the lead to merge in.
+// conflict returns the base commit for the lead to merge in; in a local run it
+// runs against the local base branch, with no fetch.
 func (l *Loop) conflict(ctx context.Context, wait func(context.Context, time.Duration) error) (string, error) {
 	if l.st.NoPR() {
 		return l.branchConflict(ctx)
@@ -96,21 +97,28 @@ func (l *Loop) conflictNote(base string) string {
 
 // conflictBlock tells the lead how to resolve the conflict: merge, never
 // rebase, because kingpin pushes without --force and a rewritten history
-// would not push.
+// would not push; in a local run it asks the lead not to rewrite a commit
+// kingpin has published.
 func (l *Loop) conflictBlock() string {
 	base := l.st.Base
 	first := fmt.Sprintf("%s conflicts with its base branch, %s, which is now at %s: GitHub\n"+
 		"cannot merge it, and runs none of its pull_request checks, until it merges\n"+
 		"cleanly. kingpin has fetched %s. ", l.prURL(), base, short(l.st.Conflict), l.baseRef())
-	if l.st.NoPR() {
+	if l.st.Local() {
+		first = fmt.Sprintf("The branch %s conflicts with its base branch, %s, which is now at %s: kingpin\n"+
+			"cannot merge it until it merges cleanly. ", l.prURL(), base, short(l.st.Conflict))
+	} else if l.st.NoPR() {
 		first = fmt.Sprintf("The branch %s conflicts with its base branch, %s, which is now at %s: kingpin\n"+
 			"cannot merge it until it merges cleanly. kingpin has fetched %s. ", l.prURL(), base, short(l.st.Conflict), l.baseRef())
 	}
+	rewrite := "Do not rebase,\nand do not rewrite a commit that is already pushed: kingpin pushes without\n--force, so rewritten history does not push. "
+	if l.st.Local() {
+		rewrite = "Do not rebase, and do not rewrite a commit that kingpin has published:\nthe reviews read those commits. "
+	}
 	return first + fmt.Sprintf("Merge it in with `git merge %s`,\n"+
 		"resolve every conflict so that the changes on both sides still hold, run the\n"+
-		"tests that cover the files you resolved, and commit the merge. Do not rebase,\n"+
-		"and do not rewrite a commit that is already pushed: kingpin pushes without\n"+
-		"--force, so rewritten history does not push. Answer for it as the item\n"+
+		"tests that cover the files you resolved, and commit the merge. "+rewrite+
+		"Answer for it as the item\n"+
 		"`%s`, with the merge commit. If the conflict needs a decision that is not\n"+
 		"yours, end with `questions`.",
 		l.baseRef(), ItemConflict)
@@ -158,9 +166,13 @@ func (l *Loop) checkConflict(ctx context.Context, fs status.FixedStatus, items [
 		if l.st.NoPR() {
 			subject = "the branch"
 		}
+		hint := fmt.Sprintf(" (`git fetch origin %s` first, if git does not know the commit)", l.st.Base)
+		if l.st.Local() {
+			hint = ""
+		}
 		return []string{fmt.Sprintf("fixes: %q: HEAD's history does not hold %s, the commit of %s that %s conflicts with: "+
-			"run `git merge %s` (`git fetch origin %s` first, if git does not know the commit), resolve the conflicts, and commit the merge",
-			ItemConflict, short(l.st.Conflict), l.st.Base, subject, l.baseRef(), l.st.Base)}
+			"run `git merge %s`%s, resolve the conflicts, and commit the merge",
+			ItemConflict, short(l.st.Conflict), l.st.Base, subject, l.baseRef(), hint)}
 	}
 	return nil
 }

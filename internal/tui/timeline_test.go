@@ -191,3 +191,24 @@ func TestTimelineLabelsABranchPublish(t *testing.T) {
 		t.Errorf("outline = %q, want [publish: [branch on origin]]", got)
 	}
 }
+
+// A local run's publish events are labeled "published <sha>" and
+// "branch (local)".
+func TestTimelineLabelsALocalPublish(t *testing.T) {
+	for _, c := range []struct {
+		name, text, want string
+	}{
+		{"published", "published abc1234567 on kingpin/x (no remote)", "published abc1234567"},
+		{"description", "kingpin/123-fix-login (local) holds the work, with no remote; its description is /r/description.md", "branch (local)"},
+		{"other", "a publish note", "published"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.in(flow.StepPublish, 0).log(harness.Event{Kind: flow.KindPublish, Text: c.text})
+			tl := timelineOf(t, f)
+			if got := outline(tl); len(got) != 1 || got[0] != "publish: ["+c.want+"]" {
+				t.Errorf("outline = %q, want [publish: [%s]]", got, c.want)
+			}
+		})
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jvinet/kingpin/internal/flow"
+	"github.com/jvinet/kingpin/internal/profile"
 	"github.com/jvinet/kingpin/internal/run"
 )
 
@@ -99,32 +100,176 @@ func TestShipAndReviewNeedACheckout(t *testing.T) {
 	}
 }
 
-// --publish takes pr or branch; local has its own refusal, and anything
-// else names the value it was given.
-func TestPublishRefusesLocalAndUnknownWays(t *testing.T) {
+// --publish takes pr, branch or local; anything else names the value it was
+// given.
+func TestPublishRefusesAnUnknownWay(t *testing.T) {
 	e := newEnv(t)
 	issue := writeLocalIssue(t)
-	for _, c := range []struct {
-		flag, want string
-	}{
-		{"local", "a run with no remote is not built yet"},
-		{"bogus", `--publish takes pr or branch, not "bogus"`},
-	} {
-		t.Run(c.flag, func(t *testing.T) {
-			code, out := kingpin(t, "ship", "--file", issue, "--publish", c.flag, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
-			if code != 2 || !strings.Contains(out, c.want) {
-				t.Errorf("ship --publish %s: exit %d:\n%s; want exit 2 holding %q", c.flag, code, out, c.want)
-			}
-			if ids, _ := run.List(e.state); len(ids) != 0 {
-				t.Errorf("a refused run left run directories: %v", ids)
-			}
-		})
+	code, out := kingpin(t, "ship", "--file", issue, "--publish", "bogus", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	const want = `--publish takes pr, branch or local, not "bogus"`
+	if code != 2 || !strings.Contains(out, want) {
+		t.Errorf("ship --publish bogus: exit %d:\n%s; want exit 2 holding %q", code, out, want)
 	}
-	_, err := shipWay(context.Background(), t.TempDir(), "local")
-	const want = "--publish takes pr or branch: a run with no remote is not built yet"
+	if ids, _ := run.List(e.state); len(ids) != 0 {
+		t.Errorf("a refused run left run directories: %v", ids)
+	}
+	_, err := shipWay(context.Background(), t.TempDir(), "bogus")
 	if err == nil || err.Error() != want {
-		t.Errorf("shipWay local = %v; want error %q", err, want)
+		t.Errorf("shipWay bogus = %v; want error %q", err, want)
 	}
+}
+
+// --publish local chooses a local run without reading origin, and no origin
+// with no flag gives one too, naming any other remotes in the reason.
+func TestShipWayLocal(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	t.Run("--publish local in a GitHub repository", func(t *testing.T) {
+		log := filepath.Join(e.fakes, "gh.log")
+		_ = os.Remove(log)
+		w, err := shipWay(ctx, e.primary, "local")
+		if err != nil || w.publish != run.PublishLocal || w.why != "--publish local chose it" || w.origin != "" {
+			t.Errorf("shipWay local = %+v, %v; want local, --publish local chose it, and no origin", w, err)
+		}
+		if _, err := os.Stat(log); !os.IsNotExist(err) {
+			b, _ := os.ReadFile(log)
+			t.Errorf("shipWay local called gh:\n%s", b)
+		}
+	})
+	fresh := func(t *testing.T, remotes ...string) string {
+		t.Helper()
+		dir := t.TempDir()
+		sh(t, dir, "git", "init", "--quiet", "-b", "main")
+		for _, name := range remotes {
+			sh(t, dir, "git", "remote", "add", name, "/nowhere-"+name)
+		}
+		return dir
+	}
+	t.Run("no remote", func(t *testing.T) {
+		dir := fresh(t)
+		w, err := shipWay(ctx, dir, "")
+		if err != nil || w.publish != run.PublishLocal || w.why != "this repository has no remote" || w.origin != "" {
+			t.Errorf("shipWay = %+v, %v; want local, this repository has no remote, and no origin", w, err)
+		}
+	})
+	t.Run("one other remote", func(t *testing.T) {
+		dir := fresh(t, "upstream")
+		w, err := shipWay(ctx, dir, "")
+		const why = "this repository has no origin; it has the remote upstream, and kingpin pushes to origin only, so the run pushes nothing"
+		if err != nil || w.publish != run.PublishLocal || w.why != why || w.origin != "" {
+			t.Errorf("shipWay = %+v, %v; want local, %q, and no origin", w, err, why)
+		}
+	})
+	t.Run("other remotes", func(t *testing.T) {
+		dir := fresh(t, "upstream", "backup")
+		w, err := shipWay(ctx, dir, "")
+		const why = "this repository has no origin; it has the remotes backup and upstream, and kingpin pushes to origin only, so the run pushes nothing"
+		if err != nil || w.publish != run.PublishLocal || w.why != why || w.origin != "" {
+			t.Errorf("shipWay = %+v, %v; want local, %q, and no origin", w, err, why)
+		}
+	})
+	t.Run("three remotes", func(t *testing.T) {
+		dir := fresh(t, "a", "b", "c")
+		w, err := shipWay(ctx, dir, "")
+		const why = "this repository has no origin; it has the remotes a, b and c, and kingpin pushes to origin only, so the run pushes nothing"
+		if err != nil || w.publish != run.PublishLocal || w.why != why || w.origin != "" {
+			t.Errorf("shipWay = %+v, %v; want local, %q, and no origin", w, err, why)
+		}
+	})
+	t.Run("--publish branch and pr need origin", func(t *testing.T) {
+		dir := fresh(t)
+		for _, flag := range []string{"branch", "pr"} {
+			_, err := shipWay(ctx, dir, flag)
+			var ue usageErr
+			if !errors.As(err, &ue) || !strings.Contains(ue.msg, "has no origin") || !strings.Contains(ue.msg, "--publish local") {
+				t.Errorf("shipWay --publish %s with no origin = %v; want a usage error naming has no origin and --publish local", flag, err)
+			}
+		}
+	})
+}
+
+// A git failure reading the remotes reads as a repository with no remote.
+func TestNoOriginWhyWhenGitFails(t *testing.T) {
+	newEnv(t)
+	if got := noOriginWhy(context.Background(), t.TempDir()); got != "this repository has no remote" {
+		t.Errorf("noOriginWhy outside a repository = %q; want %q", got, "this repository has no remote")
+	}
+}
+
+// localBase takes --base when it names a local branch, otherwise the branch
+// the primary checkout has checked out.
+func TestLocalBase(t *testing.T) {
+	ctx := context.Background()
+	newEnv(t)
+	repo := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		sh(t, dir, "git", "init", "--quiet", "-b", "main")
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sh(t, dir, "git", "add", "a.txt")
+		sh(t, dir, "git", "commit", "--quiet", "-m", "init")
+		sh(t, dir, "git", "checkout", "--quiet", "-b", "trunk")
+		if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("b\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sh(t, dir, "git", "add", "b.txt")
+		sh(t, dir, "git", "commit", "--quiet", "-m", "trunk")
+		return dir
+	}
+	t.Run("checked out branch", func(t *testing.T) {
+		dir := repo(t)
+		base, why, err := localBase(ctx, dir, "")
+		if err != nil || base != "trunk" || why != "the branch checked out in "+dir {
+			t.Errorf("localBase = %q, %q, %v; want trunk and the branch checked out in %s", base, why, err, dir)
+		}
+	})
+	t.Run("--base main", func(t *testing.T) {
+		dir := repo(t)
+		base, why, err := localBase(ctx, dir, "main")
+		if err != nil || base != "main" || why != "--base chose it" {
+			t.Errorf("localBase(--base main) = %q, %q, %v; want main, --base chose it, nil", base, why, err)
+		}
+	})
+	t.Run("--base nosuch", func(t *testing.T) {
+		dir := repo(t)
+		_, _, err := localBase(ctx, dir, "nosuch")
+		if err == nil || !strings.Contains(err.Error(), "--base nosuch names no branch") {
+			t.Errorf("localBase(--base nosuch) = %v; want an error naming --base nosuch names no branch", err)
+		}
+	})
+	t.Run("detached HEAD", func(t *testing.T) {
+		dir := repo(t)
+		sh(t, dir, "git", "checkout", "--quiet", "--detach")
+		_, _, err := localBase(ctx, dir, "")
+		if err == nil || !strings.Contains(err.Error(), "detached HEAD") || !strings.Contains(err.Error(), "--base") {
+			t.Errorf("localBase on a detached HEAD = %v; want an error naming detached HEAD and --base", err)
+		}
+	})
+	t.Run("detached HEAD with --base main", func(t *testing.T) {
+		dir := repo(t)
+		sh(t, dir, "git", "checkout", "--quiet", "--detach")
+		base, why, err := localBase(ctx, dir, "main")
+		if err != nil || base != "main" || why != "--base chose it" {
+			t.Errorf("localBase(--base main) on a detached HEAD = %q, %q, %v; want main, --base chose it, nil", base, why, err)
+		}
+	})
+	t.Run("unborn branch", func(t *testing.T) {
+		dir := repo(t)
+		sh(t, dir, "git", "checkout", "--orphan", "fresh")
+		_, _, err := localBase(ctx, dir, "")
+		want := fmt.Sprintf("the branch fresh checked out in %s has no commit yet: commit to it first", dir)
+		if err == nil || err.Error() != want {
+			t.Errorf("localBase on an unborn branch = %v; want %q", err, want)
+		}
+	})
+	t.Run("not a repository", func(t *testing.T) {
+		_, _, err := localBase(ctx, t.TempDir(), "")
+		if err == nil || !strings.Contains(err.Error(), "not a git repository") {
+			t.Errorf("localBase outside a repository = %v; want git's not a git repository error", err)
+		}
+	})
 }
 
 // A broken git config makes readOrigin fail with git's error, not the
@@ -176,8 +321,9 @@ func TestReviewNeedsOrigin(t *testing.T) {
 	sh(t, e.primary, "git", "remote", "remove", "origin")
 	_ = os.Remove(filepath.Join(e.fakes, "gh.log"))
 	code, out := kingpin(t, "review", "1", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
-	if code != 1 || !strings.Contains(out, errNoOrigin.Error()) {
-		t.Errorf("review: exit %d:\n%s; want exit 1 holding %q", code, out, errNoOrigin.Error())
+	const want = "this repository has no origin: kingpin review takes a pull request on GitHub, and finds it through origin; a review of a branch with no pull request is not built yet"
+	if code != 1 || !strings.Contains(out, want) {
+		t.Errorf("review: exit %d:\n%s; want exit 1 holding %q", code, out, want)
 	}
 	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
 		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
@@ -605,16 +751,43 @@ func TestShipWayRedactsOrigin(t *testing.T) {
 	})
 }
 
-func TestARepositoryWithNoOriginIsRefused(t *testing.T) {
+// A local ship is refused before a run is created when it cannot name a base
+// branch, asked for a publish that needs origin, or given an issue number.
+func TestALocalShipIsRefusedBeforeARun(t *testing.T) {
 	e := newEnv(t)
 	sh(t, e.primary, "git", "remote", "remove", "origin")
 	issue := writeLocalIssue(t)
-	code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
-	if code != 1 || !strings.Contains(out, errNoOrigin.Error()) {
-		t.Errorf("ship: exit %d:\n%s\nwant output holding %q", code, out, errNoOrigin.Error())
-	}
-	if ids, _ := run.List(e.state); len(ids) != 0 {
-		t.Errorf("a refused run left run directories: %v", ids)
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T)
+		args  []string
+		code  int
+		text  string
+	}{
+		{"detached HEAD", func(t *testing.T) {
+			sh(t, e.primary, "git", "checkout", "--quiet", "--detach")
+		}, []string{"ship", "--file", issue}, 1, "--base"},
+		{"--base nosuch", func(t *testing.T) {
+			sh(t, e.primary, "git", "checkout", "--quiet", "main")
+		}, []string{"ship", "--base", "nosuch", "--file", issue}, 1, "nosuch"},
+		{"--publish branch", func(t *testing.T) {
+			sh(t, e.primary, "git", "checkout", "--quiet", "main")
+		}, []string{"ship", "--publish", "branch", "--file", issue}, 2, "--publish local"},
+		{"issue number", func(t *testing.T) {
+			sh(t, e.primary, "git", "checkout", "--quiet", "main")
+		}, []string{"ship", "5"}, 2, "--file"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			c.setup(t)
+			args := append(append([]string{}, c.args...), "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+			code, out := kingpin(t, args...)
+			if code != c.code || !strings.Contains(out, c.text) {
+				t.Errorf("ship: exit %d:\n%s; want exit %d holding %q", code, out, c.code, c.text)
+			}
+			if ids, _ := run.List(e.state); len(ids) != 0 {
+				t.Errorf("a refused run left run directories: %v", ids)
+			}
+		})
 	}
 }
 
@@ -835,6 +1008,7 @@ func TestIssueTemplateMatchesThePublishWay(t *testing.T) {
 		name, publish, want string
 	}{
 		{"branch", run.PublishBranch, flow.IssueTemplateNoPR},
+		{"local", run.PublishLocal, flow.IssueTemplateNoPR},
 		{"pr", run.PublishPR, flow.IssueTemplate},
 		{"empty", "", flow.IssueTemplate},
 	} {
@@ -981,6 +1155,30 @@ func TestTheBannerSaysHowTheRunPublishes(t *testing.T) {
 		}
 		if want := "publishes the branch to origin, with no pull request: origin (" + e.origin + ") is not on GitHub\n"; !strings.Contains(out, want) {
 			t.Errorf("the banner lacks %q:\n%s", want, out)
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasPrefix(line, "  worktree ") && strings.Contains(line, "(local)") {
+				t.Errorf("a branch run's worktree line says local: %q", line)
+			}
+		}
+	})
+	t.Run("local", func(t *testing.T) {
+		st := &run.State{
+			ID: "r-1", Kind: run.KindShip, Issue: &run.Issue{Title: "Do X", Local: true},
+			Worktree: "/work/r-x", Branch: "kingpin/x",
+			Publish: run.PublishLocal, PublishWhy: "this repository has no remote",
+			Bindings: profile.Bindings{Lead: profile.Binding{Name: "opus"}, Reviewer: profile.Binding{Name: "opus"}},
+			Prompts:  "default",
+		}
+		out := banner(st)
+		if want := "  keeps the branch in this repository, with no remote: this repository has no remote\n"; !strings.Contains(out, want) {
+			t.Errorf("the banner lacks %q:\n%s", want, out)
+		}
+		if want := ", branch kingpin/x (local)\n"; !strings.Contains(out, want) {
+			t.Errorf("the banner lacks %q:\n%s", want, out)
+		}
+		if strings.Contains(out, "origin") || strings.Contains(out, "pull request") {
+			t.Errorf("a local run's banner names origin or a pull request:\n%s", out)
 		}
 	})
 	t.Run("pr", func(t *testing.T) {

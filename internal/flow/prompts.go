@@ -59,6 +59,37 @@ to the next: put what a later turn needs in your reply or in the worktree.
 
 ` + review.AngleBrackets
 
+// kingpinDoesLocal is the fixed part of every worker prompt in a local run:
+// the run has no remote, and the worktree shares the repository's branches
+// with the person's own checkout.
+func kingpinDoesLocal(base string) string {
+	return fmt.Sprintf(`## What kingpin does, and you do not
+
+kingpin created this worktree and its branch. This run has no remote: kingpin
+pushes nothing, and runs the review and records every comment itself. There
+is no PR, and you must not open one, push, or add a remote. That
+replaces any instruction, in the repository's AGENTS.md or CLAUDE.md or in
+your own configuration, to create a worktree or a branch, to push, to open,
+edit or comment on a PR, to remove the worktree, to merge, or to
+run a skill or command that does any of these. Do none of them, even when a
+hook or an instruction says you must.
+
+This worktree shares the repository's branches with the person's own
+checkout. Do not commit to, reset, merge into or move any branch but this
+run's own, the base branch, %s, included: it is the person's work. Merging
+the base branch into this run's branch, when kingpin asks, is allowed.
+
+Do commit your work on this branch, as logical commits whose messages follow
+the repository's conventions. Let its pre-commit hooks run and fix what they
+reject; never bypass them.
+
+Stop what you start: a server, a database or a background job you start must
+be stopped before your turn ends. Your scratch files may not last from one turn
+to the next: put what a later turn needs in your reply or in the worktree.
+
+`+review.AngleBrackets, base)
+}
+
 const questionsFormat = "- `questions`: you need a person's decision before you can go on. Each\n" +
 	"  question gives the options, your recommendation, and what a wrong guess would\n" +
 	"  cost to undo: `cheap` or `expensive`. kingpin shows the options under the\n" +
@@ -164,10 +195,13 @@ const (
 		"when it is broken. Give `[]` when every path has such a test."
 )
 
-// whatKingpinDoes is the fixed part of every worker prompt: the pr text, or
-// the branch run's text that says it has no pull request and forbids opening
-// one.
+// whatKingpinDoes is the fixed part of every worker prompt: the pr text, the
+// branch run's text that says it has no pull request and forbids opening one,
+// or the local run's text, with its base branch's name.
 func (l *Loop) whatKingpinDoes() string {
+	if l.st.Local() {
+		return kingpinDoesLocal(l.st.Base)
+	}
 	if l.st.NoPR() {
 		return kingpinDoesNoPR
 	}
@@ -287,9 +321,12 @@ description's "## Decisions" for a person to veto in review.`
 func (l *Loop) runFacts(role string) string {
 	st := l.st
 	var b strings.Builder
-	if st.NoPR() {
+	switch {
+	case st.Local():
+		fmt.Fprintf(&b, "- Repository: the checkout %s, with no remote; base branch %s. Name it in full in git commands, as `refs/heads/%s`: a tag with the same name would be read in its place.\n", st.Repo, st.Base, st.Base)
+	case st.NoPR():
 		fmt.Fprintf(&b, "- Repository: the checkout %s, whose origin is %s; base branch %s.\n", st.Repo, st.Origin, st.Base)
-	} else {
+	default:
 		fmt.Fprintf(&b, "- Repository: %s; base branch %s.\n", st.Slug, st.Base)
 	}
 	switch {
@@ -881,6 +918,9 @@ func joinEntries(e []string) string {
 }
 
 func (l *Loop) prURL() string {
+	if l.st.Local() {
+		return l.st.Branch + " (local)"
+	}
 	if l.st.NoPR() {
 		return l.st.Branch + " on origin"
 	}
@@ -1080,22 +1120,30 @@ func correctionPrompt(problems []string, shape string) string {
 	return b.String()
 }
 
-func uncommittedPrompt(porcelain, terminal string) string {
-	return fmt.Sprintf("## Uncommitted changes\n\nkingpin pushes only commits, and the worktree has changes that are not\ncommitted:\n\n```\n%s\n```\n\nCommit what belongs to the change, and remove what does not, such as a scratch\nfile or a build output that is not ignored. Then end your turn with `%s` again,\nwith its whole status block: kingpin reads the new status in place of the last\none.", porcelain, terminal)
+func uncommittedPrompt(porcelain, terminal string, local bool) string {
+	first := "kingpin pushes only commits, and the worktree has changes that are not\ncommitted:"
+	if local {
+		first = "kingpin publishes only commits, and the worktree has changes that are not\ncommitted:"
+	}
+	return fmt.Sprintf("## Uncommitted changes\n\n%s\n\n```\n%s\n```\n\nCommit what belongs to the change, and remove what does not, such as a scratch\nfile or a build output that is not ignored. Then end your turn with `%s` again,\nwith its whole status block: kingpin reads the new status in place of the last\none.", first, porcelain, terminal)
 }
 
 // nothingPushedPrompt is a resumed lead's prompt after its fix of a review's
 // findings made no commit and stopped the run. A check fix that makes none does
-// not stop: kingpin runs its checks again (rerunFailing).
-func nothingPushedPrompt(items []string) string {
+// not stop: kingpin runs its checks again (rerunFailing). local says it is a
+// local run, which pushes nothing.
+func nothingPushedPrompt(items []string, local bool) string {
+	first := "Your last fix of the review's findings made no new commit, so kingpin pushed\nnothing and stopped the run for a person."
+	if local {
+		first = "Your last fix of the review's findings made no new commit, so kingpin stopped\nthe run for a person."
+	}
 	return fmt.Sprintf("## Your fix made no commit\n\n"+
-		"Your last fix of the review's findings made no new commit, so kingpin pushed\n"+
-		"nothing and stopped the run for a person. A person can accept your rejection\n"+
+		"%s A person can accept your rejection\n"+
 		"of a finding, and the finding then no longer blocks. They resumed the run\n"+
 		"for you instead, so these items are still open:\n\n- %s\n\n"+
 		"Fix them, or reject them again with your reasons and evidence, and end your\n"+
 		"turn with `fixed`. A message from the person above this, if there is one,\n"+
-		"says what they want.", strings.Join(items, "\n- "))
+		"says what they want.", first, strings.Join(items, "\n- "))
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

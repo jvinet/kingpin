@@ -129,6 +129,8 @@ func CanReopen(st *run.State) string {
 	switch {
 	case st.Merged != nil && st.PR != nil:
 		return fmt.Sprintf("run %s's PR is merged (%s), so there is nothing to reopen", st.Handle(), st.PR.URL)
+	case st.Merged != nil && st.Local():
+		return fmt.Sprintf("run %s is merged (%s into %s), so there is nothing to reopen", st.Handle(), st.Branch, st.Merged.Base)
 	case st.Merged != nil:
 		return fmt.Sprintf("run %s is merged (%s into %s on origin), so there is nothing to reopen", st.Handle(), st.Branch, st.Merged.Base)
 	case st.Status != run.Ended:
@@ -182,7 +184,9 @@ func (r Reopened) String() string {
 // pull request, it reads origin's branch instead (branchReopenable): it
 // refuses when origin's base already holds the reviewed commit or origin's
 // branch moved, and fetches the reviewed commit when it is missing;
-// merge-tree on the primary checkout decides the conflict. Reopen records
+// merge-tree on the primary checkout decides the conflict. In a local run, it
+// reads the run's branch in the repository with no fetch, and merge-tree
+// against the local base decides the conflict. Reopen records
 // what the person asked among the run's decisions, as a person's decision,
 // which goes into the PR's or description's "## Decisions" with the fix. The
 // caller holds the run's lock, and st is the run's state, with any limit the
@@ -209,14 +213,24 @@ func Reopen(ctx context.Context, dir *run.Dir, st *run.State, deps Deps, words [
 	return r, nil
 }
 
+// reopen checks that the run can be reopened for what r asks: a pull
+// request's head, or origin's branch for a run with no pull request, or in a
+// local run the run's branch in the repository with no fetch, and merge-tree
+// against the local base decides the conflict. It then restores the worktree
+// and writes the run stopped at step Fix.
 func (l *Loop) reopen(ctx context.Context, r *Reopened) error {
 	st := l.st
 	var err error
-	if st.NoPR() {
+	switch {
+	case st.Local():
+		if err := l.localReopenable(ctx); err != nil {
+			return err
+		}
+	case st.NoPR():
 		if berr := l.branchReopenable(ctx); berr != nil {
 			return berr
 		}
-	} else {
+	default:
 		if st.PR == nil {
 			return fmt.Errorf("run %s has no pull request", st.Handle())
 		}
@@ -315,7 +329,11 @@ func (l *Loop) reopen(ctx context.Context, r *Reopened) error {
 	}
 	l.event(harness.Event{Kind: KindReopened, Text: text})
 	if made {
-		l.info("made the worktree %s again, on origin's %s at %s", st.Worktree, st.Branch, short(head))
+		if st.Local() {
+			l.info("made the worktree %s again, on its branch %s at %s", st.Worktree, st.Branch, short(head))
+		} else {
+			l.info("made the worktree %s again, on origin's %s at %s", st.Worktree, st.Branch, short(head))
+		}
 	}
 	return nil
 }
@@ -370,6 +388,61 @@ func (l *Loop) branchReopenable(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// localReopenable checks that a local run can be reopened from its branch in
+// the repository, with no fetch: the local base names a commit, the reviewed
+// commit is in the repository and not already in the base, and the run's
+// branch is still at the reviewed commit.
+func (l *Loop) localReopenable(ctx context.Context) error {
+	st := l.st
+	g := l.deps.Git(st.Repo)
+	base, err := g.Resolve(ctx, l.baseRef())
+	if err != nil {
+		return fmt.Errorf("%s names no commit: %v", l.baseRef(), err)
+	}
+	if base == "" {
+		return fmt.Errorf("%s names no commit", l.baseRef())
+	}
+	if _, err := g.Resolve(ctx, st.Reviewed); err != nil {
+		return fmt.Errorf("%s, the commit round %d's review read, is not in this repository, and a fix starts from it: the run cannot be reopened. kingpin ship starts a new run",
+			short(st.Reviewed), st.Round)
+	}
+	in, err := g.IsAncestor(ctx, st.Reviewed, l.baseRef())
+	if err != nil {
+		return err
+	}
+	if in {
+		return fmt.Errorf("%s already holds %s, the commit round %d's review read: %s is merged, so there is nothing to fix",
+			st.Base, short(st.Reviewed), st.Round, st.Branch)
+	}
+	at, err := g.Resolve(ctx, "refs/heads/"+st.Branch)
+	if err != nil || at == "" {
+		return fmt.Errorf("the branch %s is gone: a fix starts from %s, the commit round %d's review read. git branch %s %s puts it back",
+			st.Branch, short(st.Reviewed), st.Round, st.Branch, st.Reviewed)
+	}
+	if at != st.Reviewed {
+		return fmt.Errorf("the branch %s is at %s, and round %d's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then %s",
+			st.Branch, short(at), st.Round, short(st.Reviewed), localBranchBack(ctx, g, st))
+	}
+	return nil
+}
+
+// localBranchBack returns the advice that puts a local run's branch back at
+// the commit its review read: git reset --keep in the worktree that has the
+// branch checked out, the primary checkout included, so that worktree's files
+// follow and its uncommitted changes stay; otherwise git branch -f, which git
+// refuses while a worktree has the branch, so it never moves another branch.
+// A failure to list the worktrees gives git branch -f too.
+func localBranchBack(ctx context.Context, g Git, st *run.State) string {
+	if wts, err := g.Worktrees(ctx); err == nil {
+		for _, w := range wts {
+			if w.Branch == st.Branch {
+				return fmt.Sprintf("git -C %s reset --keep %s puts it back", w.Path, st.Reviewed)
+			}
+		}
+	}
+	return fmt.Sprintf("git branch -f %s %s puts it back", st.Branch, st.Reviewed)
 }
 
 // pickedIn returns the findings of a review that a person picked to fix and

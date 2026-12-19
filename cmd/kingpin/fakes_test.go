@@ -181,11 +181,12 @@ var (
 	ledgerEntry  = regexp.MustCompile(`(?m)^   - (R\d+-F\d+) \[`)
 	toFix        = regexp.MustCompile(`(?m)^- (R\d+-F\d+) \[`)
 	reviewFileRE = regexp.MustCompile(`(?m)^- (.+) \(\+\d+/-\d+\)$`)
+	mergeRef     = regexp.MustCompile("Merge it in with `git merge ([^`]+)`")
 )
 
 // fakeFix is the lead's fix. A finding the prompt asks it to fix, and a
-// request, get the full stop. A conflict with main gets a merge of
-// origin/main, whose conflicts it settles with the PR's side. With
+// request, get the full stop. A conflict with the base the prompt names gets
+// a merge of it, whose conflicts it settles with the PR's side. With
 // $FAKE_REJECT, the first fix that has findings to fix, no request and no
 // merge rejects them and commits nothing.
 func fakeFix(prompt string) (string, error) {
@@ -200,7 +201,11 @@ func fakeFix(prompt string) (string, error) {
 	}
 	ids := toFix.FindAllStringSubmatch(asked, -1)
 	request := strings.Contains(prompt, "as the item `request`")
-	merge := strings.Contains(prompt, "Merge it in with `git merge origin/main`")
+	ref := ""
+	if m := mergeRef.FindStringSubmatch(prompt); m != nil {
+		ref = m[1]
+	}
+	merge := ref != ""
 	var fixes []status.Fix
 	if os.Getenv("FAKE_REJECT") != "" && len(ids) > 0 && !request && !merge && once("reject") {
 		for _, id := range ids {
@@ -209,11 +214,11 @@ func fakeFix(prompt string) (string, error) {
 		return reply("Rejected.", status.FixedStatus{Status: "fixed", Fixes: fixes}), nil
 	}
 	if merge {
-		if _, err := runGit("merge", "--no-edit", "origin/main"); err != nil {
+		if _, err := runGit("merge", "--no-edit", ref); err != nil {
 			if _, err := runGit("checkout", "--ours", "--", "."); err != nil {
 				return "", err
 			}
-			if _, err := runGit("commit", "--quiet", "-am", "Merge origin/main"); err != nil {
+			if _, err := runGit("commit", "--quiet", "-am", "Merge "+ref); err != nil {
 				return "", err
 			}
 		}
@@ -250,7 +255,7 @@ func leadStep(prompt string) string {
 	switch {
 	case strings.Contains(prompt, "## Step: fix the review's findings"),
 		strings.Contains(prompt, "## Step: do what a person asked"),
-		strings.Contains(prompt, "## Step: merge origin/main in"):
+		strings.Contains(prompt, "## Step: merge "):
 		return "fix"
 	case strings.Contains(prompt, "## Step: Implement"), strings.Contains(prompt, "for: Implement:"):
 		return "implement"

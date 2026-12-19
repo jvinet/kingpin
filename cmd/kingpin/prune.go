@@ -234,7 +234,7 @@ func (p *pruner) one(r pruneRun) (pruned, error) {
 		if r.st.Status == run.Ended {
 			o.notes = endedWorktree(r)
 			if r.st.NoPR() {
-				if note := flow.ClosePRNote(r.st); note != "" {
+				if note := closeNote(r); note != "" {
 					o.notes = append(o.notes, note)
 				}
 			}
@@ -266,7 +266,7 @@ func (p *pruner) one(r pruneRun) (pruned, error) {
 	if r.st.Status == run.Ended {
 		o.notes = endedWorktree(r)
 		if r.st.NoPR() {
-			if note := flow.ClosePRNote(r.st); note != "" {
+			if note := closeNote(r); note != "" {
 				o.notes = append(o.notes, note)
 			}
 		}
@@ -280,10 +280,11 @@ func (p *pruner) one(r pruneRun) (pruned, error) {
 // end does for a run that has not ended what kingpin cancel does for one that
 // no loop runs: it stops the worker that a loop which died left behind, and
 // removes the run's worktree, and a ship run's local branch, unless something
-// in them is uncommitted or unpushed. keep is true when the worktree stays,
-// or the worker may still run in it: the run then stays too, for kingpin
-// resume, because it is the record of work that origin lacks. A worktree or
-// a PR that a newer run names is that run's, and stays as it is.
+// in them is uncommitted or unpushed. A local run's branch always stays. keep
+// is true when the worktree stays, or the worker may still run in it: the run
+// then stays too, for kingpin resume, because it is the record of work that
+// origin lacks. A worktree or a PR that a newer run names is that run's, and
+// stays as it is.
 func (p *pruner) end(r pruneRun) (notes []string, keep bool) {
 	st := r.st
 	if t := st.Turn; t != nil && !t.Finished && t.Proc != nil {
@@ -304,13 +305,26 @@ func (p *pruner) end(r pruneRun) (notes []string, keep bool) {
 		}
 		notes = append(notes, why)
 	}
-	if note := flow.ClosePRNote(st); note != "" {
+	if note := closeNote(r); note != "" {
 		if r.prHeir != nil {
 			note = fmt.Sprintf("the PR %s stays open: run %s works on it", st.PR.URL, r.prHeir.Handle())
 		}
 		notes = append(notes, note)
 	}
 	return notes, false
+}
+
+// closeNote is flow.ClosePRNote for a run prune deletes. A worktree that a
+// newer run works in is that run's, so clearing it makes ClosePRNote advise
+// closing the PR and deleting this run's branch, not closing the PR alone as
+// it does while this run's worktree holds the branch.
+func closeNote(r pruneRun) string {
+	if r.wtHeir != nil {
+		st := *r.st
+		st.Worktree = ""
+		return flow.ClosePRNote(&st)
+	}
+	return flow.ClosePRNote(r.st)
 }
 
 // wouldEnd says what end would do with a run, and changes nothing. A worker
@@ -329,9 +343,12 @@ func (p *pruner) wouldEnd(r pruneRun) (notes []string, keep bool) {
 		if why := flow.WhyWorktreeStays(p.ctx, st, flow.Defaults(nil)); why != "" {
 			return append(notes, fmt.Sprintf("the worktree %s would stay: %s", st.Worktree, why), "the run would stay, for kingpin resume --run "+st.Handle()), true
 		}
-		if st.Kind == run.KindReview {
+		switch {
+		case st.Local():
+			notes = append(notes, fmt.Sprintf("the worktree %s would be removed; the branch %s holds the work, and stays", st.Worktree, st.Branch))
+		case st.Kind == run.KindReview:
 			notes = append(notes, fmt.Sprintf("the worktree %s would be removed", st.Worktree))
-		} else {
+		default:
 			notes = append(notes, fmt.Sprintf("the worktree %s and the local branch %s would be removed", st.Worktree, st.Branch))
 		}
 	}
@@ -339,7 +356,8 @@ func (p *pruner) wouldEnd(r pruneRun) (notes []string, keep bool) {
 }
 
 // endedWorktree notes the worktree that an ended run left, which stays as
-// the run's end left it: with work in it that origin lacks.
+// the run's end left it: with work in it that origin lacks. A local run's
+// branch always stays.
 func endedWorktree(r pruneRun) []string {
 	if wt := r.st.Worktree; wt != "" && r.wtHeir == nil && exists(wt) {
 		return []string{fmt.Sprintf("its worktree %s stays, as the run's end left it", wt)}

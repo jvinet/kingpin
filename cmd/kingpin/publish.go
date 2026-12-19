@@ -13,7 +13,7 @@ import (
 )
 
 // publishUsage is --publish on ship.
-const publishUsage = "How to publish: pr or branch (default: from origin)"
+const publishUsage = "How to publish: pr, branch or local (default: from origin)"
 
 // way is how a new run publishes, why, and origin's URL as configured.
 type way struct{ publish, why, origin string }
@@ -24,8 +24,8 @@ type usageErr struct{ msg string }
 
 func (e usageErr) Error() string { return e.msg }
 
-// errNoOrigin refuses a repository with no origin.
-var errNoOrigin = errors.New("this repository has no origin: kingpin pushes the run's branch to origin, and runs without a remote are not built yet")
+// errNoOrigin is readOrigin's error when the repository has no origin.
+var errNoOrigin = errors.New("this repository has no origin")
 
 // redactURL removes the credentials from a URL with a scheme: all of an
 // http(s) URL's userinfo, whose user field can itself be a token, and another
@@ -155,14 +155,20 @@ func unaskedHost(ctx context.Context, configured, effective string) string {
 // shipWay chooses how a new ship run publishes, from --publish (flag, "" when
 // not given) and origin.
 func shipWay(ctx context.Context, primary, flag string) (way, error) {
-	if flag != "" && flag != "pr" && flag != "branch" {
-		if flag == "local" {
-			return way{}, usageErr{msg: "--publish takes pr or branch: a run with no remote is not built yet"}
-		}
-		return way{}, usageErr{msg: fmt.Sprintf("--publish takes pr or branch, not %q", flag)}
+	if flag != "" && flag != "pr" && flag != "branch" && flag != "local" {
+		return way{}, usageErr{msg: fmt.Sprintf("--publish takes pr, branch or local, not %q", flag)}
+	}
+	if flag == "local" {
+		return way{run.PublishLocal, "--publish local chose it", ""}, nil
 	}
 	configured, effective, err := readOrigin(ctx, primary)
 	if err != nil {
+		if errors.Is(err, errNoOrigin) {
+			if flag == "pr" || flag == "branch" {
+				return way{}, usageErr{msg: fmt.Sprintf("--publish %s pushes the branch to origin, and this repository has no origin: leave --publish out, or pass --publish local, for a run that keeps its work in this repository", flag)}
+			}
+			return way{run.PublishLocal, noOriginWhy(ctx, primary), ""}, nil
+		}
 		return way{}, err
 	}
 	if flag == "branch" {
@@ -198,6 +204,46 @@ func shipWay(ctx context.Context, primary, flag string) (way, error) {
 		return way{run.PublishBranch, why, configured}, nil
 	}
 	return way{run.PublishBranch, fmt.Sprintf("origin (%s) is not on GitHub", configured), configured}, nil
+}
+
+// noOriginWhy says why a repository with no origin makes a local run. It names
+// the repository's other remotes, if any, since kingpin pushes to origin
+// only.
+func noOriginWhy(ctx context.Context, primary string) string {
+	remotes, err := git.Repo{Dir: primary}.Remotes(ctx)
+	if err != nil || len(remotes) == 0 {
+		return "this repository has no remote"
+	}
+	const tail = ", and kingpin pushes to origin only, so the run pushes nothing"
+	if len(remotes) == 1 {
+		return "this repository has no origin; it has the remote " + remotes[0] + tail
+	}
+	names := strings.Join(remotes[:len(remotes)-1], ", ") + " and " + remotes[len(remotes)-1]
+	return "this repository has no origin; it has the remotes " + names + tail
+}
+
+// localBase chooses the base branch of a local run: flagBase when --base names
+// a local branch, otherwise the branch the primary checkout has checked out. It
+// also says why, for the Setup event.
+func localBase(ctx context.Context, primary, flagBase string) (base, why string, err error) {
+	repo := git.Repo{Dir: primary}
+	if flagBase != "" {
+		if !repo.BranchExists(ctx, flagBase) {
+			return "", "", fmt.Errorf("--base %s names no branch in this repository: a run with no remote merges into a local branch", flagBase)
+		}
+		return flagBase, "--base chose it", nil
+	}
+	b, err := repo.Branch(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	if b == "" {
+		return "", "", fmt.Errorf("the primary checkout %s has a detached HEAD, so it names no base branch: name it with --base", primary)
+	}
+	if !repo.BranchExists(ctx, b) {
+		return "", "", fmt.Errorf("the branch %s checked out in %s has no commit yet: commit to it first", b, primary)
+	}
+	return b, fmt.Sprintf("the branch checked out in %s", primary), nil
 }
 
 // contains reports whether s holds x.

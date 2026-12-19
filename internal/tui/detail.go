@@ -178,6 +178,12 @@ func eventDetail(st *styles, d *run.Dir, e harness.Event) *detail {
 				return fileText(text)
 			}
 		}
+	case flow.KindPublish:
+		if strings.Contains(e.Text, "; its description is ") {
+			if text, ok := insideRunFile(d, d.File(run.DescriptionFile)); ok {
+				return fileText(text)
+			}
+		}
 	case flow.KindTurn, flow.KindTurnEnd, harness.KindUsage, flow.KindSteer:
 		// What kingpin writes about these says more than their bare text:
 		// a turn's number, its cost, where a message went.

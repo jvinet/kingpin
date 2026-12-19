@@ -979,6 +979,56 @@ func TestAnAfterRerunSaveErrorIsReturned(t *testing.T) {
 	})
 }
 
+func TestAfterRerunOfAConflictFixThatMadeNoCommit(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		mod  func(*run.State)
+		want string
+	}{
+		{
+			name: "local",
+			mod:  localRun,
+			want: fmt.Sprintf("the lead's fix of the conflict made no commit: %s already holds %s of %s, so kingpin checks the conflict again",
+				short(sha("head")), short(sha("base moved")), "main"),
+		},
+		{
+			name: "branch",
+			mod:  branchRun,
+			want: fmt.Sprintf("the lead's fix of the conflict pushed nothing: %s already holds %s of %s, so kingpin asks GitHub about the conflict again",
+				short(sha("head")), short(sha("base moved")), "main"),
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.noGH = true
+				d := w.newRun(c.mod)
+				st := w.state(d)
+				st.Step = StepCheckFix
+				st.Turn = &run.Turn{N: 1, Role: profile.Lead}
+				st.Failing = nil
+				st.Rerun = nil
+				st.Pushed = sha("head")
+				st.Conflict = sha("base moved")
+				l, err := newLoop(d, st, w.deps())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := l.afterRerun(t.Context(), false, nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				evs := eventsOf(t, d, KindChecks)
+				if len(evs) != 1 || evs[0].Text != c.want {
+					t.Errorf("checks events = %+v; want one %q", evs, c.want)
+				}
+				if c.name == "local" && (strings.Contains(c.want, "pushed") || strings.Contains(c.want, "GitHub")) {
+					t.Errorf("local text = %q; want neither pushed nor GitHub", c.want)
+				}
+			})
+		})
+	}
+}
+
 func TestAnAttemptReadWhileRecordingSendsNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)

@@ -239,6 +239,14 @@ func TestEventDetailShowsRunFiles(t *testing.T) {
 	if !strings.Contains(got, "Description body here.") {
 		t.Errorf("branch publish detail does not show description.md:\n%s", got)
 	}
+	got = lines(eventDetail(&a.st, f.dir, harness.Event{Kind: flow.KindPublish, Text: "kingpin/123-fix-login (local) holds the work, with no remote; its description is " + descPath}))
+	if !strings.Contains(got, "Description body here.") {
+		t.Errorf("local publish detail does not show description.md:\n%s", got)
+	}
+	got = lines(eventDetail(&a.st, f.dir, harness.Event{Kind: flow.KindPublish, Text: "published abc1234567 on kingpin/123-fix-login (no remote)"}))
+	if strings.Contains(got, "Description body here.") || !strings.Contains(got, "published abc1234567") {
+		t.Errorf("a published event opened the description or lost its text:\n%s", got)
+	}
 
 	missing := f.dir.File("rounds", "1", "comments", "missing.md")
 	if got := lines(eventDetail(&a.st, f.dir, harness.Event{Kind: flow.KindComment, Text: missing})); !strings.Contains(got, missing) {

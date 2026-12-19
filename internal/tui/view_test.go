@@ -528,6 +528,23 @@ func TestBranchRunHeader(t *testing.T) {
 	}
 }
 
+// A local run's header shows the branch as local, not on origin.
+func TestLocalRunHeader(t *testing.T) {
+	f := newFixture(t).shipRun()
+	f.st.Publish = run.PublishLocal
+	f.st.PR = nil
+	f.st.Pushed = "abc1234567"
+	f.save()
+	rows := f.app(true, 160, 40).sizeHeader()
+	if len(rows) < 2 {
+		t.Fatalf("%d header rows, want at least 2", len(rows))
+	}
+	got := ansi.Strip(rows[1])
+	if !strings.HasPrefix(got, "Branch:") || !strings.Contains(got, "kingpin/123-fix-login (local)") || strings.Contains(got, "on origin") {
+		t.Errorf("local run header row: %q", got)
+	}
+}
+
 // The header shows a PR's number with no issue, and a local issue with no PR,
 // including a branch run before its push.
 func TestTheHeaderWithoutAPRNumberOrWithALocalIssue(t *testing.T) {

@@ -67,6 +67,9 @@ type Options struct {
 	// with no PR, in the foreground, once its loop has returned, for a person
 	// who confirmed it. It says what it did. Nil when the TUI runs no loop.
 	Merge func() (string, error)
+	// BaseCheckout returns the worktree that has a local run's base branch
+	// checked out, or "". Nil when the TUI runs no loop.
+	BaseCheckout func() (string, error)
 }
 
 // Modes of the input line, as the line console has them.
@@ -1465,9 +1468,10 @@ func (a *App) fixCommand(words []string) (string, tea.Cmd) {
 }
 
 // startFix reopens the run with the findings :fix picked, off the event
-// loop: it reads the PR on GitHub, or origin's branch for a run with no PR,
-// and makes the worktree again, which takes a moment. From now on the view
-// counts a loop as running, as startResume says.
+// loop: it reads the PR on GitHub, or origin's branch for a run with no PR, or
+// the local branch for a run with no remote, and makes the worktree again,
+// which takes a moment. From now on the view counts a loop as running, as
+// startResume says.
 func (a *App) startFix(message string) tea.Cmd {
 	fix, ids := a.opts.Fix, a.fixing
 	a.mode, a.fixing = modeNormal, nil
@@ -1517,6 +1521,23 @@ func (a *App) mergeCommand(words []string) (string, tea.Cmd) {
 	}
 	if !a.loopDone {
 		return "the loop has not returned yet: try again in a moment", nil
+	}
+	if st.Local() {
+		how := fmt.Sprintf("moves %s to the merge commit", st.Base)
+		if a.opts.BaseCheckout != nil {
+			// git worktree list takes milliseconds, so it runs here to name
+			// the worktree in the dialog.
+			checkout, err := a.opts.BaseCheckout()
+			if err != nil {
+				return fmt.Sprintf("listing the worktrees to merge into %s failed: %v", st.Base, err), nil
+			}
+			if checkout != "" {
+				how = fmt.Sprintf("fast-forwards %s in %s to the merge commit", st.Base, checkout)
+			}
+		}
+		a.ask(fmt.Sprintf("Merge %s into %s? kingpin merges only %s, the commit round %d's review read, and %s.",
+			st.Branch, st.Base, shortSHA(st.Reviewed), st.Round, how), "Merge", a.startMerge)
+		return "", nil
 	}
 	if noPR {
 		a.ask(fmt.Sprintf("Merge %s into %s on origin? kingpin merges only %s, the commit round %d's review read, and pushes the merge commit to origin.",

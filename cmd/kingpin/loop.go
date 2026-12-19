@@ -31,7 +31,7 @@ func cmdShip(ctx context.Context, args []string) int {
 	rf.add(fs)
 	lf.add(fs)
 	file := fs.String("file", "", "Read the issue from a file; - reads standard input")
-	base := fs.String("base", "", "The base branch (default: the repo's default)")
+	base := fs.String("base", "", "The base branch (default: origin's HEAD, or the checked-out one)")
 	publish := fs.String("publish", "", publishUsage)
 	branch := fs.String("branch", "", "The new branch (default kingpin/<issue>-<title>)")
 	worktree := fs.String("worktree", "", "The worktree (default ../<repo>-<issue>-<title>)")
@@ -88,7 +88,13 @@ func cmdShip(ctx context.Context, args []string) int {
 		if len(pos) == 1 {
 			return usageError("ship", "issue numbers need a GitHub repository, and this run opens no pull request: write the issue in a file and pass --file, or leave both out to write it in your editor")
 		}
-		if in.Base == "" {
+		if w.publish == run.PublishLocal {
+			base, why, err := localBase(ctx, primary, *base)
+			if err != nil {
+				return errf("ship", "%v", err)
+			}
+			in.Base, in.BaseWhy = base, why
+		} else if in.Base == "" {
 			head, err := git.Repo{Dir: primary}.RemoteHead(ctx)
 			if err != nil {
 				return errf("ship", "%v", err)
@@ -155,10 +161,10 @@ func cmdShip(ctx context.Context, args []string) int {
 }
 
 // issueTemplate is the template the editor opens for a new local issue: the
-// branch run's when publish is PublishBranch, and the pull request run's
-// otherwise.
+// no-pull-request template when publish is PublishBranch or PublishLocal, and
+// the pull request run's otherwise.
 func issueTemplate(publish string) string {
-	if publish == run.PublishBranch {
+	if publish == run.PublishBranch || publish == run.PublishLocal {
 		return flow.IssueTemplateNoPR
 	}
 	return flow.IssueTemplate
@@ -197,6 +203,9 @@ func cmdReview(ctx context.Context, args []string) int {
 	}
 	configured, effective, err := readOrigin(ctx, primary)
 	if err != nil {
+		if errors.Is(err, errNoOrigin) {
+			return errf("review", "this repository has no origin: kingpin review takes a pull request on GitHub, and finds it through origin; a review of a branch with no pull request is not built yet")
+		}
 		return errf("review", "%v", err)
 	}
 	on, err := onGitHub(ctx, configured, effective)
@@ -532,10 +541,11 @@ func driveView(dir *run.Dir, lock *run.Lock, gh flow.GitHub, n *notify.Command) 
 			}
 			return "Ending the run: the loop stops the running turn first.", nil
 		},
-		Fix:     fg.fix,
-		Resume:  fg.resume,
-		Dismiss: fg.dismiss,
-		Merge:   fg.merge,
+		Fix:          fg.fix,
+		Resume:       fg.resume,
+		Dismiss:      fg.dismiss,
+		Merge:        fg.merge,
+		BaseCheckout: fg.baseCheckout,
 	})
 	deps := loopDeps(gh, n)
 	deps.Sink = ui.Sink
@@ -733,6 +743,23 @@ func (f *foreground) dismiss(ids []string) (string, error) {
 // meanwhile: GitHub may have merged by then, and the run must record it.
 const mergeWait = time.Minute
 
+// baseCheckout returns the worktree that has the run's base branch checked
+// out, or "" when none has it.
+func (f *foreground) baseCheckout() (string, error) {
+	f.mu.Lock()
+	if f.closed || f.ctx.Err() != nil {
+		f.mu.Unlock()
+		return "", errors.New("the view is closing")
+	}
+	dir, deps, ctx := f.dir, f.deps, f.ctx
+	f.mu.Unlock()
+	st, err := dir.Load()
+	if err != nil {
+		return "", err
+	}
+	return flow.BaseCheckout(ctx, st, deps)
+}
+
 // merge merges the run's PR after a ready verdict, for a person who asked to
 // in the view, once the run's loop has returned. It says what it did. A merge
 // that has begun is not stopped when the person leaves the view: close waits
@@ -849,16 +876,23 @@ func banner(st *run.State) string {
 	}
 	fmt.Fprintf(&b, "run %s: %s\n", st.Handle(), what)
 	if st.PublishWhy != "" {
-		if st.NoPR() {
+		switch {
+		case st.Local():
+			fmt.Fprintf(&b, "  keeps the branch in this repository, with no remote: %s\n", st.PublishWhy)
+		case st.NoPR():
 			fmt.Fprintf(&b, "  publishes the branch to origin, with no pull request: %s\n", st.PublishWhy)
-		} else {
+		default:
 			fmt.Fprintf(&b, "  opens a pull request on GitHub: %s\n", st.PublishWhy)
 		}
 	}
 	if st.Code != "" {
 		fmt.Fprintf(&b, "  id %s\n", st.ID)
 	}
-	fmt.Fprintf(&b, "  worktree %s, branch %s\n", st.Worktree, st.Branch)
+	if st.Local() {
+		fmt.Fprintf(&b, "  worktree %s, branch %s (local)\n", st.Worktree, st.Branch)
+	} else {
+		fmt.Fprintf(&b, "  worktree %s, branch %s\n", st.Worktree, st.Branch)
+	}
 	fmt.Fprintf(&b, "  lead %s; ", st.Bindings.Lead)
 	if s := st.Bindings.Sidekick; s != nil {
 		fmt.Fprintf(&b, "sidekick %s; ", s)

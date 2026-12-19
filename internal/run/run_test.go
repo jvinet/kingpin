@@ -261,10 +261,12 @@ func TestPublishes(t *testing.T) {
 		publish string
 		want    string
 		noPR    bool
+		local   bool
 	}{
-		{"", PublishPR, false},
-		{PublishPR, PublishPR, false},
-		{PublishBranch, PublishBranch, true},
+		{"", PublishPR, false, false},
+		{PublishPR, PublishPR, false, false},
+		{PublishBranch, PublishBranch, true, false},
+		{PublishLocal, PublishLocal, true, true},
 	} {
 		s := &State{Publish: c.publish}
 		if got := s.Publishes(); got != c.want {
@@ -272,6 +274,9 @@ func TestPublishes(t *testing.T) {
 		}
 		if got := s.NoPR(); got != c.noPR {
 			t.Errorf("NoPR with %q = %v, want %v", c.publish, got, c.noPR)
+		}
+		if got := s.Local(); got != c.local {
+			t.Errorf("Local with %q = %v, want %v", c.publish, got, c.local)
 		}
 	}
 }
