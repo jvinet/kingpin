@@ -907,3 +907,34 @@ func TestReviewABranchRecordsItsFlags(t *testing.T) {
 		}
 	})
 }
+
+func TestReviewABranchWithACRLFCommit(t *testing.T) {
+	e := newEnv(t)
+	sh(t, e.primary, "git", "remote", "remove", "origin")
+	sh(t, e.primary, "git", "switch", "--quiet", "-c", "kingpin/x")
+	if err := os.WriteFile(filepath.Join(e.primary, "feature.txt"), []byte("the feature\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, e.primary, "git", "add", "feature.txt")
+	msg := filepath.Join(t.TempDir(), "msg")
+	if err := os.WriteFile(msg, []byte("feat: crlf\r\n\r\nline one\r\nline two\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, e.primary, "git", "commit", "--quiet", "--cleanup=verbatim", "-F", msg)
+	sh(t, e.primary, "git", "switch", "--quiet", "main")
+	if body := sh(t, e.primary, "git", "log", "-1", "--format=%b", "kingpin/x"); !strings.Contains(body, "\r") {
+		t.Fatalf("premise failed: git log -1 --format=%%b kingpin/x = %q has no CR", body)
+	}
+	code, out := runReview(t, "kingpin/x")
+	if code != 0 {
+		t.Fatalf("review kingpin/x with a CRLF commit: exit %d:\n%s", code, out)
+	}
+	dir, _ := onlyRun(t)
+	got, err := os.ReadFile(dir.File(run.DescriptionFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), "\r") || !strings.Contains(string(got), "line one\nline two") {
+		t.Errorf("description.md = %q; want no CR and line one followed by line two", got)
+	}
+}
