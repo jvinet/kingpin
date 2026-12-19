@@ -76,9 +76,6 @@ func (l *Loop) repoChecks(ctx context.Context, fetch bool) ([]repoconf.Check, er
 	case git.EntryFile:
 		cfg, err := repoconf.Parse(text)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
 			return nil, l.recordLocalChecks(&run.LocalChecks{Ref: ref, Base: base, Found: true},
 				stopf("%s on %s at %s: %v. Fix it on %s, and kingpin resume reads it again", repoconf.File, ref, short(base), err, l.st.Base))
 		}
@@ -92,9 +89,6 @@ func (l *Loop) repoChecks(ctx context.Context, fetch bool) ([]repoconf.Check, er
 		}
 		return cfg.Checks, nil
 	default:
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
 		return nil, l.recordLocalChecks(&run.LocalChecks{Ref: ref, Base: base, Found: true},
 			stopf("%s on %s at %s is %s, not a regular file: a check is a gate, and kingpin passes none it cannot read. Make it a regular file on %s, or remove it, and kingpin resume reads it again",
 				repoconf.File, ref, short(base), kind, l.st.Base))
