@@ -418,7 +418,7 @@ changed the worktree.
 
 The lead can reject a failure with its evidence and commit nothing; kingpin then
 runs the rejected check again on the same commit. A person cannot run a failed
-check again.
+check again on the same commit, as they can on GitHub.
 
 An outcome recorded for the same commit, command and timeout is not run again; a
 check cut short runs again. A failure goes to the lead's check fix before any
