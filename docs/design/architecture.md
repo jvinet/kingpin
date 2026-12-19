@@ -1067,8 +1067,8 @@ that `git worktree list` shows with the branch checked out, the primary
 checkout included, once what differs is kept on a branch of its own; otherwise
 `git branch -f <branch> <Reviewed>`, which git refuses while a worktree has the
 branch, and is also what kingpin gives when it cannot list the worktrees. The
-conflict comes from `git merge-tree` against the local
-base. The worktree is made again on the branch, and the event reads
+conflict comes from `git merge-tree` against the local base. The worktree is
+made again on the branch, and the event reads
 `made the worktree <path> again, on its branch <branch> at <sha>`.
 
 ### A conflict with the base branch
