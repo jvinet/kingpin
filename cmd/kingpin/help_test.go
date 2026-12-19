@@ -136,6 +136,32 @@ func TestCommandPages(t *testing.T) {
 	}
 }
 
+// The review page lists the branch flags, under their heading.
+func TestReviewPageListsItsBranchFlags(t *testing.T) {
+	t.Setenv("KINGPIN_ROLE", "")
+	code, out, errOut := kingpinStreams(t, "help", "review")
+	if code != 0 || errOut != "" {
+		t.Fatalf("kingpin help review: exit %d, stderr %q", code, errOut)
+	}
+	if !strings.Contains(out, "kingpin review <pr|branch> [flags]") {
+		t.Errorf("the review page lacks its usage line:\n%s", out)
+	}
+	i := strings.Index(out, "\nBranch and description:\n")
+	if i < 0 {
+		t.Fatalf("the review page lacks the Branch and description heading:\n%s", out)
+	}
+	rest := out[i+len("\nBranch and description:\n"):]
+	if j := strings.Index(rest, "\n\n"); j >= 0 {
+		rest = rest[:j]
+	}
+	for _, flag := range []string{"--publish", "--base", "--file"} {
+		if !regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(flag) + ` `).MatchString(rest) {
+			t.Errorf("the Branch and description group lacks --%s:\n%s", strings.TrimPrefix(flag, "--"), out)
+		}
+	}
+	checkLines(t, "review", out)
+}
+
 // The resume page says what the review after a reopen covers and when a finding
 // on older code blocks.
 func TestResumeHelpSaysWhatTheReviewCovers(t *testing.T) {

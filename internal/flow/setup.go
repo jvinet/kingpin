@@ -93,6 +93,28 @@ func RunID(repo, desc string, now time.Time) string {
 	return fmt.Sprintf("%s-%s-%s", repo, desc, now.Format("20060102-150405"))
 }
 
+// BranchCommits is what a branch is for when no file says it: its commits
+// past the base, oldest first, each with its subject and body, as the
+// description of a review run of the branch.
+func BranchCommits(branch string, msgs []git.Message) string {
+	if len(msgs) == 0 {
+		return branch + " has no commits of its own but merges."
+	}
+	blocks := []string{fmt.Sprintf("The commits on %s, oldest first:", branch)}
+	for _, m := range msgs {
+		sha := m.SHA
+		if len(sha) > 10 {
+			sha = sha[:10]
+		}
+		block := fmt.Sprintf("### %s %s", sha, m.Subject)
+		if body := strings.TrimSpace(m.Body); body != "" {
+			block += "\n\n" + body
+		}
+		blocks = append(blocks, block)
+	}
+	return strings.Join(blocks, "\n\n")
+}
+
 // ShipInput is what `kingpin ship` starts a run from.
 type ShipInput struct {
 	Root       string // where run directories live: run.Root()

@@ -315,22 +315,6 @@ func TestAShipFailsWhenOriginIsUnreachable(t *testing.T) {
 	}
 }
 
-// A review with no origin names the no-origin refusal and calls no gh.
-func TestReviewNeedsOrigin(t *testing.T) {
-	e := newEnv(t)
-	sh(t, e.primary, "git", "remote", "remove", "origin")
-	_ = os.Remove(filepath.Join(e.fakes, "gh.log"))
-	code, out := kingpin(t, "review", "1", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
-	const want = "this repository has no origin: kingpin review takes a pull request on GitHub, and finds it through origin; a review of a branch with no pull request is not built yet"
-	if code != 1 || !strings.Contains(out, want) {
-		t.Errorf("review: exit %d:\n%s; want exit 1 holding %q", code, out, want)
-	}
-	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
-		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
-		t.Errorf("review called gh:\n%s", b)
-	}
-}
-
 func TestTheseOriginsAreOnGitHub(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)
@@ -515,6 +499,7 @@ func TestAnotherRemoteOnGitHubLeavesOriginOffGitHub(t *testing.T) {
 			const origin = "ssh://git@example.org/tool.git"
 			sh(t, e.primary, "git", "config", "--unset", "url."+e.origin+".insteadOf")
 			sh(t, e.primary, "git", "config", "remote.origin.url", origin)
+			sh(t, e.primary, "git", "config", "url."+e.origin+".insteadOf", origin)
 			sh(t, e.primary, "git", "remote", "add", name, "https://github.com/o/r.git")
 			w, err := shipWay(ctx, e.primary, "")
 			if err != nil || w.publish != run.PublishBranch || w.why != "origin ("+origin+") is not on GitHub" {
@@ -980,10 +965,11 @@ func TestReviewWithoutGHNamesUnaskedHost(t *testing.T) {
 	e := newEnv(t)
 	sh(t, e.primary, "git", "config", "--unset", "url."+e.origin+".insteadOf")
 	sh(t, e.primary, "git", "config", "remote.origin.url", "https://ghe.example/o/r.git")
+	sh(t, e.primary, "git", "config", "url."+e.origin+".insteadOf", "https://ghe.example/o/r.git")
 	t.Setenv("PATH", noGHPath(t))
 	code, out := kingpin(t, "review", "42", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
-	want := "kingpin review reads the pull request through gh, and gh is not on PATH to ask whether origin's host, ghe.example, is a GitHub host: install gh and sign in with gh auth login --hostname ghe.example"
-	if code != 1 || !strings.Contains(out, want) || strings.Contains(out, "none to review") {
+	want := "gh auth login --hostname ghe.example"
+	if code != 1 || !strings.Contains(out, want) || !strings.Contains(out, "origin has no branch 42, and a run in this repository has no pull requests") || strings.Contains(out, "none to review") {
 		t.Errorf("review: exit %d:\n%s; want exit 1 holding %q and no \"none to review\"", code, out, want)
 	}
 }
@@ -993,6 +979,7 @@ func TestReviewRefusalHidesOriginCredentials(t *testing.T) {
 	e := newEnv(t)
 	sh(t, e.primary, "git", "config", "--unset", "url."+e.origin+".insteadOf")
 	sh(t, e.primary, "git", "config", "remote.origin.url", "https://oauth2:glpat-SECRET@gitlab.example.com/acme/x.git")
+	sh(t, e.primary, "git", "config", "url."+e.origin+".insteadOf", "https://oauth2:glpat-SECRET@gitlab.example.com/acme/x.git")
 	code, out := kingpin(t, "review", "1", "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
 	if code != 1 || !strings.Contains(out, "origin (https://gitlab.example.com/acme/x.git) is not on GitHub") {
 		t.Errorf("review: exit %d:\n%s; want exit 1 naming the redacted origin", code, out)
@@ -1020,8 +1007,8 @@ func TestIssueTemplateMatchesThePublishWay(t *testing.T) {
 	}
 }
 
-// A review needs gh's answer about origin's host, and says how to get it
-// without the --publish flag that only ship has.
+// A review that needs gh's answer about origin's host gets ship's error,
+// which names --publish and says how to get gh's answer.
 func TestReviewNeedsGHsAnswerForAHost(t *testing.T) {
 	e := newEnv(t)
 	sh(t, e.primary, "git", "config", "remote.origin.url", "ssh://git@example.org/r.git")
@@ -1035,8 +1022,8 @@ func TestReviewNeedsGHsAnswerForAHost(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("review: exit %d:\n%s; want exit 1", code, out)
 	}
-	if !strings.Contains(out, "gh auth status --hostname example.org") || strings.Contains(out, "--publish") {
-		t.Errorf("review output =\n%s\nwant it naming gh auth status --hostname example.org and no --publish", out)
+	if !strings.Contains(out, "gh auth status --hostname example.org") || !strings.Contains(out, "--publish") || strings.Contains(out, "--hostname https://") {
+		t.Errorf("review output =\n%s\nwant it naming gh auth status --hostname example.org and --publish", out)
 	}
 }
 
@@ -1057,8 +1044,8 @@ func TestReviewNamesTheHostGHWasAskedAbout(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("review: exit %d:\n%s; want exit 1", code, out)
 	}
-	if !strings.Contains(out, "gh auth status --hostname ghe.example shows it") || strings.Contains(out, "--hostname https://") {
-		t.Errorf("review output =\n%s\nwant it naming gh auth status --hostname ghe.example and no --hostname https://", out)
+	if !strings.Contains(out, "gh auth status --hostname ghe.example") || !strings.Contains(out, "--publish") || strings.Contains(out, "--hostname https://") {
+		t.Errorf("review output =\n%s\nwant it naming gh auth status --hostname ghe.example and --publish, and no --hostname https://", out)
 	}
 }
 

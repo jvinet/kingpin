@@ -249,6 +249,22 @@ func TestCreateBranchReviewNamesABranchWithNoSlug(t *testing.T) {
 	}
 }
 
+func TestBranchCommits(t *testing.T) {
+	msgs := []git.Message{
+		{SHA: "0123456789abcdef", Subject: "feat: one", Body: "Why one."},
+		{SHA: "abcdef0123456789", Subject: "feat: two"},
+	}
+	want := "The commits on kingpin/x, oldest first:\n\n" +
+		"### 0123456789 feat: one\n\nWhy one.\n\n" +
+		"### abcdef0123 feat: two"
+	if got := BranchCommits("kingpin/x", msgs); got != want {
+		t.Errorf("BranchCommits = %q; want %q", got, want)
+	}
+	if got, want := BranchCommits("kingpin/x", nil), "kingpin/x has no commits of its own but merges."; got != want {
+		t.Errorf("BranchCommits with no commits = %q; want %q", got, want)
+	}
+}
+
 func runGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)

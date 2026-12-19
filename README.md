@@ -111,6 +111,7 @@ kingpin ship                     # write the issue in $EDITOR
 kingpin ship --file issue.md --publish branch  # push the branch, no PR
 kingpin ship --file issue.md --publish local   # push nothing; the branch holds the work
 kingpin review 456               # run review/fix rounds on an existing PR
+kingpin review kingpin/x         # or on a branch, where runs open no PR
 ```
 
 `--publish pr`, `--publish branch` or `--publish local` chooses how a new run
@@ -202,7 +203,8 @@ finding blocks when any line it names is on that change; one whose every line is
 older code does not block unless it ranks high or re-lists an earlier finding,
 and a finding that re-lists one a person dismissed does not block at all. A
 fix's Paths pass covers the change too. A person who wants the whole PR
-reviewed again runs `kingpin review <pr>`.
+reviewed again runs `kingpin review <pr>`, or `kingpin review <branch>` in a run
+with no PR.
 
 A fix that makes no commit either runs its rejected checks again or stops for a
 person: a check fix that pushed nothing asks GitHub to run the failed jobs again

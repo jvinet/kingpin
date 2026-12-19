@@ -137,13 +137,23 @@ var pages = map[string]page{
 		exits: true,
 	},
 	"review": {
-		summary: "Take an existing PR through checks, review and fixes",
-		usage:   []string{"<pr> [flags]"},
+		summary: "Take an existing PR, or a branch, through checks, review and fixes",
+		usage:   []string{"<pr|branch> [flags]"},
 		about: "<pr> is a PR number or URL. kingpin creates a worktree on the PR's " +
 			"branch, and runs rounds of checks, review and fixes in the foreground until " +
 			"a review finds the PR ready. It never merges on its own: :merge in the " +
-			"view merges the PR when you ask.",
+			"view merges the PR when you ask.\n\n" +
+			"When origin is not on GitHub, or with --publish branch, the argument is a " +
+			"branch on origin: kingpin fetches it, makes the worktree on it, and pushes " +
+			"the fixes to it. With no origin, or with --publish local, it is a local " +
+			"branch, and fixes are commits on it. A branch named 123 is a branch. The " +
+			"base is --base, or origin's HEAD, or with no origin the branch checked out " +
+			"in the primary checkout. --file says what the branch is for: its first line " +
+			"is the title, and the rest is the body. Without it, the branch's commit " +
+			"messages say it, under the branch's name. The branch stays at the run's " +
+			"end, and after :merge.",
 		groups: []group{
+			{title: "Branch and description", flags: []string{"publish", "base", "file"}},
 			{title: "Worktree", flags: []string{"worktree"}},
 			rolesGroup,
 			limitsGroup,
@@ -154,6 +164,8 @@ var pages = map[string]page{
 		examples: []string{
 			"kingpin review 456",
 			"kingpin review 456 --reviewer claude:opus:high --block-on high",
+			"kingpin review kingpin/fix-login --base main",
+			"kingpin review fix-login --publish local --file why.md",
 		},
 		exits: true,
 	},
