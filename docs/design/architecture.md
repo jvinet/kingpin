@@ -957,6 +957,9 @@ kingpin changes nothing until each of these holds:
 - The PR is open, and its head is still the commit the last review read. A fix
   starts from the code that the review read. If someone else pushed since, the
   review is stale, and `kingpin review <pr>` starts a new run on the PR as it is.
+  In a run with no pull request, `kingpin review <branch> --base <base>` starts a
+  new run on the branch, with `--publish <way>` when that flag chose the run's
+  way; the refusals of a moved branch and of a worktree that differs name it.
 - There is something for the lead to do: a finding picked, a request, or a
   conflict. `--fix none` with no message, on a PR that merges cleanly, is refused.
 - The worktree can come back. The run's end removed it, and with it a ship run's
@@ -1129,9 +1132,12 @@ kingpin merges nothing unless each of these holds:
 - The run ended on a ready verdict, and kingpin has not recorded a merge of its PR.
 - The PR is open, and its head is still the commit that the last review read.
   kingpin merges only code that a review found ready. If someone pushed since,
-  `kingpin review <pr>` starts a new run on the PR as it is. The merge carries
-  that commit too (`gh pr merge --match-head-commit`), so GitHub refuses it if a
-  push lands between kingpin's check and the merge.
+  `kingpin review <pr>` starts a new run on the PR as it is. In a run with no
+  pull request, `kingpin review <branch> --base <base>` starts a new run on the
+  branch, with `--publish <way>` when that flag chose the run's way; the refusal
+  of a moved branch names it. The merge carries that commit too
+  (`gh pr merge --match-head-commit`), so GitHub refuses it if a push lands
+  between kingpin's check and the merge.
 - GitHub does not say that the PR conflicts with its base branch. One that does
   needs the base merged in, and `:fix` reopens the run for the lead to do it, with
   a review of the merge after it (see

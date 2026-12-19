@@ -359,8 +359,8 @@ func TestTheViewRefusesToMergeABranchRun(t *testing.T) {
 		if err == nil {
 			t.Fatal("merge succeeded")
 		}
-		want := fmt.Sprintf("origin's %s is at %s, and round %d's review read %s: kingpin merges only the code a review found ready. git push --force-with-lease=refs/heads/%s:%s origin %s:refs/heads/%s puts it back",
-			st.Branch, short10(child), st.Round, short10(st.Reviewed), st.Branch, child, st.Reviewed, st.Branch)
+		want := fmt.Sprintf("origin's %s is at %s, and round %d's review read %s: kingpin merges only the code a review found ready. git push --force-with-lease=refs/heads/%s:%s origin %s:refs/heads/%s puts it back, or kingpin review %s --base main starts a new run on the branch as it is now",
+			st.Branch, short10(child), st.Round, short10(st.Reviewed), st.Branch, child, st.Reviewed, st.Branch, st.Branch)
 		if err.Error() != want {
 			t.Errorf("error %q, want %q", err, want)
 		}

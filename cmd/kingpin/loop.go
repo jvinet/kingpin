@@ -299,20 +299,7 @@ func cmdResume(ctx context.Context, args []string) int {
 	}
 	if st.Status == run.Ended && !reopen {
 		lock.Release()
-		hint := ""
-		switch {
-		case st.Merged != nil:
-			// Its reason says it is merged: nothing goes on with it.
-		case st.Ready:
-			who := "the PR"
-			if st.NoPR() {
-				who = "the branch"
-			}
-			hint = fmt.Sprintf("; kingpin resume --run %s --fix <findings|none> --message <what to do> reopens it, "+
-				"for its lead to fix findings of its last review, do what you ask, or merge %s in when %s conflicts with it", st.Handle(), st.Base, who)
-		case st.PR != nil:
-			hint = fmt.Sprintf("; kingpin review %d starts a new run on its PR", st.PR.Number)
-		}
+		hint := endedHint(st)
 		return errf("resume", "run %s has ended (%s)%s", st.Handle(), st.Reason, hint)
 	}
 	if reopen {
@@ -379,6 +366,31 @@ func cmdResume(ctx context.Context, args []string) int {
 		notifyArgv = cfg.Notify
 	}
 	return drive(dir, lock, gh, *plain, notifyArgv)
+}
+
+// endedHint is what kingpin resume adds when a run has ended and no reopen
+// was asked for: how to reopen a ready run, or how to review again what a
+// canceled run worked on. A merged run gets none, and neither does a run
+// with nothing to review: a pr run that opened no PR, or a run with no PR
+// that published nothing.
+func endedHint(st *run.State) string {
+	switch {
+	case st.Merged != nil:
+		// Its reason says it is merged: nothing goes on with it.
+		return ""
+	case st.Ready:
+		who := "the PR"
+		if st.NoPR() {
+			who = "the branch"
+		}
+		return fmt.Sprintf("; kingpin resume --run %s --fix <findings|none> --message <what to do> reopens it, "+
+			"for its lead to fix findings of its last review, do what you ask, or merge %s in when %s conflicts with it", st.Handle(), st.Base, who)
+	case st.PR != nil:
+		return "; " + flow.ReviewCommand(st) + " starts a new run on its PR"
+	case st.NoPR() && st.Pushed != "":
+		return "; " + flow.ReviewCommand(st) + " starts a new run on its branch"
+	}
+	return ""
 }
 
 // runLimits applies the flags to the configured limits.

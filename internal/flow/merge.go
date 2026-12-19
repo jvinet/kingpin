@@ -85,6 +85,7 @@ func (l *Loop) merge(ctx context.Context) (string, error) {
 		return l.mergeBranch(ctx)
 	}
 	st, gh := l.st, l.deps.GitHub
+	rc := ReviewCommand(st)
 	pr, err := gh.PR(ctx, st.PR.Number)
 	if err != nil {
 		return "", fmt.Errorf("reading %s: %w", st.PR.URL, err)
@@ -95,8 +96,8 @@ func (l *Loop) merge(ctx context.Context) (string, error) {
 	case !strings.EqualFold(pr.State, "open"):
 		return "", fmt.Errorf("%s is %s, so there is nothing to merge", st.PR.URL, strings.ToLower(pr.State))
 	case pr.HeadRefOid != st.Reviewed:
-		return "", fmt.Errorf("%s's head is %s, and round %d's review read %s: kingpin merges only the code a review found ready. kingpin review %d starts a new run on the PR as it is now",
-			st.PR.URL, short(pr.HeadRefOid), st.Round, short(st.Reviewed), st.PR.Number)
+		return "", fmt.Errorf("%s's head is %s, and round %d's review read %s: kingpin merges only the code a review found ready. %s starts a new run on the PR as it is now",
+			st.PR.URL, short(pr.HeadRefOid), st.Round, short(st.Reviewed), rc)
 	case strings.EqualFold(pr.Mergeable, github.Conflicting):
 		return "", fmt.Errorf("%s conflicts with %s, so GitHub cannot merge it: :fix reopens the run, the lead merges %s in, and a review of the merge follows",
 			st.PR.URL, st.Base, st.Base)
@@ -151,6 +152,7 @@ func BaseCheckout(ctx context.Context, st *run.State, d Deps) (string, error) {
 // it, and deletes the run's branch. A refusal moves no branch.
 func (l *Loop) mergeLocal(ctx context.Context) (string, error) {
 	st := l.st
+	rc := ReviewCommand(st)
 	g := l.deps.Git(st.Repo)
 	ref := l.baseRef()
 	base, err := g.Resolve(ctx, ref)
@@ -180,8 +182,8 @@ func (l *Loop) mergeLocal(ctx context.Context) (string, error) {
 			st.Branch, st.Base, short(st.Reviewed), st.Round, st.Branch, st.Reviewed)
 	}
 	if at != st.Reviewed {
-		return "", fmt.Errorf("the branch %s is at %s, and round %d's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then %s",
-			st.Branch, short(at), st.Round, short(st.Reviewed), localBranchBack(ctx, g, st))
+		return "", fmt.Errorf("the branch %s is at %s, and round %d's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then %s, or %s starts a new run on the branch as it is now",
+			st.Branch, short(at), st.Round, short(st.Reviewed), localBranchBack(ctx, g, st), rc)
 	}
 	tree, clean, err := g.MergeTree(ctx, base, st.Reviewed)
 	if err != nil {
@@ -304,6 +306,7 @@ func (l *Loop) recordLocalFound(ctx context.Context, g Git) (string, error) {
 // and records the merge by method merge. A refusal changes nothing.
 func (l *Loop) mergeBranch(ctx context.Context) (string, error) {
 	st := l.st
+	rc := ReviewCommand(st)
 	g := l.deps.Git(st.Repo)
 	if err := g.Fetch(ctx, st.Base); err != nil {
 		return "", fmt.Errorf("fetching %s to merge %s into it: %w", st.Base, st.Branch, err)
@@ -334,8 +337,8 @@ func (l *Loop) mergeBranch(ctx context.Context) (string, error) {
 	case at == "":
 		return "", fmt.Errorf("origin has no branch %s, and origin's %s does not hold %s, the commit round %d's review read: kingpin merges only the code a review found ready", st.Branch, st.Base, short(st.Reviewed), st.Round)
 	case at != st.Reviewed:
-		return "", fmt.Errorf("origin's %s is at %s, and round %d's review read %s: kingpin merges only the code a review found ready. git push --force-with-lease=refs/heads/%s:%s origin %s:refs/heads/%s puts it back",
-			st.Branch, short(at), st.Round, short(st.Reviewed), st.Branch, at, st.Reviewed, st.Branch)
+		return "", fmt.Errorf("origin's %s is at %s, and round %d's review read %s: kingpin merges only the code a review found ready. git push --force-with-lease=refs/heads/%s:%s origin %s:refs/heads/%s puts it back, or %s starts a new run on the branch as it is now",
+			st.Branch, short(at), st.Round, short(st.Reviewed), st.Branch, at, st.Reviewed, st.Branch, rc)
 	}
 	if _, err := g.Resolve(ctx, st.Reviewed); err != nil {
 		if err := g.Fetch(ctx, st.Branch); err != nil {

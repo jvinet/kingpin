@@ -188,7 +188,7 @@ func TestReopenALocalRunRefuses(t *testing.T) {
 			mod: func(_ *testing.T, w *world, _ *run.Dir, _ *run.State, _ *Deps) {
 				w.repo.branchAt = moved
 			},
-			wantErr: fmt.Sprintf("the branch kingpin/1-do-x is at %s, and round 2's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then git branch -f kingpin/1-do-x %s puts it back",
+			wantErr: fmt.Sprintf("the branch kingpin/1-do-x is at %s, and round 2's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then git branch -f kingpin/1-do-x %s puts it back, or kingpin review kingpin/1-do-x --base main starts a new run on the branch as it is now",
 				short(moved), short(sha("fix: round 1")), sha("fix: round 1")),
 		},
 		{
@@ -202,7 +202,7 @@ func TestReopenALocalRunRefuses(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			wantErr: fmt.Sprintf("the branch kingpin/1-do-x is at %s, and round 2's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then git -C <wt> reset --keep %s puts it back",
+			wantErr: fmt.Sprintf("the branch kingpin/1-do-x is at %s, and round 2's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then git -C <wt> reset --keep %s puts it back, or kingpin review kingpin/1-do-x --base main starts a new run on the branch as it is now",
 				short(moved), short(sha("fix: round 1")), sha("fix: round 1")),
 			kept: true,
 		},
@@ -214,7 +214,7 @@ func TestReopenALocalRunRefuses(t *testing.T) {
 				w.repo.worktrees = []git.Worktree{{Path: "/x/r", Branch: "kingpin/1-do-x"}}
 				w.repo.mu.Unlock()
 			},
-			wantErr: fmt.Sprintf("the branch kingpin/1-do-x is at %s, and round 2's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then git -C /x/r reset --keep %s puts it back",
+			wantErr: fmt.Sprintf("the branch kingpin/1-do-x is at %s, and round 2's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then git -C /x/r reset --keep %s puts it back, or kingpin review kingpin/1-do-x --base main starts a new run on the branch as it is now",
 				short(moved), short(sha("fix: round 1")), sha("fix: round 1")),
 		},
 		{
@@ -228,7 +228,7 @@ func TestReopenALocalRunRefuses(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			wantErr: fmt.Sprintf("the branch kingpin/1-do-x is at %s, and round 2's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then git branch -f kingpin/1-do-x %s puts it back",
+			wantErr: fmt.Sprintf("the branch kingpin/1-do-x is at %s, and round 2's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then git branch -f kingpin/1-do-x %s puts it back, or kingpin review kingpin/1-do-x --base main starts a new run on the branch as it is now",
 				short(moved), short(sha("fix: round 1")), sha("fix: round 1")),
 			kept: true,
 		},
@@ -240,7 +240,7 @@ func TestReopenALocalRunRefuses(t *testing.T) {
 				w.repo.worktreesErr = errors.New("worktrees boom")
 				w.repo.mu.Unlock()
 			},
-			wantErr: fmt.Sprintf("the branch kingpin/1-do-x is at %s, and round 2's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then git branch -f kingpin/1-do-x %s puts it back",
+			wantErr: fmt.Sprintf("the branch kingpin/1-do-x is at %s, and round 2's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then git branch -f kingpin/1-do-x %s puts it back, or kingpin review kingpin/1-do-x --base main starts a new run on the branch as it is now",
 				short(moved), short(sha("fix: round 1")), sha("fix: round 1")),
 		},
 		{
@@ -327,7 +327,7 @@ func TestReopenALocalRunRefuses(t *testing.T) {
 			},
 			contains: []string{
 				"A fix starts clean, from the commit that review read",
-				"move what differs out of the worktree, to a branch of its own or a stash, leave the worktree at " + short(sha("fix: round 1")) + " with nothing uncommitted, and reopen the run again",
+				"move what differs out of the worktree, to a branch of its own or a stash, leave the worktree at " + short(sha("fix: round 1")) + " with nothing uncommitted, and reopen the run again, or start a new run with kingpin review kingpin/1-do-x --base main",
 				"the branch kingpin/1-do-x holds the work, and stays",
 			},
 		},
@@ -340,7 +340,7 @@ func TestReopenALocalRunRefuses(t *testing.T) {
 			},
 			contains: []string{
 				" M a.go",
-				"move what differs out of the worktree, to a branch of its own or a stash, leave the worktree at " + short(sha("fix: round 1")) + " with nothing uncommitted, and reopen the run again",
+				"move what differs out of the worktree, to a branch of its own or a stash, leave the worktree at " + short(sha("fix: round 1")) + " with nothing uncommitted, and reopen the run again, or start a new run with kingpin review kingpin/1-do-x --base main",
 			},
 		},
 	}

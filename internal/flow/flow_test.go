@@ -1326,6 +1326,34 @@ func TestCancelDuringTurn(t *testing.T) {
 // Ending a run removes its worktree when nothing in it is uncommitted or
 // unpushed, and a ship run's local branch with it. A review run's branch is
 // the PR's, or the branch it reviews, and stays.
+func TestReviewCommand(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		st   run.State
+		want string
+	}{
+		{"pr", run.State{PR: &run.PR{Number: 7}}, "kingpin review 7"},
+		{"pr legacy publish", run.State{Publish: "", PR: &run.PR{Number: 7}}, "kingpin review 7"},
+		{"pr with no PR", run.State{Publish: run.PublishPR}, ""},
+		{"branch", run.State{Publish: run.PublishBranch, PublishWhy: "origin (x) is not on GitHub", Branch: "kingpin/x", Base: "main"},
+			"kingpin review kingpin/x --base main"},
+		{"branch chosen by flag", run.State{Publish: run.PublishBranch, PublishWhy: "--publish branch chose it", Branch: "kingpin/x", Base: "main"},
+			"kingpin review kingpin/x --publish branch --base main"},
+		{"local", run.State{Publish: run.PublishLocal, PublishWhy: "this repository has no remote", Branch: "kingpin/x", Base: "trunk"},
+			"kingpin review kingpin/x --base trunk"},
+		{"local chosen by flag", run.State{Publish: run.PublishLocal, PublishWhy: "--publish local chose it", Branch: "kingpin/x", Base: "trunk"},
+			"kingpin review kingpin/x --publish local --base trunk"},
+		{"local with branch flag reason", run.State{Publish: run.PublishLocal, PublishWhy: "--publish branch chose it", Branch: "kingpin/x", Base: "trunk"},
+			"kingpin review kingpin/x --base trunk"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := ReviewCommand(&c.st); got != c.want {
+				t.Errorf("ReviewCommand = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 func TestRemoveWorktreeIfDone(t *testing.T) {
 	for _, c := range []struct {
 		name          string

@@ -3,6 +3,7 @@ package flow
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -303,6 +304,12 @@ func TestReopenRefuses(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), c.err) {
 					t.Fatalf("error %v, want %q", err, c.err)
 				}
+				if c.name == "on another commit" {
+					wantEnd := fmt.Sprintf("or start a new run with kingpin review %d", w.gh.prs[0].Number)
+					if !strings.HasSuffix(err.Error(), wantEnd) {
+						t.Errorf("error %q; want suffix %q", err, wantEnd)
+					}
+				}
 				after := w.state(d)
 				if after.Status != run.Ended || !after.Ready || after.Step == StepFix || after.Picked != nil {
 					t.Errorf("the run changed: %s, ready %v, step %s, picked %v", after.Status, after.Ready, after.Step, after.Picked)
@@ -341,6 +348,27 @@ func TestReopenPRGuards(t *testing.T) {
 		want := "reading " + st.PR.URL + ": gh read boom"
 		if err == nil || err.Error() != want {
 			t.Errorf("Reopen with a failed PR read = %v, want %q", err, want)
+		}
+	})
+}
+
+// A reopen refused because the PR moved names the command that reviews it as
+// it is now.
+func TestReopenAMovedPRNamesItsReviewCommand(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		w.repo.commit("fix: by hand")
+		if err := w.repo.Push(t.Context(), w.repo.branch); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), "")
+		if err == nil {
+			t.Fatal("Reopen succeeded")
+		}
+		want := fmt.Sprintf("kingpin review %d starts a new run on the PR as it is now", w.gh.prs[0].Number)
+		if !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("error %q; want suffix %q", err, want)
 		}
 	})
 }

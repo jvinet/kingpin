@@ -341,6 +341,25 @@ func ResumeCommand(st *run.State, args ...string) string {
 	return strings.Join(w, " ")
 }
 
+// ReviewCommand is the command that starts a new review run on what a run
+// worked on: its pull request, by number, or, in a run with no pull request,
+// its branch against the run's base. It carries --publish when that flag
+// chose the run's way, since the repository's own way may differ. It is ""
+// for a pr run with no pull request.
+func ReviewCommand(st *run.State) string {
+	if !st.NoPR() {
+		if st.PR == nil {
+			return ""
+		}
+		return fmt.Sprintf("kingpin review %d", st.PR.Number)
+	}
+	w := []string{"kingpin", "review", st.Branch}
+	if p := st.Publishes(); st.PublishWhy == "--publish "+p+" chose it" {
+		w = append(w, "--publish", p)
+	}
+	return strings.Join(append(w, "--base", st.Base), " ")
+}
+
 // End ends the run: a ready verdict or a cancel.
 type End struct {
 	Reason string

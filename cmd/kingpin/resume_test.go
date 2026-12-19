@@ -38,6 +38,58 @@ func shipToTheRoundLimit(t *testing.T) (*run.Dir, *run.State, int, string) {
 	return shipLocalIssue(t, "--max-rounds", "1")
 }
 
+func TestEndedHint(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		st       run.State
+		want     string
+		contains string
+	}{
+		{"merged", run.State{ID: "r-1", Ready: true, Merged: &run.Merge{Base: "main"}}, "", ""},
+		{"ready", run.State{ID: "r-1", Code: "K7QX", Ready: true, Base: "main"}, "", "--fix <findings|none>"},
+		{"canceled pr", run.State{ID: "r-1", PR: &run.PR{Number: 7}}, "; kingpin review 7 starts a new run on its PR", ""},
+		{"canceled pr with no PR", run.State{ID: "r-1", Publish: run.PublishPR}, "", ""},
+		{"canceled branch", run.State{ID: "r-1", Publish: run.PublishBranch, Pushed: "abc", Branch: "kingpin/x", Base: "main"},
+			"; kingpin review kingpin/x --base main starts a new run on its branch", ""},
+		{"canceled local", run.State{ID: "r-1", Publish: run.PublishLocal, Pushed: "abc", Branch: "kingpin/x", Base: "trunk"},
+			"; kingpin review kingpin/x --base trunk starts a new run on its branch", ""},
+		{"canceled branch with nothing pushed", run.State{ID: "r-1", Publish: run.PublishBranch, Branch: "kingpin/x", Base: "main"}, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := endedHint(&c.st)
+			switch {
+			case c.contains != "":
+				if !strings.Contains(got, c.contains) {
+					t.Errorf("endedHint = %q, want it to contain %q", got, c.contains)
+				}
+			case got != c.want:
+				t.Errorf("endedHint = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestResumeAnEndedLocalRunNamesItsReviewCommand(t *testing.T) {
+	newEnv(t)
+	dir, err := run.Create(run.Root(), "r-local-ended")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &run.State{
+		ID: "r-local-ended", Code: "K7QX", Kind: run.KindShip, Publish: run.PublishLocal,
+		Base: "main", Branch: "kingpin/x", Pushed: "abc",
+		Status: run.Ended, Reason: "canceled by a person",
+	}
+	if err := dir.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "resume", "--run", st.Code)
+	want := "; kingpin review kingpin/x --base main starts a new run on its branch"
+	if code != 1 || !strings.Contains(out, want) {
+		t.Errorf("resume an ended local run: exit %d:\n%s; want exit 1 and %q", code, out, want)
+	}
+}
+
 // A run that stops at --max-rounds names the --max-rounds that goes on, as
 // the loop returns and in kingpin status. A plain resume reads the same
 // review and stops again, saying so again. A resume with that limit goes on

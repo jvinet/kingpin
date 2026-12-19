@@ -479,7 +479,7 @@ func TestTheViewRefusesToMergeALocalRunWhoseOldPathHoldsAnotherBranch(t *testing
 	defer lock.Release()
 	_, err := fg.merge()
 	hint := "git branch -f " + st.Branch + " " + st.Reviewed + " puts it back"
-	wantEnd := "Keep what differs on a branch of its own, then " + hint
+	wantEnd := "Keep what differs on a branch of its own, then " + hint + ", or kingpin review " + st.Branch + " --base main starts a new run on the branch as it is now"
 	if err == nil || !strings.HasSuffix(err.Error(), wantEnd) {
 		t.Fatalf("merge error = %v; want suffix %q", err, wantEnd)
 	}
