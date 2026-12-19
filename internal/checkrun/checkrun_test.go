@@ -742,3 +742,49 @@ func TestRunFailsWhenTheCheckCannotStart(t *testing.T) {
 		t.Fatalf("Run error = %v, want an error containing starting the check", err)
 	}
 }
+
+func TestATimedOutCheckLeavesNoProcess(t *testing.T) {
+	dir := repo(t)
+	logPath := filepath.Join(t.TempDir(), "check.log")
+	var started harness.Proc
+	childPID := 0
+	out, err := Run(context.Background(), Spec{
+		Command: "sleep 1000 & echo started $!; wait",
+		Dir:     dir,
+		Timeout: 500 * time.Millisecond,
+		Log:     logPath,
+		Grace:   5 * time.Second,
+		Started: func(p harness.Proc) {
+			started = p
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				b, _ := os.ReadFile(logPath)
+				for _, line := range strings.Split(string(b), "\n") {
+					if rest, ok := strings.CutPrefix(line, "started "); ok {
+						if v, err := strconv.Atoi(strings.TrimSpace(rest)); err == nil {
+							childPID = v
+						}
+					}
+				}
+				if childPID > 0 {
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("log never showed a line started <pid>")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !out.TimedOut {
+		t.Errorf("Outcome = %+v, want timed out", out)
+	}
+	if childPID <= 0 || started.PID <= 0 {
+		t.Fatalf("child pid %d, started %+v; want both positive", childPID, started)
+	}
+	waitGone(t, childPID)
+	waitGone(t, started.PID)
+}
