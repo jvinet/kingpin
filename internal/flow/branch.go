@@ -37,14 +37,50 @@ func (l *Loop) writeDescription(body string) (bool, error) {
 	return true, nil
 }
 
-// syncDescription writes the run's description when Publish has written it
+// syncDescription writes the run's description. A review run of a branch
+// writes the body of issue.md with the decisions; a PR review run writes
+// nothing. A ship run writes its description when Publish has written it
 // before: before Done and Round are set there is nothing to write.
 func (l *Loop) syncDescription() error {
+	if l.st.Kind == run.KindReview {
+		if !l.st.NoPR() {
+			return nil // a PR review run's description is the PR's own
+		}
+		body, err := l.reviewDescription()
+		if err != nil {
+			return err
+		}
+		_, err = l.writeDescription(body)
+		return err
+	}
 	if l.st.Done == nil || l.st.Round == 0 {
 		return nil
 	}
 	_, err := l.writeDescription(l.prBody())
 	return err
+}
+
+// reviewDescription is the description of a review run of a branch: the
+// body of issue.md, below its title line, with the run's decisions after
+// it. It is what the branch is for, as a person wrote it or as its commits
+// say, so no fix rewrites it: only a decision changes it.
+func (l *Loop) reviewDescription() (string, error) {
+	b, err := l.Dir.ReadFile("issue.md")
+	if err != nil {
+		return "", err
+	}
+	_, body, _ := strings.Cut(strings.TrimSpace(strings.ReplaceAll(string(b), "\r\n", "\n")), "\n")
+	body = strings.TrimSpace(body)
+	section := DecisionsSection(l.st.Decisions)
+	switch {
+	case body == "" && section == "":
+		return "", nil
+	case body == "":
+		return section + "\n", nil
+	case section == "":
+		return body + "\n", nil
+	}
+	return body + "\n\n" + section + "\n", nil
 }
 
 // recordOnce writes a round's comment in the run directory unless a file

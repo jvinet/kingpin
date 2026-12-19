@@ -102,6 +102,153 @@ func TestCreateReviewRecordsPublish(t *testing.T) {
 	}
 }
 
+func TestCreateBranchReview(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		publish    string
+		baseWhy    string
+		publishWhy string
+		origin     string
+	}{
+		{"branch", run.PublishBranch, "", "origin (o) is not on GitHub", "o"},
+		{"local", run.PublishLocal, "--base chose it", "this repository has no remote", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			base := t.TempDir()
+			primary := filepath.Join(base, "repo")
+			if err := os.MkdirAll(primary, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			dir, err := CreateBranchReview(context.Background(), BranchReviewInput{
+				Root: filepath.Join(base, "runs"), Primary: primary, Branch: "kingpin/x",
+				Head: "0123456789abcdef", Base: "main", BaseWhy: c.baseWhy,
+				Publish: c.publish, PublishWhy: c.publishWhy, Origin: c.origin,
+				Title: "Make X", Body: "  Why X.\n", Prompts: "default", Now: time.Now(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := dir.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.Kind != run.KindReview || st.Publish != c.publish || st.PublishWhy != c.publishWhy || st.Origin != c.origin {
+				t.Errorf("kind %q, publish %q, why %q, origin %q", st.Kind, st.Publish, st.PublishWhy, st.Origin)
+			}
+			if st.Base != "main" || st.BaseWhy != c.baseWhy {
+				t.Errorf("base %q, base why %q; want main, %q", st.Base, st.BaseWhy, c.baseWhy)
+			}
+			if st.Branch != "kingpin/x" || st.Title != "Make X" || st.Pushed != "0123456789abcdef" || st.Round != 1 || st.Step != StepSetup {
+				t.Errorf("branch %q, title %q, pushed %q, round %d, step %q", st.Branch, st.Title, st.Pushed, st.Round, st.Step)
+			}
+			if st.PR != nil || st.Issue != nil || st.Slug != "" {
+				t.Errorf("PR %+v, issue %+v, slug %q; want nil, nil, empty", st.PR, st.Issue, st.Slug)
+			}
+			if !strings.HasPrefix(st.ID, "repo-review-kingpin-x-") {
+				t.Errorf("ID = %q; want the repo-review-kingpin-x- prefix", st.ID)
+			}
+			if want := filepath.Join(filepath.Dir(primary), "repo-review-kingpin-x"); st.Worktree != want {
+				t.Errorf("worktree = %q; want %q", st.Worktree, want)
+			}
+			md, err := os.ReadFile(dir.File("issue.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(md) != "# Make X\n\nWhy X.\n" {
+				t.Errorf("issue.md = %q; want %q", md, "# Make X\n\nWhy X.\n")
+			}
+			raw, err := os.ReadFile(dir.File("run.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var m map[string]any
+			if err := json.Unmarshal(raw, &m); err != nil {
+				t.Fatal(err)
+			}
+			if m["title"] != "Make X" {
+				t.Errorf("run.json title = %v, want %q:\n%s", m["title"], "Make X", raw)
+			}
+		})
+	}
+}
+
+func TestCreateBranchReviewTakesTheWorktreeFlag(t *testing.T) {
+	base := t.TempDir()
+	primary := filepath.Join(base, "repo")
+	if err := os.MkdirAll(primary, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(base)
+	dir, err := CreateBranchReview(context.Background(), BranchReviewInput{
+		Root: filepath.Join(base, "runs"), Primary: primary, Branch: "kingpin/x",
+		Head: "0123456789abcdef", Base: "main", Publish: run.PublishBranch,
+		Title: "Make X", Body: "Why X.", Prompts: "default", Worktree: "chosen", Now: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(base, "chosen"); st.Worktree != want {
+		t.Errorf("worktree = %q; want %q", st.Worktree, want)
+	}
+}
+
+func TestCreateBranchReviewRefusesAPRRun(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		publish string
+	}{
+		{"pr", run.PublishPR},
+		{"empty", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			base := t.TempDir()
+			primary := filepath.Join(base, "repo")
+			if err := os.MkdirAll(primary, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			root := filepath.Join(base, "runs")
+			dir, err := CreateBranchReview(context.Background(), BranchReviewInput{
+				Root: root, Primary: primary, Branch: "kingpin/x", Head: "0123456789abcdef",
+				Base: "main", Publish: c.publish, Title: "Make X", Prompts: "default", Now: time.Now(),
+			})
+			want := fmt.Sprintf("a review of a branch is a run with no pull request, and publish is %q", c.publish)
+			if err == nil || err.Error() != want {
+				t.Errorf("CreateBranchReview = %v, %v; want %q", dir, err, want)
+			}
+			if ids, err := run.List(root); err != nil || len(ids) != 0 {
+				t.Errorf("run.List = %v, %v; want no runs", ids, err)
+			}
+		})
+	}
+}
+
+func TestCreateBranchReviewNamesABranchWithNoSlug(t *testing.T) {
+	base := t.TempDir()
+	primary := filepath.Join(base, "repo")
+	if err := os.MkdirAll(primary, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := CreateBranchReview(context.Background(), BranchReviewInput{
+		Root: filepath.Join(base, "runs"), Primary: primary, Branch: "_",
+		Head: "0123456789abcdef", Base: "main", Publish: run.PublishBranch,
+		Title: "_", Prompts: "default", Now: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(st.ID, "repo-review-branch-") {
+		t.Errorf("ID = %q; want the repo-review-branch- prefix", st.ID)
+	}
+}
+
 func runGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)

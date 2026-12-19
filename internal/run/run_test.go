@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jvinet/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/status"
 )
 
 func TestMain(m *testing.M) {
@@ -254,6 +255,27 @@ func TestLock(t *testing.T) {
 		t.Fatalf("Lock after Release: %v", err)
 	}
 	l2.Release()
+}
+
+func TestHeadline(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		done  *status.DoneStatus
+		title string
+		want  string
+	}{
+		{"done title", &status.DoneStatus{Title: "A"}, "B", "A"},
+		{"no done", nil, "B", "B"},
+		{"empty done title", &status.DoneStatus{Title: ""}, "B", "B"},
+		{"neither", nil, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := &State{Done: c.done, Title: c.title}
+			if got := s.Headline(); got != c.want {
+				t.Errorf("Headline = %q, want %q", got, c.want)
+			}
+		})
+	}
 }
 
 func TestPublishes(t *testing.T) {

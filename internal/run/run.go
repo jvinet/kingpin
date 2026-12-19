@@ -162,16 +162,20 @@ type State struct {
 	ID string `json:"id"`
 	// Code is the run's short name for people: four characters, unique among
 	// the runs under the root (see NewCode). A run made before codes has none.
-	Code     string    `json:"code,omitempty"`
-	Kind     string    `json:"kind"`
-	Created  time.Time `json:"created"`
-	Repo     string    `json:"repo"` // the primary checkout
-	Slug     string    `json:"slug"` // owner/name on GitHub
-	Base     string    `json:"base"` // the base branch
-	Issue    *Issue    `json:"issue,omitempty"`
-	Worktree string    `json:"worktree"`
-	Branch   string    `json:"branch"`
-	PR       *PR       `json:"pr,omitempty"`
+	Code    string    `json:"code,omitempty"`
+	Kind    string    `json:"kind"`
+	Created time.Time `json:"created"`
+	Repo    string    `json:"repo"` // the primary checkout
+	Slug    string    `json:"slug"` // owner/name on GitHub
+	Base    string    `json:"base"` // the base branch
+	Issue   *Issue    `json:"issue,omitempty"`
+	// Title is the title of a review run of a branch: the first line of the
+	// file that says what the branch is for, or the branch's name. It is
+	// empty in every other run.
+	Title    string `json:"title,omitempty"`
+	Worktree string `json:"worktree"`
+	Branch   string `json:"branch"`
+	PR       *PR    `json:"pr,omitempty"`
 	// Publish is how the run publishes (Publish*). A run recorded before
 	// kingpin recorded it has none, and is a pr run: see Publishes.
 	Publish string `json:"publish,omitempty"`
@@ -344,6 +348,16 @@ func (s *State) Local() bool { return s.Publishes() == PublishLocal }
 
 // NoPR reports whether the run opens no pull request.
 func (s *State) NoPR() bool { return s.Publishes() != PublishPR }
+
+// Headline is the run's title: the title of the lead's done in a ship run,
+// or Title in a review run of a branch. It is "" before a ship run's done,
+// and in a review run of a pull request, whose title is the PR's own.
+func (s *State) Headline() string {
+	if s.Done != nil && s.Done.Title != "" {
+		return s.Done.Title
+	}
+	return s.Title
+}
 
 // Session is one role's harness session.
 type Session struct {

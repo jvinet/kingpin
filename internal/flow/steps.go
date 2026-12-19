@@ -407,7 +407,16 @@ func (l *Loop) setup(ctx context.Context) error {
 	}
 	if l.st.Kind == run.KindReview {
 		if l.st.Pushed != "" && head != l.st.Pushed {
+			if l.st.NoPR() {
+				return stopf("the worktree's HEAD %s is not %s, the head of %s as the run was created", short(head), short(l.st.Pushed), l.prURL())
+			}
 			return stopf("the worktree's HEAD %s is not the pull request's head %s", short(head), short(l.st.Pushed))
+		}
+		if l.st.NoPR() {
+			if err := l.syncDescription(); err != nil {
+				return stopf("writing the description %s: %v", l.descriptionPath(), err)
+			}
+			l.info("the description of %s is %s", l.prURL(), l.descriptionPath())
 		}
 		l.st.Pushed, l.st.Step = head, StepChecks
 		if l.st.Round == 0 {

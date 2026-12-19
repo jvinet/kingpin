@@ -402,9 +402,9 @@ default `~/.local/state/kingpin/runs/<run-id>/`. There is no daemon, so any `kin
 process can pick a run up from its directory:
 
 ```
-run.json        issue number (none for a local issue), repo, worktree, branch, base (the base branch), PR, publish (pr, branch or local), base_why (for a local run, why kingpin chose the base), role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), the ready review a person last reopened the run after (reopened), the checks kingpin asked GitHub to run again (rerun), the rejections of a fix that made no commit (rejected), a person's dismissals waiting for the review step (dismissal), and the base branch's .kingpin.yaml as the last checks step read it (local_checks)
+run.json        issue number (none for a local issue), repo, worktree, branch, base (the base branch), PR, publish (pr, branch or local), base_why (for a local run, why kingpin chose the base), title (in a review run of a branch, what the branch is for: its title), role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), the ready review a person last reopened the run after (reopened), the checks kingpin asked GitHub to run again (rerun), the rejections of a fix that made no commit (rejected), a person's dismissals waiting for the review step (dismissal), and the base branch's .kingpin.yaml as the last checks step read it (local_checks)
 issue.md        the issue's title and body: fetched from GitHub, or as a person wrote it
-description.md  the description of a run with no pull request
+description.md  the description of a run with no pull request; in a review run of a branch, issue.md's body with the decisions
 sessions.json   role → harness session ID, and what the session had cost when its last turn finished
 events.jsonl    every normalized event, and every decision kingpin makes
 turns/<n>/      one turn: its role, prompt.md, reply.md, and the harness's stream as it came
@@ -2061,12 +2061,13 @@ remote](#without-a-remote)).
 
 A branch run's description is `description.md` in the run directory: the text a
 pull request's body would hold. It is written at Publish, by a fix's correction,
-and as decisions are added. Each write replaces the file by rename, and a write
-that would change nothing is skipped. It is not escaped for GitHub, because a
-worker reads the file as it is (`writeDescription`'s comment), and the view
-shows a placeholder as it was written (`forGitHub`'s comment in `body.go`). The
-view does lay it out as Markdown, in a branch publish event's detail, as the
-section on the detail says.
+and as decisions are added; a review run of a branch writes it at Setup, from
+`issue.md`'s body, and as decisions are added, never from a fix. Each write
+replaces the file by rename, and a write that would change nothing is skipped.
+It is not escaped for GitHub, because a worker reads the file as it is
+(`writeDescription`'s comment), and the view shows a placeholder as it was
+written (`forGitHub`'s comment in `body.go`). The view does lay it out as
+Markdown, in a branch publish event's detail, as the section on the detail says.
 
 Each comment kingpin would post goes to `rounds/<n>/comments/<kind>.md`. Its
 marker is how a resumed loop finds it. A comment file is written whole:
@@ -2364,6 +2365,12 @@ as ship_issue.py's own resume command does.
   So a fix cannot correct the description here, as it can in a run that opened its
   PR: kingpin sends such a correction back, and a finding about the description is
   for a person.
+- A review run of a branch, in a run with no pull request, keeps what the branch
+  is for in `issue.md`: the title line, then the body. It records the title in
+  `run.json`'s `title`, and the branch's head at creation as `pushed`. Setup
+  stops when the worktree's HEAD differs from that head. Setup writes
+  `description.md` from the body, with the `## Decisions` section, and logs its
+  path. Decisions rewrite it. A fix never does, since the run has no `done`.
 
 ### The review contract
 

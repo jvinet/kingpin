@@ -151,6 +151,59 @@ func CreateShip(ctx context.Context, in ShipInput) (*run.Dir, error) {
 	return create(in.Root, st, md)
 }
 
+// BranchReviewInput is what `kingpin review <branch>` starts a run from in a
+// repository with no pull requests: a branch on origin (publish branch) or a
+// local branch (publish local).
+type BranchReviewInput struct {
+	Root       string
+	Primary    string
+	Branch     string // the branch under review
+	Head       string // the commit the branch is at as the run is created
+	Base       string
+	BaseWhy    string
+	Publish    string // run.PublishBranch or run.PublishLocal
+	PublishWhy string
+	Origin     string
+	Title      string // what the branch is for: a file's first line, or the branch's name
+	Body       string // the rest of that file, or the branch's commits
+	Bindings   profile.Bindings
+	Prompts    string
+	Limits     profile.Limits
+	Unattended bool
+	Worktree   string // "" for ../<repo>-review-<slug>
+	Harnesses  map[string]string
+	Now        time.Time
+}
+
+// CreateBranchReview writes a new review run's directory for a branch, in a
+// run with no pull request.
+func CreateBranchReview(ctx context.Context, in BranchReviewInput) (*run.Dir, error) {
+	if in.Publish != run.PublishBranch && in.Publish != run.PublishLocal {
+		return nil, fmt.Errorf("a review of a branch is a run with no pull request, and publish is %q", in.Publish)
+	}
+	repo := filepath.Base(in.Primary)
+	s := Slugify(in.Branch, 40)
+	if s == "" {
+		s = "branch"
+	}
+	desc := "review-" + s
+	_, worktree, err := freeNames(ctx, in.Primary, "", filepath.Join(filepath.Dir(in.Primary), repo+"-"+desc), "", in.Worktree)
+	if err != nil {
+		return nil, err
+	}
+	st := &run.State{
+		ID: RunID(repo, desc, in.Now), Kind: run.KindReview, Created: in.Now,
+		Repo: in.Primary, Base: in.Base, BaseWhy: in.BaseWhy,
+		Publish: in.Publish, PublishWhy: in.PublishWhy, Origin: in.Origin,
+		Worktree: worktree, Branch: in.Branch, Title: in.Title,
+		Bindings: in.Bindings, Prompts: in.Prompts, Harnesses: in.Harnesses,
+		Limits: in.Limits.WithDefaults(), Unattended: in.Unattended,
+		Status: run.Running, Step: StepSetup, Round: 1, Pushed: in.Head,
+	}
+	md := fmt.Sprintf("# %s\n\n%s\n", in.Title, strings.TrimSpace(in.Body))
+	return create(in.Root, st, md)
+}
+
 // ReviewInput is what `kingpin review` starts a run from.
 type ReviewInput struct {
 	Root       string
