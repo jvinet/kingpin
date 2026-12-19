@@ -146,11 +146,10 @@ type span struct {
 }
 
 // marks finds the words in a line's text that get a style of their own: a
-// step, a turn and how it ended, a round or a brief, the tool a worker
-// calls, who does a piece of the plan, a verdict, the checks' counts and how
-// a check ended. A
-// tool's output and usage are dimmed whole. A worker's own words are never
-// marked, so a step's name or a number in what it says stays plain. A
+// step, a turn and how it ended, a round or a brief, the tool a worker calls,
+// who does a piece of the plan, a verdict, the checks' counts and how a check
+// ended. A tool's output and usage are dimmed whole. A worker's own words are
+// never marked, so a step's name or a number in what it says stays plain. A
 // person's are painted whole in the person's style, and no word in them is
 // marked either: what a person said stands out from what the workers say.
 func marks(e harness.Event, text string) []span {
