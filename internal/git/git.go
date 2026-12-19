@@ -370,6 +370,15 @@ func (r Repo) OnBranch(ctx context.Context, base, ref string) (string, bool) {
 	return sha, true
 }
 
+// Ahead counts the commits in base..head.
+func (r Repo) Ahead(ctx context.Context, base, head string) (int, error) {
+	out, err := r.Run(ctx, "rev-list", "--count", base+".."+head)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(out)
+}
+
 // Commit is one commit.
 type Commit struct {
 	SHA     string
@@ -388,6 +397,38 @@ func (r Repo) Log(ctx context.Context, from, to string) ([]Commit, error) {
 		cs = append(cs, Commit{SHA: sha, Subject: subj})
 	}
 	return cs, nil
+}
+
+// Message is one commit's message.
+type Message struct {
+	SHA     string
+	Subject string
+	Body    string
+}
+
+// Messages returns the messages of the commits in from..to that are not
+// merges, oldest first.
+func (r Repo) Messages(ctx context.Context, from, to string) ([]Message, error) {
+	out, err := r.Run(ctx, "log", "--reverse", "--no-merges", "--format=%H%x00%s%x00%b%x1e", from+".."+to)
+	if err != nil {
+		return nil, err
+	}
+	var msgs []Message
+	for _, rec := range strings.Split(out, "\x1e") {
+		if strings.TrimSpace(rec) == "" {
+			continue
+		}
+		parts := strings.Split(rec, "\x00")
+		if len(parts) != 3 {
+			continue
+		}
+		msgs = append(msgs, Message{
+			SHA:     strings.TrimSpace(parts[0]),
+			Subject: parts[1],
+			Body:    strings.TrimSpace(parts[2]),
+		})
+	}
+	return msgs, nil
 }
 
 // Fetch fetches a branch from origin into refs/remotes/origin/<branch>.
