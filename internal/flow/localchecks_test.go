@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -2647,4 +2648,212 @@ func checkStartAndEnd(t *testing.T, d *run.Dir) (start, end harness.Event) {
 		t.Fatalf("missing start or end check event: %+v", eventsOf(t, d, KindCheck))
 	}
 	return start, end
+}
+
+func TestTheSettleWaitStopsWhenACheckCannotStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "origin/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n")
+		w.gh.checksFor = func(_ string, since time.Duration) []review.CheckRun {
+			if since < 50*time.Second {
+				return nil
+			}
+			return []review.CheckRun{{Name: "ci", Bucket: review.BucketPass, Link: "https://github.com/o/r/actions/runs/11/job/1"}}
+		}
+		w.checkOutcome = func(context.Context, checkrun.Spec, string) (checkrun.Outcome, error) {
+			return checkrun.Outcome{}, errors.New("boom")
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || st.Ready {
+			t.Fatalf("run: %s ready %v: %s", st.Status, st.Ready, st.Reason)
+		}
+		for _, want := range []string{"running the check test on ", "boom. kingpin resume runs it again"} {
+			if !strings.Contains(st.Reason, want) {
+				t.Errorf("reason %q lacks %q", st.Reason, want)
+			}
+		}
+		pushes := eventsOf(t, d, KindPush)
+		if len(pushes) == 0 {
+			t.Fatal("no push event")
+		}
+		if elapsed := time.Since(pushes[0].Time); elapsed >= 50*time.Second {
+			t.Errorf("the run stopped %s after the push, want under 50s", elapsed)
+		}
+	})
+}
+
+func TestTheSettleWaitStopsWhenGitHubCannotBeRead(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func(w *world)
+		want string
+	}{
+		{
+			name: "the PR",
+			set: func(w *world) {
+				w.gh.mu.Lock()
+				w.gh.prErr = errors.New("boom")
+				w.gh.mu.Unlock()
+			},
+			want: "reading https://github.com/o/r/pull/7: boom",
+		},
+		{
+			name: "its checks",
+			set: func(w *world) {
+				w.repo.mu.Lock()
+				w.repo.remote[w.repo.branch] = sha("pushed")
+				w.repo.mu.Unlock()
+				w.gh.mu.Lock()
+				w.gh.prs = []*github.PR{{Number: 7, URL: "https://github.com/o/r/pull/7", HeadRefName: w.repo.branch, BaseRefName: "main", State: "OPEN"}}
+				w.gh.checksErr = errors.New("boom")
+				w.gh.mu.Unlock()
+			},
+			want: "reading the checks on https://github.com/o/r/pull/7: boom",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				d := w.newRun(func(st *run.State) {
+					st.Pushed = sha("pushed")
+					st.Round = 1
+					st.PR = &run.PR{Number: 7, URL: "https://github.com/o/r/pull/7"}
+				})
+				l, err := newLoop(d, w.state(d), w.deps())
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.set(w)
+				_, err = l.waitChecks(t.Context())
+				var stop *Stop
+				if !errors.As(err, &stop) {
+					t.Fatalf("waitChecks = %v, want a *Stop", err)
+				}
+				if err.Error() != c.want {
+					t.Errorf("waitChecks error = %q, want %q", err, c.want)
+				}
+			})
+		})
+	}
+}
+
+func TestTheBasesFileStopsTheRunWhenItsRefNamesNoCommit(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func(w *world)
+	}{
+		{
+			"resolve fails",
+			func(w *world) {
+				w.repo.mu.Lock()
+				w.repo.resolveRefErrFor = "origin/main"
+				w.repo.resolveRefErr = errors.New("boom")
+				w.repo.mu.Unlock()
+			},
+		},
+		{
+			"no commit",
+			func(w *world) {
+				w.repo.mu.Lock()
+				w.repo.resolveEmpty = true
+				w.repo.mu.Unlock()
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				d := w.newRun(func(st *run.State) {
+					st.Pushed = sha("pushed")
+					st.Round = 1
+					st.PR = &run.PR{Number: 7, URL: "https://github.com/o/r/pull/7"}
+				})
+				l, err := newLoop(d, w.state(d), w.deps())
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.set(w)
+				_, err = l.repoChecks(context.Background(), true)
+				var stop *Stop
+				if !errors.As(err, &stop) {
+					t.Fatalf("repoChecks = %v, want a *Stop", err)
+				}
+				wants := []string{"origin/main names no commit, so kingpin cannot read its .kingpin.yaml: ", "kingpin resume reads it again"}
+				if c.name == "resolve fails" {
+					wants = append(wants, "boom")
+				}
+				for _, want := range wants {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("repoChecks error %q lacks %q", err, want)
+					}
+				}
+				lc := l.st.LocalChecks
+				if lc == nil || lc.Ref != "origin/main" || lc.Base != "" || lc.Found || lc.Error != err.Error() {
+					t.Errorf("LocalChecks = %+v, want Ref origin/main, empty Base, Found false, Error %q", lc, err)
+				}
+				st, loadErr := d.Load()
+				if loadErr != nil {
+					t.Fatal(loadErr)
+				}
+				saved := st.LocalChecks
+				if saved == nil || saved.Ref != "origin/main" || saved.Base != "" || saved.Found || saved.Error != err.Error() {
+					t.Errorf("saved LocalChecks = %+v, want the same as %+v", saved, lc)
+				}
+			})
+		})
+	}
+}
+
+func TestRepoChecksReturnsTheSaveError(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		file string
+	}{
+		{"no file", ""},
+		{"a valid file", "checks:\n  - name: test\n    run: make test\n"},
+		{"a broken file", "checks:\n  - name: test\n    run: make test\n    bogus: 1\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				d := w.newRun(func(st *run.State) {
+					st.Pushed = sha("pushed")
+					st.Round = 1
+					st.PR = &run.PR{Number: 7, URL: "https://github.com/o/r/pull/7"}
+				})
+				if c.file != "" {
+					base, err := w.repo.Resolve(t.Context(), "origin/main")
+					if err != nil {
+						t.Fatal(err)
+					}
+					setBaseFile(w, base, c.file)
+				}
+				l, err := newLoop(d, w.state(d), w.deps())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(d.Path, 0o500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(d.Path, 0o700) })
+				checks, err := l.repoChecks(context.Background(), true)
+				if !errors.Is(err, fs.ErrPermission) {
+					t.Fatalf("repoChecks error = %v, want fs.ErrPermission", err)
+				}
+				var stop *Stop
+				if errors.As(err, &stop) {
+					t.Errorf("repoChecks error = %v, a *Stop; want a save error", err)
+				}
+				if checks != nil {
+					t.Errorf("repoChecks checks = %+v, want nil", checks)
+				}
+			})
+		})
+	}
 }
