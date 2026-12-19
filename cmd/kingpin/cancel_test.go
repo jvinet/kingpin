@@ -126,7 +126,7 @@ func TestCancelWarnsWhenTheCheckRecordCannotBeRemoved(t *testing.T) {
 		t.Fatalf("cancel: exit %d:\n%s", code, out)
 	}
 	waitNotAlive(t, p)
-	want := "kingpin cancel: stopped the .kingpin.yaml check (pid " + strconv.Itoa(p.PID) + ") that a loop which died left running, but cannot remove its record: "
+	want := "kingpin cancel: the .kingpin.yaml check (pid " + strconv.Itoa(p.PID) + ") that a loop which died left running is no longer running, but its record cannot be removed: "
 	if !strings.Contains(out, want) {
 		t.Errorf("cancel output lacks %q:\n%s", want, out)
 	}

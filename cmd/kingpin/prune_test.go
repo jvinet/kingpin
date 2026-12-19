@@ -427,7 +427,7 @@ func TestPruneIncompleteKeepsARunWhoseCheckRecordCannotBeRemoved(t *testing.T) {
 		t.Errorf("prune: exit %d:\n%s", code, out)
 	}
 	for _, want := range []string{
-		"stopped the .kingpin.yaml check (pid " + strconv.Itoa(proc.PID) + ") that a loop which died left running, but cannot remove its record: ",
+		"the .kingpin.yaml check (pid " + strconv.Itoa(proc.PID) + ") that a loop which died left running is no longer running, but its record cannot be removed: ",
 		"running.json",
 	} {
 		if !strings.Contains(out, want) {
@@ -444,6 +444,46 @@ func TestPruneIncompleteKeepsARunWhoseCheckRecordCannotBeRemoved(t *testing.T) {
 		t.Errorf("prune removed the check record it could not remove: %v", err)
 	}
 	waitNotAlive(t, proc)
+}
+
+func TestPruneIncompleteKeepsARunWhoseGoneCheckRecordCannotBeRemoved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	p := newPruneEnv(t)
+	e := p.env
+	dir, _ := stoppedShipRun(t, e, "r-check", "kingpin/check")
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.add(st, 2*week)
+	proc := leftoverCheck(t)
+	if err := syscall.Kill(proc.PID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitNotAlive(t, proc)
+	if err := dir.SetCheckProc(&proc); err != nil {
+		t.Fatal(err)
+	}
+	checks := dir.File("checks")
+	if err := os.Chmod(checks, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(checks, 0o700) })
+	code, out := kingpin(t, "prune", "--older-than", "7d", "--incomplete")
+	if code != 0 {
+		t.Errorf("prune: exit %d:\n%s", code, out)
+	}
+	if !strings.Contains(out, "is no longer running, but its record cannot be removed: ") {
+		t.Errorf("prune output lacks the gone-check wording:\n%s", out)
+	}
+	if strings.Contains(out, "stopped the") {
+		t.Errorf("prune says it stopped a check that was already gone:\n%s", out)
+	}
+	if _, err := os.Stat(dir.Path); err != nil {
+		t.Errorf("prune removed the run whose check record cannot be removed: %v", err)
+	}
 }
 
 func TestPruneIncompleteDryRunSaysNothingOfACheckThatIsGone(t *testing.T) {

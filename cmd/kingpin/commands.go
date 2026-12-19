@@ -630,7 +630,7 @@ func stopLeftCheck(dir *run.Dir) error {
 		return fmt.Errorf("stopping the .kingpin.yaml check (pid %d) that a loop which died left running: %w", p.PID, err)
 	}
 	if err := dir.SetCheckProc(nil); err != nil {
-		return fmt.Errorf("stopped the .kingpin.yaml check (pid %d) that a loop which died left running, but cannot remove its record: %w", p.PID, err)
+		return fmt.Errorf("the .kingpin.yaml check (pid %d) that a loop which died left running is no longer running, but its record cannot be removed: %w", p.PID, err)
 	}
 	return nil
 }
