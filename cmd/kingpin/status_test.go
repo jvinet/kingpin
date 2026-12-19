@@ -381,3 +381,39 @@ func TestStatusLocalRunRows(t *testing.T) {
 		t.Errorf("a local run's status names origin:\n%s", got)
 	}
 }
+
+func TestStatusShowsTheChecks(t *testing.T) {
+	const base = "abcdef1234567890abcdef1234567890abcdef12"
+	for _, c := range []struct {
+		name string
+		lc   *run.LocalChecks
+		want string
+	}{
+		{"nil", nil, ""},
+		{"names", &run.LocalChecks{Ref: "origin/main", Base: base, Found: true, Names: []string{"test", "lint"}},
+			"test, lint (.kingpin.yaml on origin/main at abcdef1234)"},
+		{"no checks", &run.LocalChecks{Ref: "origin/main", Base: base, Found: true},
+			"none: .kingpin.yaml on origin/main at abcdef1234 has no checks"},
+		{"no file", &run.LocalChecks{Ref: "refs/heads/main", Base: base},
+			"none: refs/heads/main at abcdef1234 has no .kingpin.yaml"},
+		{"error", &run.LocalChecks{Ref: "origin/main", Base: base, Found: true, Error: "the error"},
+			"the error"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d, st := statusRun(t)
+			st.LocalChecks = c.lc
+			var out strings.Builder
+			showRun(&out, d, st, console.Plain, 0)
+			if c.want == "" {
+				if regexp.MustCompile(`(?m)^checks`).MatchString(out.String()) {
+					t.Errorf("status has a checks row:\n%s", out.String())
+				}
+				return
+			}
+			re := regexp.MustCompile(`(?m)^checks +` + regexp.QuoteMeta(c.want) + `$`)
+			if !re.MatchString(out.String()) {
+				t.Errorf("status lacks the checks row %q:\n%s", c.want, out.String())
+			}
+		})
+	}
+}

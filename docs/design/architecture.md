@@ -1302,7 +1302,12 @@ Watching:
   round, the last event, whether a loop is running, and for a stopped run the
   reason. For a run with no PR, the `pr` row reads
   `none: the run publishes <branch> to origin (<origin>)`, and once `description.md`
-  exists a `description` row holds its path. The list puts the newest run first, by when each was created, with its
+  exists a `description` row holds its path. Once a checks step has read the
+  base branch's `.kingpin.yaml`, the `checks` row reads
+  `<names joined by ", "> (.kingpin.yaml on <Ref> at <short Base>)`,
+  `none: .kingpin.yaml on <Ref> at <short Base> has no checks`, or
+  `none: <Ref> at <short Base> has no .kingpin.yaml`; when the file could not be
+  read, the row is that error. The list puts the newest run first, by when each was created, with its
   code. On a terminal, where `watch` colors its lines, a key is dim, a value is
   plain, and only a run's state is colored, by what it asks of a person: green
   while all is well (a loop runs it, or it ended ready to merge), yellow when it
@@ -2261,6 +2266,8 @@ rule, a directory, symlink or submodule at the path, or a git error stops the
 run and records why in `run.json`'s `local_checks`; `kingpin resume` goes on
 after the fix. Nothing runs when the step finds a conflict with the base branch
 (see [A conflict with the base branch](#a-conflict-with-the-base-branch)).
+`kingpin status` reads these checks from `run.json`'s `local_checks`, which the
+loop writes at each checks step; status reads only the run directory.
 
 The checks run on each commit kingpin publishes, one at a time in the file's
 order, with `sh -c` in the worktree, stdin `/dev/null`, and kingpin's environment

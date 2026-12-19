@@ -20,6 +20,7 @@ import (
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/repoconf"
 	"github.com/jvinet/kingpin/internal/run"
 	"github.com/jvinet/kingpin/internal/tui"
 )
@@ -147,6 +148,33 @@ func loopText(pid int) string {
 	return "-"
 }
 
+// checksRow is what status says of the base branch's .kingpin.yaml, as the
+// last checks step read it (run.json's local_checks); ok is false before a
+// checks step has read it.
+func checksRow(lc *run.LocalChecks) (text string, ok bool) {
+	if lc == nil {
+		return "", false
+	}
+	if lc.Error != "" {
+		return lc.Error, true
+	}
+	at := " at " + shortSHA(lc.Base)
+	if !lc.Found {
+		return "none: " + lc.Ref + at + " has no " + repoconf.File, true
+	}
+	if len(lc.Names) == 0 {
+		return "none: " + repoconf.File + " on " + lc.Ref + at + " has no checks", true
+	}
+	return strings.Join(lc.Names, ", ") + " (" + repoconf.File + " on " + lc.Ref + at + ")", true
+}
+
+func shortSHA(s string) string {
+	if len(s) > 10 {
+		return s[:10]
+	}
+	return s
+}
+
 // showRun shows a run: what it works on, where it stands, its roles and
 // what they have cost, its last event, and how to open each role's session.
 // Its colors follow one rule: every key is dim, every value is plain, and
@@ -204,6 +232,9 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter, wi
 		l.MaxRounds, l.BlockOn, l.FullReviews, l.MaxCheckFixes, l.MaxTasks, l.ChecksSettle, l.ChecksWait))
 	if st.Unattended {
 		row("", "unattended: the lead decides the questions it marks cheap to undo")
+	}
+	if text, ok := checksRow(st.LocalChecks); ok {
+		row("checks", text)
 	}
 	if t := st.Turn; t != nil && !t.Finished {
 		row("turn", fmt.Sprintf("%d, the %s's: %s", t.N, t.Role, t.Purpose))

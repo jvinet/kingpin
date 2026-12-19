@@ -190,7 +190,9 @@ kingpin cancel                       # abandon a run
 `kingpin status --run <code>` shows the PR URL, or, for a run with no PR, that it
 publishes the branch to origin, or for a run with no remote that it has none,
 naming the branch `<branch> (local)` and, once written, the path of
-`description.md`.
+`description.md`. Its `checks` row names the base branch's `.kingpin.yaml`
+checks and the ref and base commit the last checks step read the file at, or
+says the base has none.
 
 After a reopen, the review covers the change since the ready verdict — the
 branch's own commits since then and each base-branch merge's conflict resolution,
@@ -385,6 +387,10 @@ kingpin reads the file from the base branch (`origin/<base>`, or the local base
 branch in a run with no remote) at every checks step, never from the run's
 branch or worktree, so a change to it in a run's branch takes effect after it is
 merged.
+
+`kingpin status` shows a `checks` row from the last checks step: the checks'
+names with the ref and base commit the file was read at, or that the base has no
+file or no checks.
 
 No file, or no checks, means none. A file that does not decode or breaks a rule,
 a `.kingpin.yaml` that is a directory, a symlink or a submodule, or a git error
