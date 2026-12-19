@@ -721,6 +721,7 @@ func TestReviewABranchWhenGitFails(t *testing.T) {
 		{"messages", false, "log --reverse", "injected failure of log --reverse"},
 		{"origin head", true, "ls-remote --symref", "injected failure of ls-remote --symref"},
 		{"fetch branch", true, "+refs/heads/kingpin/x:", "fetching kingpin/x from origin:"},
+		{"local branch head", true, "refs/heads/kingpin/x^{commit}", "injected failure of refs/heads/kingpin/x^{commit}"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -776,4 +777,65 @@ func TestReviewABranchWithATakenWorktree(t *testing.T) {
 		t.Errorf("review with an existing --worktree: exit %d:\n%s; want exit 1 holding already exists", code, out)
 	}
 	assertNoRuns(t, e)
+}
+
+func TestReviewABranchWhoseLocalBranchDiffers(t *testing.T) {
+	t.Run("behind", func(t *testing.T) {
+		e := newEnv(t)
+		branchOrigin(t, e)
+		makeBranch(t, e, "kingpin/x",
+			reviewCommit{subject: "feat: one"},
+			reviewCommit{subject: "feat: two"})
+		pushBranch(t, e, "kingpin/x")
+		originHead := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "refs/heads/kingpin/x")
+		sh(t, e.primary, "git", "branch", "-f", "kingpin/x", "kingpin/x~1")
+		localHead := sh(t, e.primary, "git", "rev-parse", "refs/heads/kingpin/x")
+		code, out := runReview(t, "kingpin/x")
+		if code != 1 ||
+			!strings.Contains(out, "the local branch kingpin/x is at "+shortSHA(localHead)) ||
+			!strings.Contains(out, "origin's is at "+shortSHA(originHead)) ||
+			!strings.Contains(out, "git fetch origin kingpin/x:kingpin/x") {
+			t.Errorf("review with a local branch behind: exit %d:\n%s; want exit 1 naming both heads and git fetch", code, out)
+		}
+		assertNoRuns(t, e)
+
+		sh(t, e.primary, "git", "fetch", "origin", "kingpin/x:kingpin/x")
+		code, out = runReview(t, "kingpin/x")
+		if code != 0 {
+			t.Fatalf("review after following the fetch advice: exit %d:\n%s", code, out)
+		}
+		_, st := onlyRun(t)
+		if st.Status != run.Ended || !st.Ready || st.Reviewed != originHead {
+			t.Errorf("after the fetch: status %q, ready %v, Reviewed %q; want ended, ready, %q", st.Status, st.Ready, st.Reviewed, originHead)
+		}
+	})
+	t.Run("ahead", func(t *testing.T) {
+		e := newEnv(t)
+		branchOrigin(t, e)
+		makeBranch(t, e, "kingpin/x", reviewCommit{subject: "feat: one"})
+		pushBranch(t, e, "kingpin/x")
+		sh(t, e.primary, "git", "switch", "--quiet", "kingpin/x")
+		if err := os.WriteFile(filepath.Join(e.primary, "local.txt"), []byte("local\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sh(t, e.primary, "git", "add", "local.txt")
+		sh(t, e.primary, "git", "commit", "--quiet", "-m", "feat: local")
+		sh(t, e.primary, "git", "switch", "--quiet", "main")
+		localHead := sh(t, e.primary, "git", "rev-parse", "refs/heads/kingpin/x")
+		code, out := runReview(t, "kingpin/x")
+		if code != 1 || !strings.Contains(out, "git push origin kingpin/x") {
+			t.Errorf("review with a local branch ahead: exit %d:\n%s; want exit 1 naming git push", code, out)
+		}
+		assertNoRuns(t, e)
+
+		sh(t, e.primary, "git", "push", "origin", "kingpin/x")
+		code, out = runReview(t, "kingpin/x")
+		if code != 0 {
+			t.Fatalf("review after pushing the local commits: exit %d:\n%s", code, out)
+		}
+		_, st := onlyRun(t)
+		if st.Status != run.Ended || !st.Ready || st.Reviewed != localHead {
+			t.Errorf("after the push: status %q, ready %v, Reviewed %q; want ended, ready, %q", st.Status, st.Ready, st.Reviewed, localHead)
+		}
+	})
 }

@@ -117,6 +117,18 @@ func reviewBranch(ctx context.Context, primary string, w way, name, flagBase, fl
 		return flow.BranchReviewInput{}, err
 	}
 
+	// A branch run makes its worktree on the local branch of the same name when
+	// there is one (makeWorktree), so that branch must be at origin's head.
+	if !local && repo.BranchExists(ctx, name) {
+		mine, err := repo.Resolve(ctx, "refs/heads/"+name)
+		if err != nil {
+			return flow.BranchReviewInput{}, err
+		}
+		if mine != head {
+			return flow.BranchReviewInput{}, fmt.Errorf("the local branch %[1]s is at %[2]s and origin's is at %[3]s, and a review of origin's branch makes its worktree on the local one: when the local branch is behind, git fetch origin %[1]s:%[1]s moves it to origin's; when origin's is behind, git push origin %[1]s publishes the local commits; otherwise reconcile the two. Then run kingpin review again", name, shortSHA(mine), shortSHA(head))
+		}
+	}
+
 	if err := repo.CanWriteTree(ctx); err != nil {
 		return flow.BranchReviewInput{}, err
 	}

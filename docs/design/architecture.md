@@ -2382,6 +2382,11 @@ named `123` is a branch.
   past the base: a local run counts `refs/heads/<base>..refs/heads/<branch>`
   with no fetch, and a branch run fetches the base and branch first and counts
   `refs/remotes/origin/<base>..refs/remotes/origin/<branch>`.
+- In a branch run, a local branch of the same name, when there is one, must be
+  at origin's head, because Set up makes the worktree on it. kingpin refuses
+  otherwise, before the run exists, naming `git fetch origin <branch>:<branch>`
+  for a local branch that is behind and `git push origin <branch>` for one whose
+  commits origin lacks.
 - The description is `--file`, whose first line is the title and whose rest is
   the body, or the branch's non-merge commits, oldest first, as
   `### <sha10> <subject>` with each body under it, under the branch's name as
