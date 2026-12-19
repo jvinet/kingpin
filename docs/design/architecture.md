@@ -2314,9 +2314,9 @@ and leaves no process behind, with the same grace as a worker; a background
 process the check itself left behind after it exited is not stopped.
 
 Kingpin's own checks are named `local/<name>` in results, events and the check
-fix's items, to tell them from GitHub's; their log and record files keep the
-bare name. A GitHub check itself named `local/<name>` shares its name with
-kingpin's.
+fix's items in a run with a pull request, to tell them from GitHub's; a run with
+no pull request uses the bare name. Their log and record files keep the bare
+name. A GitHub check itself named `local/<name>` shares its name with kingpin's.
 
 In a run with a pull request, the `.kingpin.yaml` checks start when the checks
 step begins, after the conflict check, and progress while kingpin waits for

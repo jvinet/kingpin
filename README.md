@@ -425,9 +425,9 @@ check cut short runs again. A failure goes to the lead's check fix before any
 review, and the verdict needs every check to pass.
 
 kingpin's own checks are named `local/<name>` in results, events and the check
-fix's items, to tell them from GitHub's; their log and record files keep the
-bare name. A GitHub check itself named `local/<name>` shares its name with
-kingpin's.
+fix's items in a run with a pull request, to tell them from GitHub's; a run with
+no pull request uses the bare name. Their log and record files keep the bare
+name. A GitHub check itself named `local/<name>` shares its name with kingpin's.
 
 In a run with a pull request, these checks start when the checks step begins,
 after the conflict check, and progress while kingpin waits for GitHub's.
