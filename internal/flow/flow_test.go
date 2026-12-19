@@ -1325,11 +1325,12 @@ func TestCancelDuringTurn(t *testing.T) {
 
 // Ending a run removes its worktree when nothing in it is uncommitted or
 // unpushed, and a ship run's local branch with it. A review run's branch is
-// the PR's, and stays.
+// the PR's, or the branch it reviews, and stays.
 func TestRemoveWorktreeIfDone(t *testing.T) {
 	for _, c := range []struct {
 		name          string
 		kind          string
+		publish       string
 		commit, push  bool   // the branch has a commit of its own; it is on origin
 		dirty         string // the worktree's git status
 		want          string
@@ -1345,6 +1346,10 @@ func TestRemoveWorktreeIfDone(t *testing.T) {
 			want: "kept the worktree WT: it has uncommitted changes:\n?? x.txt"},
 		{name: "review", kind: run.KindReview, commit: true, push: true,
 			want: "removed the worktree WT; the branch kingpin/1-do-x is the PR's, so it stays", removed: true},
+		{name: "review of a branch", kind: run.KindReview, publish: run.PublishBranch, commit: true, push: true,
+			want: "removed the worktree WT; the branch kingpin/1-do-x was there before the run, so it stays", removed: true},
+		{name: "local review", kind: run.KindReview, publish: run.PublishLocal, commit: true, push: true,
+			want: "removed the worktree WT; the branch kingpin/1-do-x was there before the run, so it stays", removed: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(t)
@@ -1360,7 +1365,7 @@ func TestRemoveWorktreeIfDone(t *testing.T) {
 				}
 			}
 			w.repo.dirty = c.dirty
-			st := &run.State{Kind: c.kind, Repo: filepath.Dir(w.wt), Base: "main", Worktree: w.wt, Branch: w.repo.branch}
+			st := &run.State{Kind: c.kind, Publish: c.publish, Repo: filepath.Dir(w.wt), Base: "main", Worktree: w.wt, Branch: w.repo.branch}
 			if got, want := RemoveWorktreeIfDone(t.Context(), st, w.deps()), strings.ReplaceAll(c.want, "WT", w.wt); got != want {
 				t.Errorf("said %q, want %q", got, want)
 			}

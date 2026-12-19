@@ -10,8 +10,9 @@ import (
 	"time"
 
 	"github.com/jvinet/kingpin/internal/harness"
-	"github.com/jvinet/kingpin/internal/review"
+	"github.com/jvinet/kingpin/internal/profile"
 	"github.com/jvinet/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/status"
 )
 
 // branchReview makes st a review run of the branch kingpin/x, at head, in a
@@ -42,9 +43,6 @@ func TestABranchReviewWritesItsDescriptionAtSetup(t *testing.T) {
 				w := newWorld(t)
 				w.noGH = true
 				w.repo.branch = "kingpin/x"
-				// No blocking finding, so the review ends without a fix turn,
-				// whose prompt is not yet written for a branch review run.
-				w.agent.findings = map[int][]review.Finding{1: {}}
 				head, err := w.repo.Head(t.Context())
 				if err != nil {
 					t.Fatal(err)
@@ -253,5 +251,164 @@ func TestAPRReviewWritesNoDescription(t *testing.T) {
 	}
 	if _, err := os.Stat(d.File(run.DescriptionFile)); !os.IsNotExist(err) {
 		t.Errorf("a PR review run wrote description.md: %v", err)
+	}
+}
+
+// newBranchReview makes a branch review run of kingpin/x, with issue.md
+// saying what the branch is for.
+func newBranchReview(t *testing.T, local bool) (*world, *run.Dir) {
+	t.Helper()
+	w := newWorld(t)
+	w.noGH = true
+	w.repo.branch = "kingpin/x"
+	head, err := w.repo.Head(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := w.newRun(branchReview(head, local))
+	if err := d.WriteFile("issue.md", []byte("# kingpin/x\n\nThe commits on kingpin/x.\n")); err != nil {
+		t.Fatal(err)
+	}
+	return w, d
+}
+
+func TestABranchReviewsLeadReadsWhatTheBranchIsFor(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		local   bool
+		baseRef string
+	}{
+		{"branch", false, "origin/main"},
+		{"local", true, "refs/heads/main"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w, d := newBranchReview(t, c.local)
+				st := mustLoop(t, w, d)
+				if st.Status != run.Ended || !st.Ready || st.Round != 2 {
+					t.Fatalf("the branch review is %s in round %d (ready %v): %s", st.Status, st.Round, st.Ready, st.Reason)
+				}
+				fix := leadPrompt(t, w, "## Step: fix the review's findings")
+				for _, want := range []string{
+					fmt.Sprintf("You did not write this branch. Before you change anything, read what it is\nfor, below, and its whole diff (`git diff %s...HEAD`).", c.baseRef),
+					"Title: kingpin/x\n\n> The commits on kingpin/x.",
+					"- Branch under review: kingpin/x, written before this run.\n",
+				} {
+					if !strings.Contains(fix, want) {
+						t.Errorf("the lead's fix prompt lacks %q:\n%s", want, fix)
+					}
+				}
+				for _, unwanted := range []string{"gh pr view", "pull request #", "summary", `"description"`} {
+					if strings.Contains(fix, unwanted) {
+						t.Errorf("the lead's fix prompt contains %q:\n%s", unwanted, fix)
+					}
+				}
+				body, err := os.ReadFile(d.File(run.DescriptionFile))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(body) != "The commits on kingpin/x.\n" {
+					t.Errorf("description.md = %q; want %q", body, "The commits on kingpin/x.\n")
+				}
+			})
+		})
+	}
+}
+
+func TestABranchReviewsReviewerQuotesItsTitleAndDescription(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		local bool
+	}{
+		{"branch", false},
+		{"local", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w, d := newBranchReview(t, c.local)
+				st := mustLoop(t, w, d)
+				if st.Status != run.Ended || !st.Ready || st.Round != 2 {
+					t.Fatalf("the branch review is %s in round %d (ready %v): %s", st.Status, st.Round, st.Ready, st.Reason)
+				}
+				prompts := w.prompts[profile.Reviewer]
+				if len(prompts) == 0 {
+					t.Fatal("the reviewer got no prompt")
+				}
+				first := prompts[0]
+				for _, want := range []string{
+					"Title: kingpin/x\n\n> The commits on kingpin/x.",
+					`The issue: the branch's title and description, quoted below under "## The description".`,
+				} {
+					if !strings.Contains(first, want) {
+						t.Errorf("the reviewer's first prompt lacks %q:\n%s", want, first)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestABranchReviewSendsBackASummary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w, d := newBranchReview(t, false)
+		sent := false
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			first := !sent && strings.Contains(prompt, "## Step: fix the review's findings")
+			if role != profile.Lead || !first && !strings.Contains(prompt, "## kingpin could not accept your status") {
+				return "", false, false
+			}
+			sent = true
+			fs := status.FixedStatus{Status: "fixed", Fixes: []status.Fix{{Item: "R1-F1", Commit: w.repo.commit("fix: round 1")[:10]}}}
+			if first {
+				fs.Summary = "A better description."
+			}
+			return reply("Fixed.", fs), false, true
+		}
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 2 {
+			t.Fatalf("the branch review is %s in round %d (ready %v): %s", st.Status, st.Round, st.Ready, st.Reason)
+		}
+		correction := leadPrompt(t, w, "## kingpin could not accept your status")
+		want := "- fixed: kingpin did not write this branch's description and does not rewrite it: send no \"summary\", " +
+			"no \"requirements\" and no \"description\"; reject a finding about the description alone, and say what the description should say\n"
+		if !strings.Contains(correction, want) {
+			t.Errorf("the correction lacks %q:\n%s", want, correction)
+		}
+		if strings.Contains(correction, "pull request") {
+			t.Errorf("the correction names a pull request:\n%s", correction)
+		}
+		body, err := os.ReadFile(d.File(run.DescriptionFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(body) != "The commits on kingpin/x.\n" {
+			t.Errorf("description.md = %q; want %q", body, "The commits on kingpin/x.\n")
+		}
+	})
+}
+
+func TestBranchPurposeWithoutADescription(t *testing.T) {
+	w := newWorld(t)
+	head, err := w.repo.Head(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := w.newRun(branchReview(head, false))
+	if err := d.WriteFile(run.DescriptionFile, []byte("")); err != nil {
+		t.Fatal(err)
+	}
+	l, err := newLoop(d, w.state(d), w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := l.branchPurpose(), "Title: kingpin/x\n\n(no description)"; got != want {
+		t.Errorf("branchPurpose = %q; want %q", got, want)
+	}
+	if err := os.Remove(d.File(run.DescriptionFile)); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.branchPurpose(); !strings.HasPrefix(got, "Title: kingpin/x\n\n") ||
+		!strings.HasSuffix(got, "(description.md is missing from the run directory)") {
+		t.Errorf("branchPurpose with no description.md = %q; want the missing-description text", got)
 	}
 }

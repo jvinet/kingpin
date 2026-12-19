@@ -192,8 +192,8 @@ func (l *Loop) mergeLocal(ctx context.Context) (string, error) {
 			st.Branch, st.Base, short(base), st.Base)
 	}
 	msg := fmt.Sprintf("Merge branch '%s' into %s", st.Branch, st.Base)
-	if st.Done != nil && st.Done.Title != "" {
-		msg += "\n\n" + st.Done.Title
+	if t := st.Headline(); t != "" {
+		msg += "\n\n" + t
 	}
 	commit, err := g.CommitTree(ctx, tree, msg, base, st.Reviewed)
 	if err != nil {
@@ -353,8 +353,8 @@ func (l *Loop) mergeBranch(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("%s conflicts with %s at %s on origin, so kingpin cannot merge it: :fix reopens the run, the lead merges %s in, and a review of the merge follows", st.Branch, st.Base, short(base), st.Base)
 	}
 	msg := fmt.Sprintf("Merge branch '%s' into %s", st.Branch, st.Base)
-	if st.Done != nil && st.Done.Title != "" {
-		msg += "\n\n" + st.Done.Title
+	if t := st.Headline(); t != "" {
+		msg += "\n\n" + t
 	}
 	commit, err := g.CommitTree(ctx, tree, msg, base, st.Reviewed)
 	if err != nil {

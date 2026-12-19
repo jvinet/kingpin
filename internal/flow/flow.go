@@ -493,9 +493,9 @@ func (l *Loop) end(ctx context.Context, e *End) {
 // uncommitted or unpushed, and with it a ship run's local branch, which then
 // holds nothing that origin lacks: left behind, it only makes the next run of
 // the issue take the name <branch>-2. A local run's branch is the work, so it
-// stays. A review run's branch is the PR's, and may have been there before
-// the run, so it stays. Origin's branch and the PR always stay. It says what
-// it did, and why anything stays.
+// stays. A review run's branch is the PR's, or the branch it reviews, which
+// was there before the run, so it stays. Origin's branch and the PR always
+// stay. It says what it did, and why anything stays.
 func RemoveWorktreeIfDone(ctx context.Context, st *run.State, d Deps) string {
 	if st.Worktree == "" {
 		return "the run has no worktree"
@@ -510,6 +510,9 @@ func RemoveWorktreeIfDone(ctx context.Context, st *run.State, d Deps) string {
 		if err := d.RemoveWorktree(ctx, st.Repo, st.Worktree); err != nil {
 			return fmt.Sprintf("kept the worktree %s: removing it failed: %v", st.Worktree, err)
 		}
+		if st.Kind == run.KindReview {
+			return fmt.Sprintf("removed the worktree %s; the branch %s was there before the run, so it stays", st.Worktree, st.Branch)
+		}
 		return fmt.Sprintf("removed the worktree %s; the branch %s holds the work, and stays", st.Worktree, st.Branch)
 	}
 	// The commit those checks were made on: the branch is deleted only while
@@ -519,6 +522,9 @@ func RemoveWorktreeIfDone(ctx context.Context, st *run.State, d Deps) string {
 		return fmt.Sprintf("kept the worktree %s: removing it failed: %v", st.Worktree, err)
 	}
 	if st.Kind == run.KindReview {
+		if st.NoPR() {
+			return fmt.Sprintf("removed the worktree %s; the branch %s was there before the run, so it stays", st.Worktree, st.Branch)
+		}
 		return fmt.Sprintf("removed the worktree %s; the branch %s is the PR's, so it stays", st.Worktree, st.Branch)
 	}
 	if headErr != nil {

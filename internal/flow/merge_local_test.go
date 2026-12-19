@@ -463,6 +463,45 @@ func TestMergeALocalReviewKindRunKeepsTheBranch(t *testing.T) {
 	})
 }
 
+// A local merge of a review run of a branch carries the branch's title in
+// its commit message, and keeps the branch.
+func TestMergeALocalReviewRunCommitTitle(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		title string
+		tail  string
+	}{
+		{"titled", "Make X", "\n\nMake X"},
+		{"untitled", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				d, st := readyLocalRun(t, w)
+				st.Kind, st.Done, st.Title = run.KindReview, nil, c.title
+				if err := d.Save(st); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := Merge(t.Context(), d, st, w.deps()); err != nil {
+					t.Fatal(err)
+				}
+				w.repo.mu.Lock()
+				trees := slices.Clone(w.repo.commitTrees)
+				w.repo.mu.Unlock()
+				if len(trees) != 1 {
+					t.Fatalf("%d CommitTree calls, want 1", len(trees))
+				}
+				if want := fmt.Sprintf("Merge branch '%s' into main%s", st.Branch, c.tail); trees[0].msg != want {
+					t.Errorf("CommitTree message = %q, want %q", trees[0].msg, want)
+				}
+				if w.repo.branchDeleted() {
+					t.Error("the branch was deleted")
+				}
+			})
+		})
+	}
+}
+
 // A local merge commit's message has no body when the run records no done
 // status or an empty title; a titled run's message is pinned by
 // TestMergeALocalRunMovesTheBase.
