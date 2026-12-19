@@ -280,8 +280,8 @@ func branchDeleteHint(ctx context.Context, g Git, branch string) string {
 }
 
 // recordLocalFound records a local run whose reviewed commit the local base
-// already holds, with no method or commit, and says how to delete a ship
-// run's branch when it is still there.
+// already holds, with no method or commit, and says how to delete the run's
+// branch when it is still there, in a review run too.
 func (l *Loop) recordLocalFound(ctx context.Context, g Git) (string, error) {
 	st := l.st
 	what := fmt.Sprintf("%s into %s", st.Branch, st.Base)

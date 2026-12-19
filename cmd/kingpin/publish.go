@@ -12,7 +12,7 @@ import (
 	"github.com/jvinet/kingpin/internal/run"
 )
 
-// publishUsage is --publish on ship.
+// publishUsage is --publish on ship and review.
 const publishUsage = "How to publish: pr, branch or local (default: from origin)"
 
 // way is how a new run publishes, why, and origin's URL as configured.
@@ -152,7 +152,7 @@ func unaskedHost(ctx context.Context, configured, effective string) string {
 	return ""
 }
 
-// shipWay chooses how a new ship run publishes, from --publish (flag, "" when
+// shipWay chooses how a new ship or review run publishes, from --publish (flag, "" when
 // not given) and origin.
 func shipWay(ctx context.Context, primary, flag string) (way, error) {
 	if flag != "" && flag != "pr" && flag != "branch" && flag != "local" {
