@@ -2007,7 +2007,8 @@ anything:
 - a rejected `.kingpin.yaml` check whose record kingpin cannot set aside (rename)
   under `checks/<commit>/`: the stop names the record. With the record removed,
   `kingpin resume` runs the check again; with it still there, the resume reuses
-  it, and the same failure goes back to the lead.
+  the failure, which goes back to the lead within `--max-check-fixes`; at that
+  limit, the run stops.
 
 Each stop's reason names the way on: run the failed jobs again on GitHub, fix what
 stopped the request, or remove the record that it names, then `kingpin resume`.
