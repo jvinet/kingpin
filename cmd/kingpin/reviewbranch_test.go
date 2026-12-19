@@ -83,6 +83,26 @@ func assertNoRuns(t *testing.T, e *env) {
 	}
 }
 
+// fakeGitOnPath puts the test binary on PATH as git, forwarding to the real
+// git through $FAKE_REAL_GIT, so the fake git's answers can be injected.
+func fakeGitOnPath(t *testing.T) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(self, filepath.Join(dir, "git")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_REAL_GIT", realGit)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 // runPrompts returns the run's turns' prompts, in turn order.
 func runPrompts(t *testing.T, dir *run.Dir, st *run.State) []string {
 	t.Helper()
@@ -328,6 +348,27 @@ func TestReviewABranchWithAFile(t *testing.T) {
 		}
 		assertNoRuns(t, e)
 	})
+	t.Run("missing file", func(t *testing.T) {
+		e := newEnv(t)
+		sh(t, e.primary, "git", "remote", "remove", "origin")
+		makeBranch(t, e, "kingpin/x", reviewCommit{subject: "feat: x"})
+		missing := filepath.Join(t.TempDir(), "nope.md")
+		code, out := runReview(t, "kingpin/x", "--file", missing)
+		if code != 1 || !strings.Contains(out, "nope.md: open") || !strings.Contains(out, "no such file") {
+			t.Errorf("review with missing --file: exit %d:\n%s; want exit 1 holding nope.md: open and no such file", code, out)
+		}
+		assertNoRuns(t, e)
+	})
+	t.Run("stdin", func(t *testing.T) {
+		e := newEnv(t)
+		sh(t, e.primary, "git", "remote", "remove", "origin")
+		makeBranch(t, e, "kingpin/x", reviewCommit{subject: "feat: x"})
+		code, out := runReview(t, "kingpin/x", "--file", "-")
+		if code != 1 || !strings.Contains(out, "-: the issue is empty") {
+			t.Errorf("review with --file -: exit %d:\n%s; want exit 1 holding -: the issue is empty", code, out)
+		}
+		assertNoRuns(t, e)
+	})
 }
 
 func TestReviewABranchBase(t *testing.T) {
@@ -383,20 +424,7 @@ func TestReviewABranchNeedsMergeTreesWriteTree(t *testing.T) {
 	branchOrigin(t, e)
 	makeBranch(t, e, "kingpin/x", reviewCommit{subject: "feat: x"})
 	pushBranch(t, e, "kingpin/x")
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	if err := os.Symlink(self, filepath.Join(dir, "git")); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("FAKE_REAL_GIT", realGit)
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	fakeGitOnPath(t)
 	code, out := runReview(t, "kingpin/x")
 	if code != 1 || !strings.Contains(out, "git version 2.37.0") || !strings.Contains(out, "write-tree") {
 		t.Errorf("review with an old git: exit %d:\n%s; want exit 1 naming the version and write-tree", code, out)
@@ -424,6 +452,7 @@ func TestReviewUsageErrors(t *testing.T) {
 		{"branch in a GitHub repo", []string{"kingpin/x"}, []string{"--publish branch", "--publish local"}},
 		{"pr with base", []string{"1", "--base", "main"}, []string{"a pull request has its own base and description"}},
 		{"pr with file", []string{"1", "--file", "x.md"}, []string{"a pull request has its own base and description"}},
+		{"bad publish", []string{"kingpin/x", "--publish", "nope"}, []string{`--publish takes pr, branch or local, not "nope"`}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -677,4 +706,74 @@ func TestReviewABranchOnOriginPushesItsFix(t *testing.T) {
 		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
 		t.Errorf("a branch review or merge called gh:\n%s", b)
 	}
+}
+
+func TestReviewABranchWhenGitFails(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		onOrigin bool
+		fail     string
+		want     string
+	}{
+		{"checked out", false, "worktree list", "injected failure of worktree list"},
+		{"ahead", false, "rev-list --count", "injected failure of rev-list --count"},
+		{"head", false, "^{commit}", "injected failure of ^{commit}"},
+		{"messages", false, "log --reverse", "injected failure of log --reverse"},
+		{"origin head", true, "ls-remote --symref", "injected failure of ls-remote --symref"},
+		{"fetch branch", true, "+refs/heads/kingpin/x:", "fetching kingpin/x from origin:"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			if c.onOrigin {
+				branchOrigin(t, e)
+				makeBranch(t, e, "kingpin/x", reviewCommit{subject: "feat: x"})
+				pushBranch(t, e, "kingpin/x")
+			} else {
+				sh(t, e.primary, "git", "remote", "remove", "origin")
+				makeBranch(t, e, "kingpin/x", reviewCommit{subject: "feat: x"})
+			}
+			t.Setenv("FAKE_GIT_FAIL", c.fail)
+			fakeGitOnPath(t)
+			code, out := runReview(t, "kingpin/x")
+			if code != 1 || !strings.Contains(out, c.want) {
+				t.Errorf("review with FAKE_GIT_FAIL=%q: exit %d:\n%s; want exit 1 holding %q", c.fail, code, out, c.want)
+			}
+			assertNoRuns(t, e)
+		})
+	}
+}
+
+func TestReviewABranchWithoutItsHarness(t *testing.T) {
+	e := newEnv(t)
+	sh(t, e.primary, "git", "remote", "remove", "origin")
+	makeBranch(t, e, "kingpin/x", reviewCommit{subject: "feat: x"})
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(realGit, filepath.Join(dir, "git")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	code, out := runReview(t, "kingpin/x")
+	if code != 1 || !strings.Contains(out, "the lead's harness, claude, is not on PATH") {
+		t.Errorf("review without claude on PATH: exit %d:\n%s; want exit 1 naming the lead's harness", code, out)
+	}
+	assertNoRuns(t, e)
+}
+
+func TestReviewABranchWithATakenWorktree(t *testing.T) {
+	e := newEnv(t)
+	sh(t, e.primary, "git", "remote", "remove", "origin")
+	makeBranch(t, e, "kingpin/x", reviewCommit{subject: "feat: x"})
+	worktree := filepath.Join(t.TempDir(), "taken")
+	if err := os.MkdirAll(worktree, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, out := runReview(t, "kingpin/x", "--worktree", worktree)
+	if code != 1 || !strings.Contains(out, "already exists") {
+		t.Errorf("review with an existing --worktree: exit %d:\n%s; want exit 1 holding already exists", code, out)
+	}
+	assertNoRuns(t, e)
 }

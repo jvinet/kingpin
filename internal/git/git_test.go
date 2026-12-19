@@ -186,6 +186,9 @@ func TestAhead(t *testing.T) {
 	if n, err := r.Ahead(ctx, "origin/main", "HEAD"); err != nil || n != 2 {
 		t.Errorf("Ahead after two commits = %d, %v; want 2, nil", n, err)
 	}
+	if n, err := r.Ahead(ctx, "nope", "HEAD"); err == nil {
+		t.Errorf("Ahead with a bad base = %d, nil; want an error", n)
+	}
 }
 
 func TestMessages(t *testing.T) {
@@ -225,6 +228,9 @@ func TestMessages(t *testing.T) {
 	}
 	if msgs, err := r.Messages(ctx, base, base); err != nil || msgs != nil {
 		t.Errorf("Messages of an empty range = %+v, %v; want nil, nil", msgs, err)
+	}
+	if msgs, err := r.Messages(ctx, "nope", "HEAD"); err == nil {
+		t.Errorf("Messages with a bad from = %+v, nil; want an error", msgs)
 	}
 }
 

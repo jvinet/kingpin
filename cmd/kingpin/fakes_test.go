@@ -349,10 +349,19 @@ func fakeSSHHost(host string) string {
 	return host
 }
 
-// fakeGit stands in for git when the test binary runs as git: it refuses
-// --write-tree as an old git does, answers version, and forwards everything
-// else to $FAKE_REAL_GIT.
+// fakeGit stands in for git when the test binary runs as git: with
+// $FAKE_GIT_FAIL set, it fails any call whose joined arguments contain that
+// text and forwards the rest to $FAKE_REAL_GIT, with no old-git answers; with
+// it unset, it refuses --write-tree as an old git does, answers version, and
+// forwards everything else to $FAKE_REAL_GIT.
 func fakeGit(args []string) int {
+	if f := os.Getenv("FAKE_GIT_FAIL"); f != "" {
+		if strings.Contains(strings.Join(args, " "), f) {
+			fmt.Fprintf(os.Stderr, "fatal: injected failure of %s\n", f)
+			return 128
+		}
+		return forwardGit(args)
+	}
 	if slices.Contains(args, "merge-tree") && slices.Contains(args, "--write-tree") {
 		fmt.Fprintln(os.Stderr, "error: unknown option `write-tree'")
 		return 129
@@ -361,6 +370,11 @@ func fakeGit(args []string) int {
 		fmt.Println("git version 2.37.0")
 		return 0
 	}
+	return forwardGit(args)
+}
+
+// forwardGit sends the call to $FAKE_REAL_GIT, returning its exit status.
+func forwardGit(args []string) int {
 	realGit := os.Getenv("FAKE_REAL_GIT")
 	if realGit == "" {
 		fmt.Fprintln(os.Stderr, "fake git: FAKE_REAL_GIT is not set")
