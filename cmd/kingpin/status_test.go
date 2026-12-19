@@ -417,3 +417,15 @@ func TestStatusShowsTheChecks(t *testing.T) {
 		})
 	}
 }
+
+func TestShortSHA(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"abc1234", "abc1234"},
+		{"0123456789", "0123456789"},
+		{"abcdef1234567890abcdef1234567890abcdef12", "abcdef1234"},
+	} {
+		if got := shortSHA(c.in); got != c.want {
+			t.Errorf("shortSHA(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
