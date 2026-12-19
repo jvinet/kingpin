@@ -1323,9 +1323,7 @@ func TestCancelDuringTurn(t *testing.T) {
 	})
 }
 
-// Ending a run removes its worktree when nothing in it is uncommitted or
-// unpushed, and a ship run's local branch with it. A review run's branch is
-// the PR's, or the branch it reviews, and stays.
+// ReviewCommand says how to start a new review of what the run worked on.
 func TestReviewCommand(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -1354,6 +1352,9 @@ func TestReviewCommand(t *testing.T) {
 	}
 }
 
+// Ending a run removes its worktree when nothing in it is uncommitted or
+// unpushed, and a ship run's local branch with it. A review run's branch is
+// the PR's, or the branch it reviews, and stays.
 func TestRemoveWorktreeIfDone(t *testing.T) {
 	for _, c := range []struct {
 		name          string

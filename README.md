@@ -218,10 +218,11 @@ to `max_check_fixes`. A fix of findings that rejects them stops the run, and
   terminal) keeps the worktree and branch for `kingpin resume`. `kingpin cancel`
   removes the worktree and a `ship` run's local branch unless uncommitted or
   unpushed work exists (and reports what it kept). Origin's branch and the PR
-  stay, and kingpin prints the `gh pr close` command; a run with no PR prints
-  `git push origin --delete <branch>` instead. A run with no remote keeps its
-  branch, which holds the work, removes only a clean worktree, and prints
-  `git branch -D <branch>`.
+  stay, and kingpin prints the `gh pr close` command; a `ship` run with no PR
+  prints `git push origin --delete <branch>` instead. A `ship` run with no remote
+  keeps its branch, which holds the work, removes only a clean worktree, and
+  prints `git branch -D <branch>`. A review run of a branch keeps its branch and
+  prints no delete command.
 - **Cleanup:** Runs live in `~/.local/state/kingpin/runs/`. A run with no PR
   keeps its description in `description.md` and each round's comments under
   `rounds/<n>/comments/` in its run directory. Run `kingpin prune --older-than 2w`
