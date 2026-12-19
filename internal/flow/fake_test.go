@@ -1423,10 +1423,12 @@ type world struct {
 	events    []harness.Event
 	notices   []notify.Notice
 	// checkCalls records every check kingpin ran; checkOutcome, when set,
-	// answers for it; stoppedProcs are the procs StopProc was asked to stop.
+	// answers for it; stoppedProcs are the procs StopProc was asked to stop,
+	// and stopProcErr makes StopProc return it.
 	checkCalls   []checkCall
 	checkOutcome func(ctx context.Context, s checkrun.Spec, head string) (checkrun.Outcome, error)
 	stoppedProcs []harness.Proc
+	stopProcErr  error
 	// notifyErr, when set, is what Notify returns once, as a failing notify
 	// command's first failure.
 	notifyErr error
@@ -1501,8 +1503,9 @@ func (w *world) deps() Deps {
 			w.mu.Lock()
 			w.stopProcs++
 			w.stoppedProcs = append(w.stoppedProcs, p)
+			err := w.stopProcErr
 			w.mu.Unlock()
-			return nil
+			return err
 		},
 		RunCheck: w.runCheck,
 		Takeover: func(context.Context, []string, string) error {
