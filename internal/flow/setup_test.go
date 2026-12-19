@@ -112,7 +112,8 @@ func runGit(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// isolateGit makes the test's git commands read no global or system config, and commit as a fixed identity.
+// isolateGit makes the test's git commands read no global or system config,
+// and commit as a fixed identity.
 func isolateGit(t *testing.T) {
 	t.Helper()
 	for k, v := range map[string]string{
