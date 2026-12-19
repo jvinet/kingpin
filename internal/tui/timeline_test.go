@@ -233,6 +233,13 @@ func TestTimelineLabelsACheck(t *testing.T) {
 			"check test: fail (exit 2) after 41s",
 		},
 		{
+			"fail whose tail names a log", []harness.Event{
+				{Kind: flow.KindCheck, Text: "check test: make check, on abc1234567"},
+				{Kind: flow.KindCheck, Tool: flow.CheckFailed, Text: "check test: fail (exit 2) after 41s; log: /r/x.log\nFAIL pkg/a\nsee the details; log: /tmp/go-build/out.txt"},
+			},
+			"check test: fail (exit 2) after 41s",
+		},
+		{
 			"recorded fail", []harness.Event{
 				{Kind: flow.KindCheck, Tool: flow.CheckFailed, Text: "check test: fail (exit 2) after 1s (recorded earlier, not run again); log: /r/x.log"},
 			},
