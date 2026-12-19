@@ -13,6 +13,8 @@ import (
 
 	"github.com/jvinet/kingpin/internal/git"
 	"github.com/jvinet/kingpin/internal/github"
+	"github.com/jvinet/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/profile"
 	"github.com/jvinet/kingpin/internal/run"
 )
 
@@ -119,11 +121,18 @@ func TestCreateBranchReview(t *testing.T) {
 			if err := os.MkdirAll(primary, 0o700); err != nil {
 				t.Fatal(err)
 			}
+			bindings := profile.Bindings{
+				Lead:     profile.Binding{Name: "lead", Profile: harness.Profile{Harness: "claude", Model: "opus"}},
+				Reviewer: profile.Binding{Name: "rev", Profile: harness.Profile{Harness: "pi", Model: "x/y"}},
+			}
+			now := time.Now()
 			dir, err := CreateBranchReview(context.Background(), BranchReviewInput{
 				Root: filepath.Join(base, "runs"), Primary: primary, Branch: "kingpin/x",
 				Head: "0123456789abcdef", Base: "main", BaseWhy: c.baseWhy,
 				Publish: c.publish, PublishWhy: c.publishWhy, Origin: c.origin,
-				Title: "Make X", Body: "  Why X.\n", Prompts: "default", Now: time.Now(),
+				Title: "Make X", Body: "  Why X.\n", Bindings: bindings, Prompts: "strong-lead",
+				Harnesses: map[string]string{"claude": "9.9.9"}, Limits: profile.Limits{MaxRounds: 7},
+				Unattended: true, Now: now,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -167,6 +176,19 @@ func TestCreateBranchReview(t *testing.T) {
 			}
 			if m["title"] != "Make X" {
 				t.Errorf("run.json title = %v, want %q:\n%s", m["title"], "Make X", raw)
+			}
+			if st.Prompts != "strong-lead" || st.Harnesses["claude"] != "9.9.9" || !st.Unattended {
+				t.Errorf("prompts %q, harnesses %v, unattended %v; want strong-lead, claude 9.9.9, true", st.Prompts, st.Harnesses, st.Unattended)
+			}
+			if st.Bindings.Lead.Name != "lead" || st.Bindings.Reviewer.Name != "rev" {
+				t.Errorf("bindings = lead %q, reviewer %q; want lead, rev", st.Bindings.Lead.Name, st.Bindings.Reviewer.Name)
+			}
+			wantLimits := (profile.Limits{MaxRounds: 7}).WithDefaults()
+			if st.Limits != wantLimits || st.Limits.BlockOn == "" {
+				t.Errorf("limits = %+v, want %+v with defaults applied", st.Limits, wantLimits)
+			}
+			if !st.Created.Equal(now) || st.Repo != primary || st.Status != run.Running {
+				t.Errorf("Created %s, Repo %q, Status %q; want %s, %q, running", st.Created, st.Repo, st.Status, now, primary)
 			}
 		})
 	}

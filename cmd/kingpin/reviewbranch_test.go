@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/git"
@@ -836,6 +837,73 @@ func TestReviewABranchWhoseLocalBranchDiffers(t *testing.T) {
 		_, st := onlyRun(t)
 		if st.Status != run.Ended || !st.Ready || st.Reviewed != localHead {
 			t.Errorf("after the push: status %q, ready %v, Reviewed %q; want ended, ready, %q", st.Status, st.Ready, st.Reviewed, localHead)
+		}
+	})
+}
+
+func TestReviewABranchRecordsItsFlags(t *testing.T) {
+	t.Run("branch", func(t *testing.T) {
+		e := newEnv(t)
+		makeBranch(t, e, "kingpin/x", reviewCommit{subject: "feat: x"})
+		pushBranch(t, e, "kingpin/x")
+		head := sh(t, e.primary, "git", "rev-parse", "refs/heads/kingpin/x")
+		before := time.Now()
+		code, out := runReview(t, "kingpin/x", "--publish", "branch", "--prompts", "strong-lead",
+			"--max-rounds", "5", "--block-on", "high", "--unattended")
+		if code != 0 {
+			t.Fatalf("review kingpin/x: exit %d:\n%s", code, out)
+		}
+		_, st := onlyRun(t)
+		if st.Publish != run.PublishBranch || st.PublishWhy != "--publish branch chose it" || st.Origin != "https://github.com/o/r.git" {
+			t.Errorf("publish %q, why %q, origin %q; want branch, --publish branch chose it, https://github.com/o/r.git", st.Publish, st.PublishWhy, st.Origin)
+		}
+		if st.Prompts != "strong-lead" {
+			t.Errorf("Prompts = %q; want strong-lead", st.Prompts)
+		}
+		if st.Limits.MaxRounds != 5 || st.Limits.BlockOn != "high" || !st.Unattended {
+			t.Errorf("limits = max-rounds %d, block-on %q; unattended %v; want 5, high, true", st.Limits.MaxRounds, st.Limits.BlockOn, st.Unattended)
+		}
+		if got := st.Harnesses["claude"]; got != "2.1.337" {
+			t.Errorf("Harnesses[claude] = %q; want 2.1.337", got)
+		}
+		if st.Bindings.Of("lead").Name != "claude:opus:high" || st.Bindings.Of("reviewer").Name != "claude:sonnet" {
+			t.Errorf("bindings = lead %q, reviewer %q; want claude:opus:high, claude:sonnet", st.Bindings.Of("lead").Name, st.Bindings.Of("reviewer").Name)
+		}
+		if st.Pushed != head {
+			t.Errorf("Pushed = %q; want branch head %q", st.Pushed, head)
+		}
+		if st.Created.Before(before) {
+			t.Errorf("Created = %s; want it not before the run's start %s", st.Created, before)
+		}
+	})
+	t.Run("local", func(t *testing.T) {
+		e := newEnv(t)
+		sh(t, e.primary, "git", "remote", "remove", "origin")
+		makeBranch(t, e, "kingpin/x", reviewCommit{subject: "feat: x"})
+		head := sh(t, e.primary, "git", "rev-parse", "refs/heads/kingpin/x")
+		before := time.Now()
+		code, out := runReview(t, "kingpin/x", "--base", "main", "--max-rounds", "4")
+		if code != 0 {
+			t.Fatalf("review kingpin/x: exit %d:\n%s", code, out)
+		}
+		_, st := onlyRun(t)
+		if st.Publish != run.PublishLocal || st.PublishWhy != "this repository has no remote" || st.Origin != "" {
+			t.Errorf("publish %q, why %q, origin %q; want local, this repository has no remote, empty", st.Publish, st.PublishWhy, st.Origin)
+		}
+		if st.Base != "main" || st.BaseWhy != "--base chose it" {
+			t.Errorf("base %q, base why %q; want main, --base chose it", st.Base, st.BaseWhy)
+		}
+		if st.Limits.MaxRounds != 4 || st.Unattended {
+			t.Errorf("limits = max-rounds %d, unattended %v; want 4, false", st.Limits.MaxRounds, st.Unattended)
+		}
+		if got := st.Harnesses["claude"]; got != "2.1.337" {
+			t.Errorf("Harnesses[claude] = %q; want 2.1.337", got)
+		}
+		if st.Pushed != head {
+			t.Errorf("Pushed = %q; want branch head %q", st.Pushed, head)
+		}
+		if st.Created.Before(before) {
+			t.Errorf("Created = %s; want it not before the run's start %s", st.Created, before)
 		}
 	})
 }
