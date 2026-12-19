@@ -471,6 +471,9 @@ uncommitted or unpushed. A local run's branch stays, because it holds the work
 and not ended, for `kingpin resume`: it is the record of that work. A worktree that several runs name
 is the newest one's, and so is a PR, so prune leaves the worktree and the PR of a
 run that a newer run names as they are, and gives no `gh pr close` command.
+When `checks/running.json` cannot be read, or prune stopped the check but cannot
+remove the record, prune keeps the run, with a note that says what failed, and
+does nothing else to it.
 
 Prune deletes a run in three steps: it retires the code, renames the directory to
 `.deleting-<id>`, which takes the run out of every listing at once, and removes
@@ -2309,7 +2312,10 @@ The loop writes a record at the crash point `check:after` and starts a check at
 `check:before`. While a check runs, its process is in `checks/running.json`; a
 resumed loop stops it as it stops a worker an earlier loop left, before it goes
 on. `kingpin cancel` with no loop running, and `kingpin prune --incomplete`, stop
-it too. A check is stopped by `harness.Stop` at its timeout and when the loop exits,
+it too. When the record cannot be read, or cannot be removed after the stop,
+`cancel` warns and still ends the run; `prune` keeps the run, with a note. A dry
+run says the run would stay only when the record cannot be read. A check is
+stopped by `harness.Stop` at its timeout and when the loop exits,
 and leaves no process behind, with the same grace as a worker; a background
 process the check itself left behind after it exited is not stopped.
 
