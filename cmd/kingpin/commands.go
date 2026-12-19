@@ -587,12 +587,8 @@ func cancelRun(ctx context.Context, dir *run.Dir, warn io.Writer) (said string, 
 			fmt.Fprintf(warn, "kingpin cancel: stopping the %s's worker (pid %d): %v\n", t.Role, t.Proc.PID, err)
 		}
 	}
-	if pid, err := stopLeftCheck(dir); err != nil {
-		if pid == 0 {
-			fmt.Fprintf(warn, "kingpin cancel: %v\n", err)
-		} else {
-			fmt.Fprintf(warn, "kingpin cancel: stopping the .kingpin.yaml check (pid %d) that a loop which died left running: %v\n", pid, err)
-		}
+	if err := stopLeftCheck(dir); err != nil {
+		fmt.Fprintf(warn, "kingpin cancel: %v\n", err)
 	}
 	reason := "canceled by a person"
 	st.Status, st.Reason, st.Ended, st.Waiting, st.ResumeRounds = run.Ended, reason, time.Now(), nil, 0
@@ -620,20 +616,23 @@ func cancelRun(ctx context.Context, dir *run.Dir, warn io.Writer) (said string, 
 
 // stopLeftCheck stops the .kingpin.yaml check that a loop which died left
 // running, which checks/running.json records, as a worker is stopped
-// (harness.StopProc, with the same grace), and then removes the record. pid
-// is the check's, or 0 when none is recorded or the record cannot be read.
-func stopLeftCheck(dir *run.Dir) (pid int, err error) {
+// (harness.StopProc, with the same grace), and then removes the record. Each
+// error names what failed.
+func stopLeftCheck(dir *run.Dir) error {
 	p, err := dir.CheckProc()
 	if err != nil {
-		return 0, fmt.Errorf("reading %s: %w", dir.File("checks", "running.json"), err)
+		return fmt.Errorf("reading %s: %w", dir.File("checks", "running.json"), err)
 	}
 	if p == nil {
-		return 0, nil
+		return nil
 	}
 	if err := harness.StopProc(*p, harness.DefaultStopGrace); err != nil {
-		return p.PID, err
+		return fmt.Errorf("stopping the .kingpin.yaml check (pid %d) that a loop which died left running: %w", p.PID, err)
 	}
-	return p.PID, dir.SetCheckProc(nil)
+	if err := dir.SetCheckProc(nil); err != nil {
+		return fmt.Errorf("stopped the .kingpin.yaml check (pid %d) that a loop which died left running, but cannot remove its record: %w", p.PID, err)
+	}
+	return nil
 }
 
 // waitEnded waits, up to a minute, for a loop to end the run, which stops the

@@ -427,12 +427,15 @@ func TestPruneIncompleteKeepsARunWhoseCheckRecordCannotBeRemoved(t *testing.T) {
 		t.Errorf("prune: exit %d:\n%s", code, out)
 	}
 	for _, want := range []string{
-		"stopping the .kingpin.yaml check (pid " + strconv.Itoa(proc.PID) + ") failed: ",
+		"stopped the .kingpin.yaml check (pid " + strconv.Itoa(proc.PID) + ") that a loop which died left running, but cannot remove its record: ",
 		"running.json",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("prune output lacks %q:\n%s", want, out)
 		}
+	}
+	if strings.Contains(out, "failed") {
+		t.Errorf("prune output says failed:\n%s", out)
 	}
 	if _, err := os.Stat(dir.Path); err != nil {
 		t.Errorf("prune removed the run whose check record cannot be removed: %v", err)

@@ -292,11 +292,8 @@ func (p *pruner) end(r pruneRun) (notes []string, keep bool) {
 			return []string{fmt.Sprintf("stopping the %s's worker (pid %d) failed: %v", t.Role, t.Proc.PID, err)}, true
 		}
 	}
-	if pid, err := stopLeftCheck(r.dir); err != nil {
-		if pid == 0 {
-			return []string{err.Error()}, true
-		}
-		return []string{fmt.Sprintf("stopping the .kingpin.yaml check (pid %d) failed: %v", pid, err)}, true
+	if err := stopLeftCheck(r.dir); err != nil {
+		return []string{err.Error()}, true
 	}
 	switch {
 	case st.Worktree == "":
