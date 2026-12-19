@@ -1231,23 +1231,47 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 	return nil
 }
 
-// rerunFailing asks GitHub to run the failed jobs of the check fix's failing
-// checks again, on the pushed commit, after the lead rejected every failure
-// and committed nothing: a flaky test or an outage passes when it runs again.
-// Checks of one workflow run share one request. It records the request in
-// run.json before it sends it, once per fix turn, with each workflow run's
-// attempt, and sends no request for a run whose attempt is now higher: an
-// earlier loop sent it. note is the line for the fix comment. unsent are the
-// workflow runs whose request was not sent. err is a *Stop when kingpin could
-// not run a check again.
+// rerunFailing runs the check fix's failing checks again on the pushed
+// commit, after the lead rejected every failure and committed nothing: a
+// flaky test or an outage passes when it runs again. A local check of
+// .kingpin.yaml has no GitHub run: its record and log are set aside, so the
+// next checks step finds no record and runs it again. GitHub's checks are
+// asked to run their failed jobs again through GitHub; checks of one workflow
+// run share one request. It records the request in run.json before it sends
+// it, once per fix turn, with each workflow run's attempt, and sends no
+// request for a run whose attempt is now higher: an earlier loop sent it. note
+// is the line for the fix comment. unsent are the workflow runs whose request
+// was not sent. err is a *Stop when kingpin could not run a check again.
 func (l *Loop) rerunFailing(ctx context.Context) (note string, unsent []int64, err error) {
+	var ghChecks, localChecks []review.CheckRun
+	for _, c := range l.st.Failing {
+		if c.Local != nil {
+			localChecks = append(localChecks, c)
+		} else {
+			ghChecks = append(ghChecks, c)
+		}
+	}
+	for _, c := range localChecks {
+		if err := l.Dir.SetCheckAside(l.st.Pushed, c.Local.Name, l.st.Turn.N); err != nil {
+			stop := stopf("setting aside the failed record of %s on %s to run it again: %v", c.Name, short(l.st.Pushed), err)
+			return "kingpin did not run the rejected checks again: " + stop.Error(), nil, stop
+		}
+	}
+	var localNames []string
+	for _, c := range localChecks {
+		localNames = append(localNames, c.Name)
+	}
+	localJoined := strings.Join(localNames, ", ")
+	if len(localChecks) > 0 && len(ghChecks) == 0 {
+		return fmt.Sprintf("kingpin runs %s again on `%s`: the next checks step settles the lead's rejection, and a check that fails again goes back to the lead.", localJoined, short(l.st.Pushed)), nil, nil
+	}
 	if l.st.Rerun == nil || l.st.Rerun.Turn != l.st.Turn.N {
 		var invalid []string
-		records := make([]run.RerunCheck, 0, len(l.st.Failing))
+		records := make([]run.RerunCheck, 0, len(ghChecks))
 		var order []int64
 		namesByRun := map[int64][]string{}
 		seenRun := map[int64]bool{}
-		for _, c := range l.st.Failing {
+		for _, c := range ghChecks {
 			id, ok := github.ActionsRun(c.Link, l.st.Slug)
 			if !ok {
 				invalid = append(invalid, fmt.Sprintf("%s (%s)", c.Name, c.Link))
@@ -1322,8 +1346,12 @@ func (l *Loop) rerunFailing(ctx context.Context) (note string, unsent []int64, e
 	for _, rc := range l.st.Rerun.Checks {
 		allNames = append(allNames, rc.Name)
 	}
-	return fmt.Sprintf("kingpin asked GitHub to run the failed jobs of %s again on `%s`: the next run settles the lead's rejection, and a check that fails again goes back to the lead.",
-		strings.Join(allNames, ", "), short(l.st.Pushed)), nil, nil
+	ghNote := fmt.Sprintf("kingpin asked GitHub to run the failed jobs of %s again on `%s`: the next run settles the lead's rejection, and a check that fails again goes back to the lead.",
+		strings.Join(allNames, ", "), short(l.st.Pushed))
+	if len(localChecks) > 0 {
+		return ghNote + fmt.Sprintf(" kingpin runs %s again itself on the same commit.", localJoined), nil, nil
+	}
+	return ghNote, nil, nil
 }
 
 // afterRerun leaves a check fix that pushed nothing at the checks step, on
@@ -1336,6 +1364,15 @@ func (l *Loop) rerunFailing(ctx context.Context) (note string, unsent []int64, e
 // change: a check that fails again starts another check fix, within
 // --max-check-fixes.
 func (l *Loop) afterRerun(ctx context.Context, requested bool, unsent []int64, stop error) error {
+	var localNames []string
+	hasGH := false
+	for _, c := range l.st.Failing {
+		if c.Local != nil {
+			localNames = append(localNames, c.Name)
+		} else {
+			hasGH = true
+		}
+	}
 	if l.st.Rerun != nil {
 		if len(unsent) > 0 {
 			l.st.Rerun.Checks = slices.DeleteFunc(l.st.Rerun.Checks, func(rc run.RerunCheck) bool {
@@ -1363,7 +1400,16 @@ func (l *Loop) afterRerun(ctx context.Context, requested bool, unsent []int64, s
 				recordedNames = append(recordedNames, rc.Name)
 			}
 		}
-		l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("kingpin asked GitHub to run %s again on %s, whose failures the lead rejected", strings.Join(recordedNames, ", "), short(l.st.Pushed))})
+		var text string
+		switch {
+		case !hasGH:
+			text = fmt.Sprintf("kingpin runs %s again on %s, whose failures the lead rejected", strings.Join(localNames, ", "), short(l.st.Pushed))
+		case len(localNames) == 0:
+			text = fmt.Sprintf("kingpin asked GitHub to run %s again on %s, whose failures the lead rejected", strings.Join(recordedNames, ", "), short(l.st.Pushed))
+		default:
+			text = fmt.Sprintf("kingpin asked GitHub to run %s again, and runs %s again itself, on %s, whose failures the lead rejected", strings.Join(recordedNames, ", "), strings.Join(localNames, ", "), short(l.st.Pushed))
+		}
+		l.event(harness.Event{Kind: KindChecks, Text: text})
 	} else {
 		text := fmt.Sprintf("the lead's fix of the conflict pushed nothing: %s already holds %s of %s, so kingpin asks GitHub about the conflict again", short(l.st.Pushed), short(l.st.Conflict), l.st.Base)
 		if l.st.Local() {

@@ -752,7 +752,7 @@ func checksLine(checks []CheckRun) string {
 		parts = append(parts, "still running: "+strings.Join(pend, ", "))
 	}
 	if len(pass) > 0 {
-		parts = append(parts, fmt.Sprintf("%d passing", len(pass)))
+		parts = append(parts, fmt.Sprintf("%d passing: %s", len(pass), strings.Join(pass, ", ")))
 	}
 	if len(skip) > 0 {
 		parts = append(parts, fmt.Sprintf("%d skipped", len(skip)))

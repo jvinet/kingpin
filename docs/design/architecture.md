@@ -409,7 +409,7 @@ sessions.json   role → harness session ID, and what the session had cost when 
 events.jsonl    every normalized event, and every decision kingpin makes
 turns/<n>/      one turn: its role, prompt.md, reply.md, and the harness's stream as it came
 rounds/<n>/     the checks and any check fixes, findings.json (the commit the review read, the findings the full_reviews rule exempts, the findings a person dismissed, and, after a reopen, what the review covered and which findings are on older code), the review comment, the fix comment; in a run with no pull request, the round's comments under comments/
-checks/<commit>/ <name>.log and <name>.json for each of .kingpin.yaml's checks on that commit; checks/running.json is the check that is running
+checks/<commit>/ <name>.log and <name>.json for each of .kingpin.yaml's checks on that commit, a set-aside rejected check as <name>.t<turn>.json and .log; checks/running.json is the check that is running
 questions/<n>/  the lead's questions (questions.json), the answers kingpin took itself in an unattended run (auto.json), and a person's answers (answers.json)
 inbox/          messages, answers and a cancel request from other kingpin processes
 loop.lock       held by the process running the loop, for as long as it runs; holds its PID
@@ -1957,6 +1957,12 @@ run <checks> again on <commit>, whose failures the lead rejected`, and goes back
 to the checks step on the same commit, in the same round. A request makes no new
 round.
 
+A rejected local check is not sent to GitHub. kingpin renames its record and log
+to `<name>.t<turn>.json` and `<name>.t<turn>.log`, so the next checks step finds
+no record and runs it again. The rename is skipped for a file that is not there,
+so a resumed loop can do it again. A check that fails again goes back to the lead
+within `--max-check-fixes`.
+
 A check fix for a conflict alone that pushes nothing, because the lead named a
 merge already on the branch while GitHub's conflict status lagged, sends no
 request and adds no note to the fix comment. kingpin logs that the pushed commit
@@ -2261,6 +2267,16 @@ without `KINGPIN_RUN` and `KINGPIN_ROLE`. A failure does not stop the next one.
 Each log is `checks/<commit>/<name>.log`. Exit 0 passes; any other exit, a
 signal, or the timeout fails. A check that changes `git status --porcelain`
 fails, and its changes stay in the worktree for the lead's check fix.
+
+The check-fix prompt gives the lead each failing check's command, result, log
+path and the end of its log: at most its last 100 lines, or its last 20,000
+characters when that is less, with control characters made printable. It also
+lists the changes of a check that changed the worktree. The tail is bounded
+because a log can be one line of many megabytes, and the tail goes into a prompt
+and an event. The lead can reject a failure with its evidence and commit
+nothing, and kingpin then runs the rejected local check again on the same commit
+(see [Running a rejected check again](#running-a-rejected-check-again)); a
+person cannot run a failed check again.
 
 A check's record in `checks/<commit>/<name>.json` holds its command, timeout,
 exit, signal, timed_out, duration and changes. A record is

@@ -671,6 +671,7 @@ type CheckRun struct {
 // LocalCheck is how one of kingpin's own checks, from the base branch's
 // .kingpin.yaml, ended on a commit.
 type LocalCheck struct {
+	Name    string   `json:"name"` // the check's name as .kingpin.yaml writes it
 	Command string   `json:"command"`
 	Result  string   `json:"result"` // checkrun.Outcome.Result: "pass", "exit 2", "timed out after 20m0s", …
 	Log     string   `json:"log"`    // the log's path, in the run directory

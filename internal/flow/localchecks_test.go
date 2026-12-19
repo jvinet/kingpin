@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -17,9 +18,11 @@ import (
 	"github.com/jvinet/kingpin/internal/git"
 	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/profile"
 	"github.com/jvinet/kingpin/internal/repoconf"
 	"github.com/jvinet/kingpin/internal/review"
 	"github.com/jvinet/kingpin/internal/run"
+	"github.com/jvinet/kingpin/internal/status"
 )
 
 func setBaseFile(w *world, commit, text string) {
@@ -1119,4 +1122,562 @@ func TestALocalCheckStartsDuringTheSettleWait(t *testing.T) {
 			t.Errorf("local check started %s after the push, want before 50s", start.Sub(pushes[0].Time))
 		}
 	})
+}
+
+func TestTheCheckFixPromptWithoutLocalChecksIsUnchanged(t *testing.T) {
+	w := newWorld(t)
+	d := w.newRun(func(st *run.State) {
+		st.Pushed = sha("pushed")
+		st.Round = 1
+		st.PR = &run.PR{Number: 7, URL: "https://github.com/o/r/pull/7"}
+		st.Failing = []review.CheckRun{{Name: "ci", Bucket: review.BucketFail, Link: "https://github.com/o/r/actions/runs/11/job/1"}}
+	})
+	l, err := newLoop(d, w.state(d), w.deps())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := l.checkFixPrompt()
+	want := "## Step: fix failing checks\n\nThese checks fail on d712851bb7, the commit kingpin pushed to https://github.com/o/r/pull/7:\n\n- ci (fail): https://github.com/o/r/actions/runs/11/job/1\n\nRead each failure from its log (`gh run view <run-id> --log-failed`, or the\nlink), fix it, and commit. A failure can be unrelated to this change, such as a\nflaky test or an outage: then reject it, with your evidence, and commit\nnothing for it. When you commit nothing at all, kingpin runs the failed jobs\nagain on the same commit; when you commit a fix of another failure, the new\ncommit runs every check anyway. Do not run a check again yourself: kingpin\nwould not know of the new run.\n\nMake the narrowest change that fixes each failure. Do not restructure, rename,\nextend or improve anything else.\n\nThen end your turn with `fixed`: one entry for each failing check, by its name.\n\n```json\n{\"status\": \"fixed\", \"fixes\": [\n  {\"item\": \"<check name>\", \"commit\": \"<sha>\", \"note\": \"...\"},\n  {\"item\": \"<check name>\", \"rejected\": \"why, with the evidence\"}]}\n```\n\nYou can still end with `questions`."
+	if got != want {
+		t.Errorf("checkFixPrompt() = %q, want %q", got, want)
+	}
+}
+
+func lastCheckFixPrompt(w *world) string {
+	last := ""
+	for _, p := range w.prompts["lead"] {
+		if strings.Contains(p, "## Step: fix failing checks") {
+			last = p
+		}
+	}
+	return last
+}
+
+func checkAsideTurn(t *testing.T, d *run.Dir, commit, name string) int {
+	t.Helper()
+	ents, err := os.ReadDir(d.File("checks", commit))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[int][2]bool{}
+	for _, e := range ents {
+		rest, ok := strings.CutPrefix(e.Name(), name+".t")
+		if !ok {
+			continue
+		}
+		turnText, ext, ok := strings.Cut(rest, ".")
+		if !ok {
+			continue
+		}
+		n, err := strconv.Atoi(turnText)
+		if err != nil {
+			continue
+		}
+		v := seen[n]
+		switch ext {
+		case "json":
+			v[0] = true
+		case "log":
+			v[1] = true
+		}
+		seen[n] = v
+	}
+	var turns []int
+	for n, v := range seen {
+		if !v[0] || !v[1] {
+			t.Errorf("set-aside %s.t%d is incomplete: json=%v log=%v", name, n, v[0], v[1])
+		}
+		turns = append(turns, n)
+	}
+	if len(turns) != 1 {
+		t.Fatalf("set-aside turns for %s = %v, want exactly one pair", name, turns)
+	}
+	return turns[0]
+}
+
+func TestTheCheckFixPromptQuotesALocalFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make check\n")
+		var logText strings.Builder
+		for i := 1; i <= 150; i++ {
+			switch i {
+			case 149:
+				logText.WriteString("```\n")
+			case 150:
+				logText.WriteString("\x1b[31mboom\n")
+			default:
+				fmt.Fprintf(&logText, "line %d\n", i)
+			}
+		}
+		firstHead := sha("feat: implement X")
+		w.checkOutcome = func(_ context.Context, s checkrun.Spec, head string) (checkrun.Outcome, error) {
+			if head == firstHead {
+				if err := os.WriteFile(s.Log, []byte(logText.String()), 0o600); err != nil {
+					return checkrun.Outcome{}, err
+				}
+				return checkrun.Outcome{Exit: 2, Duration: time.Second}, nil
+			}
+			return checkrun.Outcome{Duration: time.Second}, nil
+		}
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		prompt := lastCheckFixPrompt(w)
+		if prompt == "" {
+			t.Fatal("no check fix prompt")
+		}
+		logPath := d.CheckLog(firstHead, "test")
+		for _, want := range []string{
+			"- test (fail): " + logPath,
+			"### test: exit 2",
+			"```sh\nmake check\n```",
+			"Its log is " + logPath + ". Its last lines (the log is longer: read the file for the rest):",
+			"````text",
+			"line 51\n",
+			"\u241b[31mboom",
+			" You can run a local check's command in the worktree",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("check fix prompt lacks %q:\n%s", want, prompt)
+			}
+		}
+		for _, bad := range []string{"line 50\n", "gh run view", "Do not run a GitHub check"} {
+			if strings.Contains(prompt, bad) {
+				t.Errorf("check fix prompt has %q:\n%s", bad, prompt)
+			}
+		}
+	})
+}
+
+func TestTheCheckFixPromptCutsAOneLineLog(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make check\n")
+		logData := "b" + strings.Repeat("a", 1_000_000)
+		firstHead := sha("feat: implement X")
+		w.checkOutcome = func(_ context.Context, s checkrun.Spec, head string) (checkrun.Outcome, error) {
+			if head == firstHead {
+				if err := os.WriteFile(s.Log, []byte(logData), 0o600); err != nil {
+					return checkrun.Outcome{}, err
+				}
+				return checkrun.Outcome{Exit: 2, Duration: time.Second}, nil
+			}
+			return checkrun.Outcome{Duration: time.Second}, nil
+		}
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		prompt := lastCheckFixPrompt(w)
+		if !strings.Contains(prompt, strings.Repeat("a", 20000)) {
+			t.Error("check fix prompt does not hold a run of 20,000 a's")
+		}
+		if strings.Contains(prompt, "b"+"aaa") {
+			t.Error("check fix prompt holds b followed by a's")
+		}
+		logPath := d.CheckLog(firstHead, "test")
+		marker := "Its log is " + logPath + ". Its last lines (the log is longer: read the file for the rest):\n\n"
+		i := strings.Index(prompt, marker)
+		if i < 0 {
+			t.Fatalf("check fix prompt lacks the log marker:\n%s", prompt)
+		}
+		rest := prompt[i+len(marker):]
+		block, _, ok := strings.Cut(rest, "\n```")
+		if !ok {
+			t.Fatalf("no closing fence after the log marker:\n%s", rest)
+		}
+		if n := strings.Count(block, "a"); n != 20000 {
+			t.Errorf("fenced log block holds %d a's, want 20000", n)
+		}
+		if strings.Contains(block, "b") {
+			t.Error("fenced log block holds b")
+		}
+	})
+}
+
+func TestTheCheckFixPromptNamesTheChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make check\n")
+		firstHead := sha("feat: implement X")
+		w.checkOutcome = func(_ context.Context, _ checkrun.Spec, head string) (checkrun.Outcome, error) {
+			if head == firstHead {
+				return checkrun.Outcome{Exit: 0, Changes: []string{" M a.go"}, Duration: time.Second}, nil
+			}
+			return checkrun.Outcome{Duration: time.Second}, nil
+		}
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		prompt := lastCheckFixPrompt(w)
+		for _, want := range []string{
+			"### test: changed the worktree",
+			"Commit what\nbelongs to the change, and remove the rest:",
+			"```text\n M a.go\n```",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("check fix prompt lacks %q:\n%s", want, prompt)
+			}
+		}
+	})
+}
+
+func TestTheCheckFixPromptInAPRRun(t *testing.T) {
+	firstHead := sha("feat: implement X")
+	actionsLink := "https://github.com/o/r/actions/runs/11/job/1"
+	t.Run("local only fails", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			w.agent.findings = map[int][]review.Finding{1: {}}
+			base, err := w.repo.Resolve(t.Context(), "origin/main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			setBaseFile(w, base, "checks:\n  - name: test\n    run: make check\n")
+			w.gh.checksFor = func(_ string, _ time.Duration) []review.CheckRun {
+				return []review.CheckRun{{Name: "ci", Bucket: review.BucketPass, Link: actionsLink}}
+			}
+			w.checkOutcome = func(_ context.Context, _ checkrun.Spec, head string) (checkrun.Outcome, error) {
+				if head == firstHead {
+					return checkrun.Outcome{Exit: 2, Duration: time.Second}, nil
+				}
+				return checkrun.Outcome{Duration: time.Second}, nil
+			}
+			d := w.newRun(nil)
+			st := mustLoop(t, w, d)
+			if st.Status != run.Ended || !st.Ready {
+				t.Fatalf("run: %s: %s", st.Status, st.Reason)
+			}
+			prompt := lastCheckFixPrompt(w)
+			if !strings.Contains(prompt, "### local/test: exit 2") {
+				t.Errorf("check fix prompt lacks local/test block:\n%s", prompt)
+			}
+			if strings.Contains(prompt, "gh run view") {
+				t.Errorf("check fix prompt names gh run view:\n%s", prompt)
+			}
+		})
+	})
+	t.Run("both fail", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			w.agent.findings = map[int][]review.Finding{1: {}}
+			base, err := w.repo.Resolve(t.Context(), "origin/main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			setBaseFile(w, base, "checks:\n  - name: test\n    run: make check\n")
+			w.gh.checksFor = func(head string, _ time.Duration) []review.CheckRun {
+				if head == firstHead {
+					return []review.CheckRun{{Name: "ci", Bucket: review.BucketFail, Link: actionsLink}}
+				}
+				return []review.CheckRun{{Name: "ci", Bucket: review.BucketPass, Link: actionsLink}}
+			}
+			w.checkOutcome = func(_ context.Context, _ checkrun.Spec, head string) (checkrun.Outcome, error) {
+				if head == firstHead {
+					return checkrun.Outcome{Exit: 2, Duration: time.Second}, nil
+				}
+				return checkrun.Outcome{Duration: time.Second}, nil
+			}
+			d := w.newRun(nil)
+			st := mustLoop(t, w, d)
+			if st.Status != run.Ended || !st.Ready {
+				t.Fatalf("run: %s: %s", st.Status, st.Reason)
+			}
+			prompt := lastCheckFixPrompt(w)
+			for _, want := range []string{
+				"Read each GitHub check's failure from its log",
+				" Do not run a GitHub check again yourself",
+				"### local/test: exit 2",
+			} {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("check fix prompt lacks %q:\n%s", want, prompt)
+				}
+			}
+		})
+	})
+}
+
+func TestARejectedLocalCheckRunsAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make check\n")
+		calls := 0
+		w.checkOutcome = func(_ context.Context, _ checkrun.Spec, _ string) (checkrun.Outcome, error) {
+			w.mu.Lock()
+			calls++
+			n := calls
+			w.mu.Unlock()
+			if n == 1 {
+				return checkrun.Outcome{Exit: 2, Duration: time.Second}, nil
+			}
+			return checkrun.Outcome{Duration: time.Second}, nil
+		}
+		rejectCheckFixes(w)
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		commit := st.Pushed
+		callsMade := checkCallsOf(w)
+		if len(callsMade) != 2 || callsMade[0].Command != "make check" || callsMade[1].Command != "make check" ||
+			callsMade[0].Head != commit || callsMade[1].Head != commit {
+			t.Fatalf("checkCalls = %+v, want make check twice on %s", callsMade, commit)
+		}
+		n := checkAsideTurn(t, d, commit, "test")
+		if n <= 0 {
+			t.Errorf("set-aside turn = %d, want the check-fix turn", n)
+		}
+		rec, err := d.ReadCheckRecord(commit, "test")
+		if err != nil || rec == nil || rec.Exit != 0 {
+			t.Errorf("test.json = %+v, %v; want Exit 0", rec, err)
+		}
+		wantEvent := fmt.Sprintf("kingpin runs test again on %s, whose failures the lead rejected", short(commit))
+		if !hasEvent(t, d, KindChecks, wantEvent) {
+			t.Errorf("no KindChecks event %q: %+v", wantEvent, eventsOf(t, d, KindChecks))
+		}
+		found := false
+		for _, body := range branchComments(t, d) {
+			if strings.Contains(body, "kingpin runs test again on") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no fix comment holds kingpin runs test again on: %v", branchComments(t, d))
+		}
+	})
+}
+
+func TestARejectedLocalAndGitHubCheckRunAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "origin/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make check\n")
+		oldLink := "https://github.com/o/r/actions/runs/11/job/1"
+		newLink := "https://github.com/o/r/actions/runs/11/job/2"
+		w.gh.checksFor = func(_ string, _ time.Duration) []review.CheckRun {
+			a, _ := w.gh.RunAttempt(context.Background(), 11)
+			if a > 1 {
+				return []review.CheckRun{{Name: "ci", Bucket: review.BucketPass, Link: newLink}}
+			}
+			return []review.CheckRun{{Name: "ci", Bucket: review.BucketFail, Link: oldLink}}
+		}
+		calls := 0
+		w.checkOutcome = func(_ context.Context, _ checkrun.Spec, _ string) (checkrun.Outcome, error) {
+			w.mu.Lock()
+			calls++
+			n := calls
+			w.mu.Unlock()
+			if n == 1 {
+				return checkrun.Outcome{Exit: 2, Duration: time.Second}, nil
+			}
+			return checkrun.Outcome{Duration: time.Second}, nil
+		}
+		rejectCheckFixes(w)
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		if calls := w.gh.rerunCalls(); !slices.Equal(calls, []int64{11}) {
+			t.Errorf("rerunCalls = %v, want [11]", calls)
+		}
+		checkAsideTurn(t, d, st.Pushed, "test")
+		wantEvent := fmt.Sprintf("kingpin asked GitHub to run ci again, and runs local/test again itself, on %s, whose failures the lead rejected", short(st.Pushed))
+		if !hasEvent(t, d, KindChecks, wantEvent) {
+			t.Errorf("no KindChecks event %q: %+v", wantEvent, eventsOf(t, d, KindChecks))
+		}
+	})
+}
+
+func TestKillAtEveryPointWhenALocalCheckIsRejected(t *testing.T) {
+	setup := func(w *world) *run.Dir {
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(context.Background(), "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make check\n")
+		calls := 0
+		w.checkOutcome = func(_ context.Context, _ checkrun.Spec, _ string) (checkrun.Outcome, error) {
+			w.mu.Lock()
+			calls++
+			n := calls
+			w.mu.Unlock()
+			if n == 1 {
+				return checkrun.Outcome{Exit: 2, Duration: time.Second}, nil
+			}
+			return checkrun.Outcome{Duration: time.Second}, nil
+		}
+		w.agent.override = func(role, prompt string) (string, bool, bool) {
+			if role != profile.Lead {
+				return "", false, false
+			}
+			if !strings.Contains(prompt, "## Step: fix failing checks") && !strings.Contains(prompt, "fix the failing checks") {
+				return "", false, false
+			}
+			return reply("A flaky test.", status.FixedStatus{Status: "fixed", Fixes: []status.Fix{{Item: "test", Rejected: "a flaky test: it passes on main"}}}), false, true
+		}
+		return w.newRun(func(st *run.State) { localRun(st) })
+	}
+	var baseline *world
+	var baselineRound, baselineSeq int
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d := setup(w)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("baseline: %s: %s", st.Status, st.Reason)
+		}
+		baseline, baselineRound, baselineSeq = w, st.Round, st.CheckFixSeq
+	})
+	if t.Failed() {
+		return
+	}
+	t.Logf("%d crash points: %s", len(baseline.points), strings.Join(baseline.points, " "))
+	for k := 1; k <= len(baseline.points); k++ {
+		point := baseline.points[k-1]
+		t.Run(fmt.Sprintf("%02d-%s", k, point), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				d := setup(w)
+				w.crashAt = k
+				crashed, err := w.loop(t.Context(), d)
+				if crashed == "" {
+					t.Fatalf("no crash at point %d (err %v)", k, err)
+				}
+				w.crashAt = 0
+				st := mustLoop(t, w, d)
+				if st.Status != run.Ended || !st.Ready {
+					t.Fatalf("after a crash at %s: %s: %s", crashed, st.Status, st.Reason)
+				}
+				if st.Round != baselineRound || st.CheckFixSeq != baselineSeq {
+					t.Errorf("after a crash at %s: round %d check fixes %d; baseline round %d check fixes %d", crashed, st.Round, st.CheckFixSeq, baselineRound, baselineSeq)
+				}
+				commit := st.Pushed
+				calls := checkCallsOf(w)
+				if len(calls) != 2 {
+					t.Fatalf("after a crash at %s: %d checks ran, want 2: %+v", crashed, len(calls), calls)
+				}
+				for _, c := range calls {
+					if c.Command != "make check" || c.Head != commit {
+						t.Errorf("after a crash at %s: check call = %+v, want make check on %s", crashed, c, commit)
+					}
+				}
+				checkAsideTurn(t, d, commit, "test")
+				rec, err := d.ReadCheckRecord(commit, "test")
+				if err != nil || rec == nil || rec.Exit != 0 {
+					t.Errorf("after a crash at %s: test.json = %+v, %v; want Exit 0", crashed, rec, err)
+				}
+			})
+		})
+	}
+}
+
+func TestTheReviewerSeesLocalChecks(t *testing.T) {
+	t.Run("no pull request", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			w.noGH = true
+			w.agent.findings = map[int][]review.Finding{1: {}}
+			base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n  - name: lint\n    run: make lint\n")
+			d := w.newRun(func(st *run.State) { localRun(st) })
+			st := mustLoop(t, w, d)
+			if st.Status != run.Ended || !st.Ready {
+				t.Fatalf("run: %s: %s", st.Status, st.Reason)
+			}
+			prompt := w.prompts["reviewer"][0]
+			line := grepLine(prompt, "The checks on "+short(st.Reviewed)+":")
+			for _, want := range []string{"test", "lint"} {
+				if !strings.Contains(line, want) {
+					t.Errorf("reviewer checks line %q lacks %q", line, want)
+				}
+			}
+		})
+	})
+	t.Run("pull request", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			w.agent.findings = map[int][]review.Finding{1: {}}
+			base, err := w.repo.Resolve(t.Context(), "origin/main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n")
+			w.gh.checksFor = func(_ string, _ time.Duration) []review.CheckRun {
+				return []review.CheckRun{{Name: "ci", Bucket: review.BucketPass, Link: "https://github.com/o/r/actions/runs/11/job/1"}}
+			}
+			d := w.newRun(nil)
+			st := mustLoop(t, w, d)
+			if st.Status != run.Ended || !st.Ready {
+				t.Fatalf("run: %s: %s", st.Status, st.Reason)
+			}
+			prompt := w.prompts["reviewer"][0]
+			line := grepLine(prompt, "The checks on "+short(st.Reviewed)+":")
+			for _, want := range []string{"local/test", "ci"} {
+				if !strings.Contains(line, want) {
+					t.Errorf("reviewer checks line %q lacks %q", line, want)
+				}
+			}
+		})
+	})
+}
+
+func TestFence(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		text  string
+		ticks int
+	}{
+		{"plain text", "hello", 3},
+		{"three backticks", "a\n```\nb", 4},
+		{"five backticks", "x" + strings.Repeat("`", 5) + "y", 6},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := strings.Repeat("`", c.ticks)
+			want := f + "text\n" + c.text + "\n" + f
+			if got := fence("text", c.text); got != want {
+				t.Errorf("fence = %q, want %q", got, want)
+			}
+		})
+	}
 }

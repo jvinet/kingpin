@@ -2,6 +2,7 @@ package run
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -76,6 +77,21 @@ func (d *Dir) CheckProc() (*harness.Proc, error) {
 		return nil, err
 	}
 	return &p, nil
+}
+
+// SetCheckAside renames a check's record and log on commit to
+// <name>.t<turn>.json and <name>.t<turn>.log, so the next checks step finds no
+// record and runs the check again. A file that is not there is skipped, so a
+// resumed loop can call it again.
+func (d *Dir) SetCheckAside(commit, name string, turn int) error {
+	for _, ext := range []string{".json", ".log"} {
+		from := d.File("checks", commit, name+ext)
+		to := d.File("checks", commit, fmt.Sprintf("%s.t%d%s", name, turn, ext))
+		if err := os.Rename(from, to); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // SetCheckProc records the process of the check that is running, or removes

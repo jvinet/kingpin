@@ -250,6 +250,7 @@ func (l *Loop) localResult(c repoconf.Check, timeout time.Duration, out checkrun
 		Name:   l.localName(c.Name),
 		Bucket: bucket,
 		Local: &review.LocalCheck{
+			Name:    c.Name,
 			Command: c.Run,
 			Result:  out.Result(timeout),
 			Log:     logPath,

@@ -399,6 +399,15 @@ Exit 0 passes; any other exit, a signal or the timeout fails. A check that
 changes `git status --porcelain` fails, and its changes are left in the worktree
 for the lead's check fix.
 
+The check fix gives the lead each failing check's command, its result, its log
+path and the log's last 100 lines (or its last 20,000 characters, when that is
+less), with control characters made printable, and the changes for a check that
+changed the worktree.
+
+The lead can reject a failure with its evidence and commit nothing; kingpin then
+runs the rejected check again on the same commit. A person cannot run a failed
+check again.
+
 An outcome recorded for the same commit, command and timeout is not run again; a
 check cut short runs again. A failure goes to the lead's check fix before any
 review, and the verdict needs every check to pass.
