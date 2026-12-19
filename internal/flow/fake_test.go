@@ -73,6 +73,12 @@ type fakeRepo struct {
 	files   map[string]string
 	fileAts []string
 	fileErr error
+	// kinds maps "ref:path" to a kind other than a file, which EntryAt
+	// answers with ""; entryAts records each EntryAt call as "ref:path";
+	// entryErr makes EntryAt fail.
+	kinds    map[string]git.EntryKind
+	entryAts []string
+	entryErr error
 	// onFileAt, when set, is called with the number of each FileAt call
 	// (from 1) before FileAt answers, outside the lock; a test cancels the
 	// loop's context there, as a SIGTERM during the git call would.
@@ -406,6 +412,28 @@ func (r *fakeRepo) FileAt(ctx context.Context, ref, path string) (string, error)
 		return "", r.fileErr
 	}
 	return r.files[ref+":"+path], nil
+}
+
+// EntryAt answers from the test's kinds and files maps, or EntryNone when it
+// has no entry.
+func (r *fakeRepo) EntryAt(ctx context.Context, ref, path string) (git.EntryKind, string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entryAts = append(r.entryAts, ref+":"+path)
+	if err := ctx.Err(); err != nil {
+		return git.EntryNone, "", err
+	}
+	if r.entryErr != nil {
+		return git.EntryNone, "", r.entryErr
+	}
+	key := ref + ":" + path
+	if kind, ok := r.kinds[key]; ok {
+		return kind, "", nil
+	}
+	if content, ok := r.files[key]; ok {
+		return git.EntryFile, content, nil
+	}
+	return git.EntryNone, "", nil
 }
 
 // holdsLocked reports whether commit at's history holds commit a.

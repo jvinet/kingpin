@@ -130,6 +130,9 @@ type Git interface {
 	// FileAt returns path's content as ref has it, and "" when ref has no
 	// file at path.
 	FileAt(ctx context.Context, ref, path string) (string, error)
+	// EntryAt returns what ref has at path: its kind, and its content when
+	// it is a regular file.
+	EntryAt(ctx context.Context, ref, path string) (git.EntryKind, string, error)
 	// Change returns what the branch's own commits changed from commit from to commit to.
 	Change(ctx context.Context, from, to string) (git.Change, error)
 	// MergeTree merges head into base without touching a checkout and returns
