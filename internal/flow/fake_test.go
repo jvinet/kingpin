@@ -39,6 +39,7 @@ type fakeRepo struct {
 	commits   []git.Commit
 	dirty     string
 	statusErr error // when set, Status fails
+	headErr   error // when set, Head fails
 	branch    string
 	remote    map[string]string
 	pushedAt  map[string]time.Time
@@ -641,6 +642,9 @@ func (r *fakeRepo) UpdateRef(_ context.Context, ref, newSHA, oldSHA string) erro
 func (r *fakeRepo) Head(context.Context) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.headErr != nil {
+		return "", r.headErr
+	}
 	return r.headLocked(), nil
 }
 
@@ -765,8 +769,9 @@ type fakeGH struct {
 	files     []review.File
 	fileCalls int
 	// checksFor gives the checks on a commit, given how long ago it was
-	// pushed; nil means none.
+	// pushed; nil means none. checksErr makes Checks fail when set.
 	checksFor func(sha string, since time.Duration) []review.CheckRun
+	checksErr error
 	// attempts is each workflow run's attempt, by its ID; a run not in it is
 	// at attempt 1. A request that succeeds adds 1.
 	attempts map[int64]int
@@ -930,6 +935,11 @@ func (g *fakeGH) Comment(_ context.Context, n int, body string) (github.Comment,
 
 func (g *fakeGH) Checks(_ context.Context, n int) ([]review.CheckRun, error) {
 	g.mu.Lock()
+	if g.checksErr != nil {
+		err := g.checksErr
+		g.mu.Unlock()
+		return nil, err
+	}
 	var branch string
 	for _, p := range g.prs {
 		if p.Number == n {
