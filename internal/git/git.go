@@ -415,9 +415,6 @@ func (r Repo) Messages(ctx context.Context, from, to string) ([]Message, error) 
 	}
 	var msgs []Message
 	for _, rec := range strings.Split(out, "\x1e") {
-		if strings.TrimSpace(rec) == "" {
-			continue
-		}
 		parts := strings.Split(rec, "\x00")
 		if len(parts) != 3 {
 			continue
