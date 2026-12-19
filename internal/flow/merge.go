@@ -181,7 +181,7 @@ func (l *Loop) mergeLocal(ctx context.Context) (string, error) {
 	}
 	if at != st.Reviewed {
 		return "", fmt.Errorf("the branch %s is at %s, and round %d's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then %s",
-			st.Branch, short(at), st.Round, short(st.Reviewed), localBranchBack(st))
+			st.Branch, short(at), st.Round, short(st.Reviewed), localBranchBack(ctx, g, st))
 	}
 	tree, clean, err := g.MergeTree(ctx, base, st.Reviewed)
 	if err != nil {

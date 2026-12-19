@@ -423,16 +423,24 @@ func (l *Loop) localReopenable(ctx context.Context) error {
 	}
 	if at != st.Reviewed {
 		return fmt.Errorf("the branch %s is at %s, and round %d's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then %s",
-			st.Branch, short(at), st.Round, short(st.Reviewed), localBranchBack(st))
+			st.Branch, short(at), st.Round, short(st.Reviewed), localBranchBack(ctx, g, st))
 	}
 	return nil
 }
 
 // localBranchBack returns the advice that puts a local run's branch back at
-// the commit its review read.
-func localBranchBack(st *run.State) string {
-	if _, err := os.Stat(st.Worktree); err == nil {
-		return fmt.Sprintf("git -C %s reset --keep %s puts it back", st.Worktree, st.Reviewed)
+// the commit its review read: git reset --keep in the worktree that has the
+// branch checked out, the primary checkout included, so that worktree's files
+// follow and its uncommitted changes stay; otherwise git branch -f, which git
+// refuses while a worktree has the branch, so it never moves another branch.
+// A failure to list the worktrees gives git branch -f too.
+func localBranchBack(ctx context.Context, g Git, st *run.State) string {
+	if wts, err := g.Worktrees(ctx); err == nil {
+		for _, w := range wts {
+			if w.Branch == st.Branch {
+				return fmt.Sprintf("git -C %s reset --keep %s puts it back", w.Path, st.Reviewed)
+			}
+		}
 	}
 	return fmt.Sprintf("git branch -f %s %s puts it back", st.Branch, st.Reviewed)
 }

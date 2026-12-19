@@ -459,6 +459,48 @@ func TestTheViewRefusesToMergeALocalRunWhoseReviewedCommitIsGone(t *testing.T) {
 	}
 }
 
+// A local run whose moved branch is not checked out in its old worktree is
+// refused with the command that moves only that branch, leaving the worktree's
+// newer branch and files alone.
+func TestTheViewRefusesToMergeALocalRunWhoseOldPathHoldsAnotherBranch(t *testing.T) {
+	e := newEnv(t)
+	dir, st := localShipToReady(t, e)
+	oldMain := sh(t, e.primary, "git", "rev-parse", "refs/heads/main")
+	sh(t, e.primary, "git", "worktree", "add", "-b", "kingpin/newer", st.Worktree, "main")
+	if err := os.WriteFile(filepath.Join(st.Worktree, "newer.txt"), []byte("newer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, st.Worktree, "git", "add", "newer.txt")
+	sh(t, st.Worktree, "git", "commit", "--quiet", "-m", "newer")
+	newerHead := sh(t, st.Worktree, "git", "rev-parse", "HEAD")
+	child := sh(t, e.primary, "git", "commit-tree", st.Reviewed+"^{tree}", "-p", st.Reviewed, "-m", "moved")
+	sh(t, e.primary, "git", "branch", "-f", st.Branch, child)
+	fg, lock := openBranchForeground(t, dir)
+	defer lock.Release()
+	_, err := fg.merge()
+	hint := "git branch -f " + st.Branch + " " + st.Reviewed + " puts it back"
+	wantEnd := "Keep what differs on a branch of its own, then " + hint
+	if err == nil || !strings.HasSuffix(err.Error(), wantEnd) {
+		t.Fatalf("merge error = %v; want suffix %q", err, wantEnd)
+	}
+	if strings.Contains(err.Error(), "reset --keep") {
+		t.Errorf("merge error = %q; want no reset --keep", err)
+	}
+	sh(t, e.primary, "git", "branch", "-f", st.Branch, st.Reviewed)
+	if got := sh(t, e.primary, "git", "rev-parse", "refs/heads/"+st.Branch); got != st.Reviewed {
+		t.Errorf("refs/heads/%s = %q; want %q", st.Branch, got, st.Reviewed)
+	}
+	if got := sh(t, e.primary, "git", "rev-parse", "refs/heads/kingpin/newer"); got != newerHead {
+		t.Errorf("refs/heads/kingpin/newer = %q; want %q", got, newerHead)
+	}
+	if b, err := os.ReadFile(filepath.Join(st.Worktree, "newer.txt")); err != nil || string(b) != "newer\n" {
+		t.Errorf("newer.txt = %q, %v; want newer", b, err)
+	}
+	if got := sh(t, e.primary, "git", "rev-parse", "refs/heads/main"); got != oldMain {
+		t.Errorf("refs/heads/main moved from %s to %s", oldMain, got)
+	}
+}
+
 // worktreePathForBranch reads git worktree list --porcelain and returns the
 // path of the worktree that has branch checked out.
 func worktreePathForBranch(t *testing.T, dir, branch string) string {

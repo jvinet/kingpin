@@ -174,14 +174,50 @@ func TestMergeALocalRunRefuses(t *testing.T) {
 		},
 		{
 			name: "branch moved, worktree kept",
-			mod: func(t *testing.T, w *world, _ *run.State) {
+			mod: func(_ *testing.T, w *world, _ *run.State) {
+				w.repo.mu.Lock()
 				w.repo.branchAt = movedBranch
+				w.repo.worktrees = []git.Worktree{{Path: "/x/r", Branch: "main"}, {Path: w.wt, Branch: "kingpin/1-do-x"}}
+				w.repo.mu.Unlock()
+			},
+			wantErr: fmt.Sprintf("the branch %s is at %s, and round 2's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then git -C <wt> reset --keep %s puts it back",
+				branch, short(movedBranch), short(reviewed), reviewed),
+		},
+		{
+			name: "branch moved, checked out in the primary",
+			mod: func(_ *testing.T, w *world, _ *run.State) {
+				w.repo.mu.Lock()
+				w.repo.branchAt = movedBranch
+				w.repo.worktrees = []git.Worktree{{Path: "/x/r", Branch: "kingpin/1-do-x"}}
+				w.repo.mu.Unlock()
+			},
+			wantErr: fmt.Sprintf("the branch %s is at %s, and round 2's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then git -C /x/r reset --keep %s puts it back",
+				branch, short(movedBranch), short(reviewed), reviewed),
+		},
+		{
+			name: "branch moved, its old path holds another branch",
+			mod: func(t *testing.T, w *world, _ *run.State) {
+				w.repo.mu.Lock()
+				w.repo.branchAt = movedBranch
+				w.repo.worktrees = []git.Worktree{{Path: "/x/r", Branch: "main"}, {Path: w.wt, Branch: "kingpin/newer"}}
+				w.repo.mu.Unlock()
 				if err := os.MkdirAll(w.wt, 0o700); err != nil {
 					t.Fatal(err)
 				}
 			},
-			wantErr: fmt.Sprintf("the branch %s is at %s, and round 2's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then git -C <wt> reset --keep %s puts it back",
-				branch, short(movedBranch), short(reviewed), reviewed),
+			wantErr: fmt.Sprintf("the branch %s is at %s, and round 2's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then git branch -f %s %s puts it back",
+				branch, short(movedBranch), short(reviewed), branch, reviewed),
+		},
+		{
+			name: "branch moved, worktrees cannot be listed",
+			mod: func(_ *testing.T, w *world, _ *run.State) {
+				w.repo.mu.Lock()
+				w.repo.branchAt = movedBranch
+				w.repo.worktreesErr = errors.New("worktrees boom")
+				w.repo.mu.Unlock()
+			},
+			wantErr: fmt.Sprintf("the branch %s is at %s, and round 2's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then git branch -f %s %s puts it back",
+				branch, short(movedBranch), short(reviewed), branch, reviewed),
 		},
 		{
 			name:       "branch gone",

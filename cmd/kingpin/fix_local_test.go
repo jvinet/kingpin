@@ -168,6 +168,57 @@ func TestResumeFixRefusesAMovedLocalBranch(t *testing.T) {
 	}
 }
 
+// A local run whose branch moved while checked out in the primary checkout is
+// refused with git reset --keep in the primary, which puts the branch back
+// while another branch keeps the tweak.
+func TestResumeFixRefusesALocalBranchMovedInThePrimary(t *testing.T) {
+	e := newEnv(t)
+	t.Setenv("FAKE_LOW", "1")
+	sh(t, e.primary, "git", "remote", "remove", "origin")
+	dir, st := shipLocalFixRun(t, e)
+	readyCommit := st.Reviewed
+	branch := st.Branch
+	sh(t, e.primary, "git", "checkout", "--quiet", branch)
+	if err := os.WriteFile(filepath.Join(e.primary, "tweak.txt"), []byte("tweak\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, e.primary, "git", "add", "tweak.txt")
+	sh(t, e.primary, "git", "commit", "--quiet", "-m", "tweak")
+	tweak := sh(t, e.primary, "git", "rev-parse", "HEAD")
+	primaryPath := worktreePathForBranch(t, e.primary, branch)
+	if primaryPath == "" {
+		t.Fatalf("git worktree list names no worktree for branch %s", branch)
+	}
+	before, err := os.ReadFile(dir.File("run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "resume", "--run", st.Code, "--fix", "low")
+	wantHint := "git -C " + primaryPath + " reset --keep " + readyCommit + " puts it back"
+	if code != 1 || !strings.Contains(out, wantHint) || strings.Contains(out, "git branch -f ") {
+		t.Errorf("resume --fix low: exit %d:\n%s; want exit 1 naming %q and no git branch -f", code, out, wantHint)
+	}
+	checkLocalOutput(t, out)
+	after, err := os.ReadFile(dir.File("run.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Errorf("run.json changed:\n%s\nwas\n%s", after, before)
+	}
+	sh(t, e.primary, "git", "branch", "keep-tweak")
+	sh(t, e.primary, "git", "-C", primaryPath, "reset", "--keep", readyCommit)
+	if got := sh(t, e.primary, "git", "rev-parse", "refs/heads/"+branch); got != readyCommit {
+		t.Errorf("refs/heads/%s = %q; want %q", branch, got, readyCommit)
+	}
+	if got := sh(t, e.primary, "git", "rev-parse", "refs/heads/keep-tweak"); got != tweak {
+		t.Errorf("refs/heads/keep-tweak = %q; want %q", got, tweak)
+	}
+	if got := sh(t, e.primary, "git", "symbolic-ref", "--short", "HEAD"); got != branch {
+		t.Errorf("primary checkout is on %q; want %q", got, branch)
+	}
+}
+
 // A local run whose branch is gone is refused with the command that puts it
 // back, and the same resume then reopens the run.
 func TestResumeFixRefusesAGoneLocalBranch(t *testing.T) {

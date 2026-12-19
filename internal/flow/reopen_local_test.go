@@ -11,6 +11,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/jvinet/kingpin/internal/git"
 	"github.com/jvinet/kingpin/internal/review"
 	"github.com/jvinet/kingpin/internal/run"
 )
@@ -193,7 +194,10 @@ func TestReopenALocalRunRefuses(t *testing.T) {
 		{
 			name: "branch moved, worktree kept",
 			mod: func(t *testing.T, w *world, _ *run.Dir, _ *run.State, _ *Deps) {
+				w.repo.mu.Lock()
 				w.repo.branchAt = moved
+				w.repo.worktrees = []git.Worktree{{Path: "/x/r", Branch: "main"}, {Path: w.wt, Branch: "kingpin/1-do-x"}}
+				w.repo.mu.Unlock()
 				if err := os.MkdirAll(w.wt, 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -201,6 +205,43 @@ func TestReopenALocalRunRefuses(t *testing.T) {
 			wantErr: fmt.Sprintf("the branch kingpin/1-do-x is at %s, and round 2's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then git -C <wt> reset --keep %s puts it back",
 				short(moved), short(sha("fix: round 1")), sha("fix: round 1")),
 			kept: true,
+		},
+		{
+			name: "branch moved, checked out in the primary",
+			mod: func(_ *testing.T, w *world, _ *run.Dir, _ *run.State, _ *Deps) {
+				w.repo.mu.Lock()
+				w.repo.branchAt = moved
+				w.repo.worktrees = []git.Worktree{{Path: "/x/r", Branch: "kingpin/1-do-x"}}
+				w.repo.mu.Unlock()
+			},
+			wantErr: fmt.Sprintf("the branch kingpin/1-do-x is at %s, and round 2's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then git -C /x/r reset --keep %s puts it back",
+				short(moved), short(sha("fix: round 1")), sha("fix: round 1")),
+		},
+		{
+			name: "branch moved, its old path holds another branch",
+			mod: func(t *testing.T, w *world, _ *run.Dir, _ *run.State, _ *Deps) {
+				w.repo.mu.Lock()
+				w.repo.branchAt = moved
+				w.repo.worktrees = []git.Worktree{{Path: "/x/r", Branch: "main"}, {Path: w.wt, Branch: "kingpin/newer"}}
+				w.repo.mu.Unlock()
+				if err := os.MkdirAll(w.wt, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantErr: fmt.Sprintf("the branch kingpin/1-do-x is at %s, and round 2's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then git branch -f kingpin/1-do-x %s puts it back",
+				short(moved), short(sha("fix: round 1")), sha("fix: round 1")),
+			kept: true,
+		},
+		{
+			name: "branch moved, worktrees cannot be listed",
+			mod: func(_ *testing.T, w *world, _ *run.Dir, _ *run.State, _ *Deps) {
+				w.repo.mu.Lock()
+				w.repo.branchAt = moved
+				w.repo.worktreesErr = errors.New("worktrees boom")
+				w.repo.mu.Unlock()
+			},
+			wantErr: fmt.Sprintf("the branch kingpin/1-do-x is at %s, and round 2's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then git branch -f kingpin/1-do-x %s puts it back",
+				short(moved), short(sha("fix: round 1")), sha("fix: round 1")),
 		},
 		{
 			name: "branch gone",

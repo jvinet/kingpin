@@ -1062,10 +1062,12 @@ in the repository, since a fix starts from it; the base does not already hold
 the reviewed commit, or the run is merged and there is nothing to fix; and the
 run's branch is there and still at the reviewed commit. The refusals give the
 command that puts the branch back: `git branch <branch> <Reviewed>` when it is
-gone, and, once what differs is kept on a branch of its own,
-`git branch -f <branch> <Reviewed>` when it moved, or
-`git -C <worktree> reset --keep <Reviewed>` when the worktree the run's end kept
-has it checked out. The conflict comes from `git merge-tree` against the local
+gone; when it moved, `git -C <path> reset --keep <Reviewed>` in the worktree
+that `git worktree list` shows with the branch checked out, the primary
+checkout included, once what differs is kept on a branch of its own; otherwise
+`git branch -f <branch> <Reviewed>`, which git refuses while a worktree has the
+branch, and is also what kingpin gives when it cannot list the worktrees. The
+conflict comes from `git merge-tree` against the local
 base. The worktree is made again on the branch, and the event reads
 `made the worktree <path> again, on its branch <branch> at <sha>`.
 
