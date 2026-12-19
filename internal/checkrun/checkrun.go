@@ -31,6 +31,15 @@ type Spec struct {
 	Started func(harness.Proc)
 }
 
+// grace is how long a stopped check has between SIGTERM and SIGKILL:
+// s.Grace, or harness.DefaultStopGrace when it is zero.
+func (s Spec) grace() time.Duration {
+	if s.Grace == 0 {
+		return harness.DefaultStopGrace
+	}
+	return s.Grace
+}
+
 // Outcome is how a check that ran to its end, or to its timeout, ended.
 type Outcome struct {
 	Exit     int           `json:"exit"`             // its exit status; -1 when a signal ended it
@@ -87,6 +96,7 @@ func Run(ctx context.Context, s Spec) (Outcome, error) {
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Env = checkEnv()
+	// cmd.Stdin stays nil, so the check reads /dev/null: it runs with no person at it.
 
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
@@ -98,10 +108,7 @@ func Run(ctx context.Context, s Spec) (Outcome, error) {
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 
-	grace := s.Grace
-	if grace == 0 {
-		grace = harness.DefaultStopGrace
-	}
+	grace := s.grace()
 	timedOut := false
 	timer := time.NewTimer(s.Timeout)
 	defer timer.Stop()

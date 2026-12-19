@@ -639,3 +639,43 @@ func TestRunFailsWhenGitStatusFailsAfterTheCheck(t *testing.T) {
 		t.Fatalf("Run error = %v, want an error containing git status in ... after the check", err)
 	}
 }
+
+func TestACheckReadsDevNull(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("x\n")); err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() {
+		os.Stdin = old
+		r.Close()
+		w.Close()
+	})
+	dir := repo(t)
+	logPath := filepath.Join(t.TempDir(), "check.log")
+	out, err := Run(context.Background(), Spec{
+		Command: "if read line; then exit 3; fi",
+		Dir:     dir,
+		Timeout: time.Minute,
+		Log:     logPath,
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if out.Exit != 0 {
+		t.Errorf("Exit = %d, want 0: read got EOF from /dev/null", out.Exit)
+	}
+}
+
+func TestSpecGrace(t *testing.T) {
+	if got := (Spec{}).grace(); got != harness.DefaultStopGrace {
+		t.Errorf("Spec{}.grace() = %s, want %s", got, harness.DefaultStopGrace)
+	}
+	if got := (Spec{Grace: 5 * time.Second}).grace(); got != 5*time.Second {
+		t.Errorf("Spec{Grace: 5s}.grace() = %s, want 5s", got)
+	}
+}
