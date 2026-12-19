@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -333,5 +335,133 @@ func TestPruneBranchRunNote(t *testing.T) {
 	code, out = kingpin(t, "prune", "--older-than", "1w")
 	if code != 0 || !strings.Contains(out, want) || strings.Contains(out, "kingpin/y stays on origin") {
 		t.Errorf("prune: exit %d:\n%s\nwant %q and no note for the merged run", code, out, want)
+	}
+}
+
+func TestPruneIncompleteStopsTheCheckADeadLoopLeft(t *testing.T) {
+	p := newPruneEnv(t)
+	e := p.env
+	dir, _ := stoppedShipRun(t, e, "r-check", "kingpin/check")
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.add(st, 2*week)
+	proc := leftoverCheck(t)
+	if err := dir.SetCheckProc(&proc); err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "prune", "--older-than", "7d", "--incomplete", "--dry-run")
+	want := "the .kingpin.yaml check (pid " + strconv.Itoa(proc.PID) + "), which a loop that died left running, would be stopped"
+	if code != 0 || !strings.Contains(out, want) {
+		t.Errorf("dry run: exit %d:\n%s\nwant %q", code, out, want)
+	}
+	if !harness.Alive(proc) {
+		t.Error("the dry run stopped the check")
+	}
+	code, out = kingpin(t, "prune", "--older-than", "7d", "--incomplete")
+	if code != 0 {
+		t.Errorf("prune: exit %d:\n%s", code, out)
+	}
+	if _, err := os.Stat(dir.Path); !os.IsNotExist(err) {
+		t.Errorf("the run directory is still there: %v", err)
+	}
+	waitNotAlive(t, proc)
+}
+
+func TestPruneIncompleteKeepsARunWhoseCheckRecordCannotBeRead(t *testing.T) {
+	p := newPruneEnv(t)
+	e := p.env
+	dir, _ := stoppedShipRun(t, e, "r-check", "kingpin/check")
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.add(st, 2*week)
+	running := dir.File("checks", "running.json")
+	if err := os.MkdirAll(running, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(running, "keep"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "prune", "--older-than", "7d", "--incomplete", "--dry-run")
+	if code != 0 || !strings.Contains(out, "reading "+running+" failed: ") || !strings.Contains(out, "the run would stay") {
+		t.Errorf("dry run: exit %d:\n%s\nwant reading %s failed and the run would stay", code, out, running)
+	}
+	code, out = kingpin(t, "prune", "--older-than", "7d", "--incomplete")
+	if code != 0 || !strings.Contains(out, "reading "+running+": ") {
+		t.Errorf("prune: exit %d:\n%s\nwant reading %s", code, out, running)
+	}
+	if strings.Contains(out, "stopping the .kingpin.yaml check") {
+		t.Errorf("prune said it stopped a check it cannot read:\n%s", out)
+	}
+	if _, err := os.Stat(dir.Path); err != nil {
+		t.Errorf("prune removed the run whose check record cannot be read: %v", err)
+	}
+}
+
+func TestPruneIncompleteKeepsARunWhoseCheckRecordCannotBeRemoved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	p := newPruneEnv(t)
+	e := p.env
+	dir, _ := stoppedShipRun(t, e, "r-check", "kingpin/check")
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.add(st, 2*week)
+	proc := leftoverCheck(t)
+	if err := dir.SetCheckProc(&proc); err != nil {
+		t.Fatal(err)
+	}
+	checks := dir.File("checks")
+	if err := os.Chmod(checks, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(checks, 0o700) })
+	code, out := kingpin(t, "prune", "--older-than", "7d", "--incomplete")
+	if code != 0 {
+		t.Errorf("prune: exit %d:\n%s", code, out)
+	}
+	for _, want := range []string{
+		"stopping the .kingpin.yaml check (pid " + strconv.Itoa(proc.PID) + ") failed: ",
+		"running.json",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("prune output lacks %q:\n%s", want, out)
+		}
+	}
+	if _, err := os.Stat(dir.Path); err != nil {
+		t.Errorf("prune removed the run whose check record cannot be removed: %v", err)
+	}
+	if _, err := os.Stat(dir.File("checks", "running.json")); err != nil {
+		t.Errorf("prune removed the check record it could not remove: %v", err)
+	}
+	waitNotAlive(t, proc)
+}
+
+func TestPruneIncompleteDryRunSaysNothingOfACheckThatIsGone(t *testing.T) {
+	p := newPruneEnv(t)
+	e := p.env
+	dir, _ := stoppedShipRun(t, e, "r-check", "kingpin/check")
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.add(st, 2*week)
+	proc := leftoverCheck(t)
+	if err := syscall.Kill(proc.PID, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitNotAlive(t, proc)
+	if err := dir.SetCheckProc(&proc); err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "prune", "--older-than", "7d", "--incomplete", "--dry-run")
+	if code != 0 || strings.Contains(out, "would be stopped") {
+		t.Errorf("dry run: exit %d, output says a gone check would be stopped:\n%s", code, out)
 	}
 }

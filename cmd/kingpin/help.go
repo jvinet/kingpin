@@ -249,7 +249,7 @@ var pages = map[string]page{
 	"cancel": {
 		summary: "End a run",
 		usage:   []string{"[flags]"},
-		about: "Ends the run, and stops its running turn. Its worktree is removed unless " +
+		about: "Ends the run, and stops its running turn, or with no loop running, the worker or .kingpin.yaml check that a loop which died left. Its worktree is removed unless " +
 			"something in it is uncommitted or unpushed, and a ship run's local branch " +
 			"with it. In a run with no remote the branch holds the work and always " +
 			"stays, and the note gives `git branch -D <branch>` for a person who wants " +
@@ -268,7 +268,7 @@ var pages = map[string]page{
 			"36h or 1w3d. An ended run's worktree stays as the run's end left it.\n\n" +
 			"With --incomplete, prune deletes the runs that have not ended too, but " +
 			"never one that a loop is running. First it does what kingpin cancel " +
-			"does: it stops the worker that a loop which died left running, and " +
+			"does: it stops the worker, and the .kingpin.yaml check, that a loop which died left running, and " +
 			"removes the worktree, and a ship run's local branch, unless something " +
 			"in them is uncommitted or unpushed. In a run with no remote the branch " +
 			"holds the work and always stays, and the note gives `git branch -D <branch>` " +

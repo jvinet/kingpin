@@ -682,7 +682,8 @@ func (l *Loop) push(ctx context.Context, head string) error {
 // checks waits for the pushed commit's checks, and sends failing ones to the
 // lead before any review. In a run with no pull request it writes
 // description.md if a resume came before decisions synced, checks for a
-// conflict with merge-tree, and has no checks to wait for.
+// conflict with merge-tree, and runs the base branch's .kingpin.yaml checks if
+// it has any.
 func (l *Loop) checks(ctx context.Context) error {
 	l.enter(StepChecks)
 	if l.st.NoPR() {
@@ -702,6 +703,16 @@ func (l *Loop) checks(ctx context.Context) error {
 	if base != "" {
 		l.event(harness.Event{Kind: KindChecks, Text: l.conflictNote(base) + ", before its checks"})
 		return l.toCheckFix(ctx, nil, base)
+	}
+	local, err := l.repoChecks(ctx, !l.st.NoPR()) // a PR run fetches the base first; a branch run's conflict check already did
+	if err != nil {
+		return err
+	}
+	if len(local) > 0 {
+		if err := l.startLocal(ctx, local); err != nil {
+			return err
+		}
+		defer l.endLocal()
 	}
 	checks, err := l.waitChecks(ctx)
 	if err != nil {
@@ -753,10 +764,18 @@ func (l *Loop) toCheckFix(ctx context.Context, failing []review.CheckRun, confli
 
 // waitChecks waits until the PR's head is the pushed commit and a check is
 // listed for it, or --checks-settle has passed with none; then until no check
-// is pending, for at most --checks-wait. In a run with no pull request it
-// records that there are no checks and returns at once.
+// is pending, for at most --checks-wait. In a run with no pull request it runs
+// the base branch's checks, if any, or records that there are no checks.
 func (l *Loop) waitChecks(ctx context.Context) ([]review.CheckRun, error) {
 	if l.st.NoPR() {
+		if l.local != nil {
+			local, err := l.waitLocal(ctx)
+			if err != nil {
+				return nil, err
+			}
+			l.event(harness.Event{Kind: KindChecks, Text: "checks on " + short(l.st.Pushed) + ": " + checksSummary(local)})
+			return local, l.saveChecks(local)
+		}
 		text := "no checks: the run has no pull request"
 		if l.st.Local() {
 			text = "no checks: the run has no remote"
@@ -764,40 +783,67 @@ func (l *Loop) waitChecks(ctx context.Context) ([]review.CheckRun, error) {
 		l.event(harness.Event{Kind: KindChecks, Text: text})
 		return nil, l.saveChecks(nil)
 	}
+	listed, err := l.settleChecks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	from := time.Now() // GitHub's --checks-wait counts from here, as before
+	var local []review.CheckRun
+	if l.local != nil {
+		if local, err = l.waitLocal(ctx); err != nil {
+			return nil, err
+		}
+	}
+	var checks []review.CheckRun
+	if listed {
+		if checks, err = l.waitPending(ctx, from, local); err != nil {
+			return nil, err
+		}
+	} else {
+		checks = local
+		if len(local) > 0 {
+			l.event(harness.Event{Kind: KindChecks, Text: "checks on " + short(l.st.Pushed) + ": " + checksSummary(local)})
+		}
+	}
+	return checks, l.saveChecks(checks)
+}
+
+// settleChecks waits until the PR's head is the pushed commit and a GitHub
+// check is listed for it, or --checks-settle has passed with none. It counts
+// GitHub's checks only, never .kingpin.yaml's.
+func (l *Loop) settleChecks(ctx context.Context) (bool, error) {
 	gh, n := l.deps.GitHub, l.st.PR.Number
 	settle := l.st.Limits.ChecksSettle.D()
 	deadline := time.Now().Add(settle)
 	for {
 		pr, err := gh.PR(ctx, n)
 		if err != nil {
-			return nil, stopf("reading %s: %v", l.prURL(), err)
+			return false, stopf("reading %s: %v", l.prURL(), err)
 		}
 		if pr.HeadRefOid == l.st.Pushed {
 			checks, err := gh.Checks(ctx, n)
 			if err != nil {
-				return nil, stopf("reading the checks on %s: %v", l.prURL(), err)
+				return false, stopf("reading the checks on %s: %v", l.prURL(), err)
 			}
 			if len(checks) > 0 {
-				break
+				return true, nil
 			}
 		}
 		if !time.Now().Before(deadline) {
-			if pr.HeadRefOid != l.st.Pushed {
+			switch {
+			case pr.HeadRefOid != l.st.Pushed:
 				l.warn("the pull request's head is %s, not the pushed %s, after %s: going on without its checks", short(pr.HeadRefOid), short(l.st.Pushed), settle)
-			} else {
+			case l.local != nil:
+				l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("no GitHub checks reported for %s after %s: going on with .kingpin.yaml's", short(l.st.Pushed), settle)})
+			default:
 				l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("no checks reported for %s after %s: going on without them", short(l.st.Pushed), settle)})
 			}
-			return nil, l.saveChecks(nil)
+			return false, nil
 		}
 		if err := l.sleep(ctx, min(settlePoll, time.Until(deadline))); err != nil {
-			return nil, err
+			return false, err
 		}
 	}
-	checks, err := l.waitPending(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return checks, l.saveChecks(checks)
 }
 
 // rerunStale returns each check recorded in l.st.Rerun whose failed run's
@@ -832,10 +878,10 @@ func (l *Loop) rerunStale(checks []review.CheckRun) []run.RerunCheck {
 // --checks-wait, and returns the checks as they then stand. A check whose
 // link is still a recorded rerun's failed run counts as pending until its new
 // run starts, for at most --checks-settle.
-func (l *Loop) waitPending(ctx context.Context) ([]review.CheckRun, error) {
+func (l *Loop) waitPending(ctx context.Context, from time.Time, local []review.CheckRun) ([]review.CheckRun, error) {
 	gh, n := l.deps.GitHub, l.st.PR.Number
 	wait := l.st.Limits.ChecksWait.D()
-	deadline := time.Now().Add(wait)
+	deadline := from.Add(wait)
 	settle := l.st.Limits.ChecksSettle.D()
 	settleBy := time.Now().Add(settle)
 	announced := false
@@ -844,6 +890,7 @@ func (l *Loop) waitPending(ctx context.Context) ([]review.CheckRun, error) {
 		if err != nil {
 			return nil, stopf("reading the checks on %s: %v", l.prURL(), err)
 		}
+		all := append(slices.Clone(checks), local...)
 		stale := l.rerunStale(checks)
 		if l.st.Rerun != nil && len(stale) == 0 {
 			started := make([]string, 0, len(l.st.Rerun.Checks))
@@ -867,15 +914,15 @@ func (l *Loop) waitPending(ctx context.Context) ([]review.CheckRun, error) {
 			}
 		}
 		if pending == 0 {
-			l.event(harness.Event{Kind: KindChecks, Text: "checks on " + short(l.st.Pushed) + ": " + checksSummary(checks)})
-			return checks, nil
+			l.event(harness.Event{Kind: KindChecks, Text: "checks on " + short(l.st.Pushed) + ": " + checksSummary(all)})
+			return all, nil
 		}
 		if len(stale) > 0 && !time.Now().Before(settleBy) {
 			return nil, l.rerunDidNotStart(stale)
 		}
 		if len(stale) == 0 && !time.Now().Before(deadline) {
-			l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("%s still pending after %s: %s", plural(pending, "check", "checks"), wait, checksSummary(checks))})
-			return checks, nil
+			l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("%s still pending after %s: %s", plural(pending, "check", "checks"), wait, checksSummary(all))})
+			return all, nil
 		}
 		if !announced {
 			l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("waiting for %s on %s (at most %s)", plural(pending, "pending check", "pending checks"), short(l.st.Pushed), wait)})
@@ -1184,23 +1231,47 @@ func (l *Loop) pushFix(ctx context.Context, fs status.FixedStatus, items []strin
 	return nil
 }
 
-// rerunFailing asks GitHub to run the failed jobs of the check fix's failing
-// checks again, on the pushed commit, after the lead rejected every failure
-// and committed nothing: a flaky test or an outage passes when it runs again.
-// Checks of one workflow run share one request. It records the request in
-// run.json before it sends it, once per fix turn, with each workflow run's
-// attempt, and sends no request for a run whose attempt is now higher: an
-// earlier loop sent it. note is the line for the fix comment. unsent are the
-// workflow runs whose request was not sent. err is a *Stop when kingpin could
-// not run a check again.
+// rerunFailing runs the check fix's failing checks again on the pushed
+// commit, after the lead rejected every failure and committed nothing: a
+// flaky test or an outage passes when it runs again. A local check of
+// .kingpin.yaml has no GitHub run: its record and log are set aside, so the
+// next checks step finds no record and runs it again. GitHub's checks are
+// asked to run their failed jobs again through GitHub; checks of one workflow
+// run share one request. It records the request in run.json before it sends
+// it, once per fix turn, with each workflow run's attempt, and sends no
+// request for a run whose attempt is now higher: an earlier loop sent it. note
+// is the line for the fix comment. unsent are the workflow runs whose request
+// was not sent. err is a *Stop when kingpin could not run a check again.
 func (l *Loop) rerunFailing(ctx context.Context) (note string, unsent []int64, err error) {
+	var ghChecks, localChecks []review.CheckRun
+	for _, c := range l.st.Failing {
+		if c.Local != nil {
+			localChecks = append(localChecks, c)
+		} else {
+			ghChecks = append(ghChecks, c)
+		}
+	}
+	for _, c := range localChecks {
+		if err := l.Dir.SetCheckAside(l.st.Pushed, c.Local.Name, l.st.Turn.N); err != nil {
+			stop := stopf("setting aside the failed record of %s on %s to run it again: %v", c.Name, short(l.st.Pushed), err)
+			return "kingpin did not run the rejected checks again: " + stop.Error(), nil, stop
+		}
+	}
+	var localNames []string
+	for _, c := range localChecks {
+		localNames = append(localNames, c.Name)
+	}
+	localJoined := strings.Join(localNames, ", ")
+	if len(localChecks) > 0 && len(ghChecks) == 0 {
+		return fmt.Sprintf("kingpin runs %s again on `%s`: the next checks step settles the lead's rejection, and a check that fails again goes back to the lead.", localJoined, short(l.st.Pushed)), nil, nil
+	}
 	if l.st.Rerun == nil || l.st.Rerun.Turn != l.st.Turn.N {
 		var invalid []string
-		records := make([]run.RerunCheck, 0, len(l.st.Failing))
+		records := make([]run.RerunCheck, 0, len(ghChecks))
 		var order []int64
 		namesByRun := map[int64][]string{}
 		seenRun := map[int64]bool{}
-		for _, c := range l.st.Failing {
+		for _, c := range ghChecks {
 			id, ok := github.ActionsRun(c.Link, l.st.Slug)
 			if !ok {
 				invalid = append(invalid, fmt.Sprintf("%s (%s)", c.Name, c.Link))
@@ -1275,8 +1346,12 @@ func (l *Loop) rerunFailing(ctx context.Context) (note string, unsent []int64, e
 	for _, rc := range l.st.Rerun.Checks {
 		allNames = append(allNames, rc.Name)
 	}
-	return fmt.Sprintf("kingpin asked GitHub to run the failed jobs of %s again on `%s`: the next run settles the lead's rejection, and a check that fails again goes back to the lead.",
-		strings.Join(allNames, ", "), short(l.st.Pushed)), nil, nil
+	ghNote := fmt.Sprintf("kingpin asked GitHub to run the failed jobs of %s again on `%s`: the next run settles the lead's rejection, and a check that fails again goes back to the lead.",
+		strings.Join(allNames, ", "), short(l.st.Pushed))
+	if len(localChecks) > 0 {
+		return ghNote + fmt.Sprintf(" kingpin runs %s again itself on the same commit.", localJoined), nil, nil
+	}
+	return ghNote, nil, nil
 }
 
 // afterRerun leaves a check fix that pushed nothing at the checks step, on
@@ -1289,6 +1364,15 @@ func (l *Loop) rerunFailing(ctx context.Context) (note string, unsent []int64, e
 // change: a check that fails again starts another check fix, within
 // --max-check-fixes.
 func (l *Loop) afterRerun(ctx context.Context, requested bool, unsent []int64, stop error) error {
+	var localNames []string
+	hasGH := false
+	for _, c := range l.st.Failing {
+		if c.Local != nil {
+			localNames = append(localNames, c.Name)
+		} else {
+			hasGH = true
+		}
+	}
 	if l.st.Rerun != nil {
 		if len(unsent) > 0 {
 			l.st.Rerun.Checks = slices.DeleteFunc(l.st.Rerun.Checks, func(rc run.RerunCheck) bool {
@@ -1316,7 +1400,16 @@ func (l *Loop) afterRerun(ctx context.Context, requested bool, unsent []int64, s
 				recordedNames = append(recordedNames, rc.Name)
 			}
 		}
-		l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("kingpin asked GitHub to run %s again on %s, whose failures the lead rejected", strings.Join(recordedNames, ", "), short(l.st.Pushed))})
+		var text string
+		switch {
+		case !hasGH:
+			text = fmt.Sprintf("kingpin runs %s again on %s, whose failures the lead rejected", strings.Join(localNames, ", "), short(l.st.Pushed))
+		case len(localNames) == 0:
+			text = fmt.Sprintf("kingpin asked GitHub to run %s again on %s, whose failures the lead rejected", strings.Join(recordedNames, ", "), short(l.st.Pushed))
+		default:
+			text = fmt.Sprintf("kingpin asked GitHub to run %s again, and runs %s again itself, on %s, whose failures the lead rejected", strings.Join(recordedNames, ", "), strings.Join(localNames, ", "), short(l.st.Pushed))
+		}
+		l.event(harness.Event{Kind: KindChecks, Text: text})
 	} else {
 		text := fmt.Sprintf("the lead's fix of the conflict pushed nothing: %s already holds %s of %s, so kingpin asks GitHub about the conflict again", short(l.st.Pushed), short(l.st.Conflict), l.st.Base)
 		if l.st.Local() {
@@ -1626,7 +1719,7 @@ func (l *Loop) verdict(ctx context.Context, rev *review.Reviewed) ([]review.Chec
 	}
 	v := review.Decide(rev, checks, l.st.Limits.BlockOn)
 	if len(v.Blocking) == 0 && len(v.Failing) == 0 && len(v.Pending) > 0 {
-		if checks, err = l.waitPending(ctx); err != nil {
+		if checks, err = l.waitPending(ctx, time.Now(), l.localResults()); err != nil {
 			return nil, review.Verdict{}, err
 		}
 		v = review.Decide(rev, checks, l.st.Limits.BlockOn)

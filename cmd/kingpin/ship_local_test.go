@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +161,9 @@ func TestShipALocalRunToReady(t *testing.T) {
 			if statusCode != 0 || !strings.Contains(statusOut, "none: "+st.Branch+" (local), with no remote") {
 				t.Errorf("status: exit %d:\n%s", statusCode, statusOut)
 			}
+			if re := regexp.MustCompile(`(?m)^checks +none: refs/heads/main at ` + regexp.QuoteMeta(short10(mainBefore)) + ` has no \.kingpin\.yaml$`); !re.MatchString(statusOut) {
+				t.Errorf("status lacks the no-file checks row for base %s:\n%s", mainBefore, statusOut)
+			}
 
 			promptPaths, err := filepath.Glob(dir.File("turns", "*", "prompt.md"))
 			if err != nil || len(promptPaths) == 0 {
@@ -271,4 +275,136 @@ func TestASecondLocalRunWithAWorktreeStartsAtTheBase(t *testing.T) {
 		t.Errorf("refs/heads/%s = %q, want %q", firstBranch, got, firstReviewed)
 	}
 	sh(t, e.primary, "git", "worktree", "remove", "--force", secondWT)
+}
+
+// A local run whose .kingpin.yaml check fails gets no GitHub checks: the
+// check's failure and log tail go to the lead's check fix, whose commit makes
+// the check pass.
+func TestShipALocalRunWhoseCheckFailsAndIsFixed(t *testing.T) {
+	e := newEnv(t)
+	sh(t, e.primary, "git", "remote", "remove", "origin")
+	const checkFile = "checks:\n  - name: test\n    run: \"echo looking for fixed.txt; test -f fixed.txt\"\n"
+	if err := os.WriteFile(filepath.Join(e.primary, ".kingpin.yaml"), []byte(checkFile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, e.primary, "git", "add", ".kingpin.yaml")
+	sh(t, e.primary, "git", "commit", "--quiet", "-m", "feat: add .kingpin.yaml")
+	base := sh(t, e.primary, "git", "rev-parse", "refs/heads/main")
+	issue := filepath.Join(t.TempDir(), "issue.md")
+	if err := os.WriteFile(issue, []byte("Add the feature\n\nThe repository needs feature.txt.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out := kingpin(t, "ship", "--file", issue, "--lead", "claude:opus:high", "--reviewer", "claude:sonnet")
+	if code != 0 {
+		claudeLog, _ := os.ReadFile(filepath.Join(e.fakes, "claude.log"))
+		t.Fatalf("ship: exit %d:\n%s\nclaude calls:\n%s", code, out, claudeLog)
+	}
+	dir, st := onlyRun(t)
+	if st.Status != run.Ended || !st.Ready || st.Round != 1 {
+		t.Fatalf("run: status %s, ready %v, round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
+	}
+	first := sh(t, e.primary, "git", "rev-parse", st.Branch+"~1")
+	if sh(t, e.primary, "git", "rev-parse", st.Branch) != st.Pushed {
+		t.Errorf("branch head = %s, want pushed %s", sh(t, e.primary, "git", "rev-parse", st.Branch), st.Pushed)
+	}
+	sh(t, e.primary, "git", "cat-file", "-e", st.Pushed+":fixed.txt")
+	lc := st.LocalChecks
+	if lc == nil || lc.Ref != "refs/heads/main" || lc.Base != base || !lc.Found ||
+		!slices.Equal(lc.Names, []string{"test"}) || lc.Commit != st.Pushed {
+		t.Fatalf("LocalChecks = %+v, want refs/heads/main at %s, found, [test], commit %s", lc, base, st.Pushed)
+	}
+	if len(lc.Results) != 1 || lc.Results[0].Name != "test" || lc.Results[0].Bucket != review.BucketPass {
+		t.Errorf("LocalChecks.Results = %+v, want one passing test", lc.Results)
+	}
+	rec1, err := dir.ReadCheckRecord(first, "test")
+	if err != nil || rec1 == nil || rec1.Exit != 1 {
+		t.Errorf("record on first commit = %+v, %v; want Exit 1", rec1, err)
+	}
+	rec2, err := dir.ReadCheckRecord(st.Pushed, "test")
+	if err != nil || rec2 == nil || rec2.Exit != 0 {
+		t.Errorf("record on fix commit = %+v, %v; want Exit 0", rec2, err)
+	}
+	logPath := dir.CheckLog(first, "test")
+	logText, err := os.ReadFile(logPath)
+	if err != nil || !strings.Contains(string(logText), "looking for fixed.txt") {
+		t.Errorf("log %s = %q, %v; want looking for fixed.txt", logPath, logText, err)
+	}
+	promptPaths, err := filepath.Glob(dir.File("turns", "*", "prompt.md"))
+	if err != nil || len(promptPaths) == 0 {
+		t.Fatalf("prompts: %v, %v", promptPaths, err)
+	}
+	var checkFixPrompt string
+	for _, path := range promptPaths {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(b)
+		for _, re := range []*regexp.Regexp{
+			regexp.MustCompile(`origin`),
+			regexp.MustCompile(`\bgh\s`),
+			regexp.MustCompile(`pull request`),
+		} {
+			if got := re.FindString(text); got != "" {
+				t.Errorf("%s matches %s (%q):\n%s", path, re, got, text)
+			}
+		}
+		if strings.Contains(text, "## Step: fix failing checks") {
+			checkFixPrompt = text
+		}
+	}
+	if checkFixPrompt == "" {
+		t.Fatal("no check-fix prompt")
+	}
+	for _, want := range []string{
+		"- test (fail): " + logPath,
+		"### test: exit 1",
+		"```sh\necho looking for fixed.txt; test -f fixed.txt\n```",
+		"looking for fixed.txt\n",
+		", the commit kingpin published on " + st.Branch + " (local):",
+	} {
+		if !strings.Contains(checkFixPrompt, want) {
+			t.Errorf("check-fix prompt lacks %q:\n%s", want, checkFixPrompt)
+		}
+	}
+	for _, bad := range []string{"gh run view", "GitHub", "pushed"} {
+		if strings.Contains(checkFixPrompt, bad) {
+			t.Errorf("check-fix prompt has %q:\n%s", bad, checkFixPrompt)
+		}
+	}
+	if want := "check test: echo looking for fixed.txt; test -f fixed.txt, on " + short10(first); !strings.Contains(out, want) {
+		t.Errorf("ship output lacks %q:\n%s", want, out)
+	}
+	if want := "check test: fail (exit 1) after "; !strings.Contains(out, want) {
+		t.Errorf("ship output lacks %q:\n%s", want, out)
+	}
+	if want := "check test: pass after "; !strings.Contains(out, want) {
+		t.Errorf("ship output lacks %q:\n%s", want, out)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) == "looking for fixed.txt" {
+			t.Errorf("ship output line is the check log tail: %q", line)
+		}
+	}
+	checkLocalOutput(t, out)
+	statusCode, statusOut := kingpin(t, "status", "--run", st.Code)
+	if statusCode != 0 {
+		t.Errorf("status: exit %d:\n%s", statusCode, statusOut)
+	}
+	if re := regexp.MustCompile(`(?m)^checks +test \(\.kingpin\.yaml on refs/heads/main at ` + regexp.QuoteMeta(short10(base)) + `\)$`); !re.MatchString(statusOut) {
+		t.Errorf("status lacks the checks row:\n%s", statusOut)
+	}
+	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Errorf("a local ship called gh:\n%s", b)
+	}
+	evs, err := dir.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range evs {
+		if ev.Kind == flow.KindWarning {
+			t.Errorf("a local ship logged a warning: %q", ev.Text)
+		}
+	}
 }

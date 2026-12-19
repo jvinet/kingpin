@@ -367,7 +367,7 @@ func TestReopenMergesTheBaseInWhenThePRConflicts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r.Conflict != mainMoved || r.String() != "merges main in, which the PR conflicts with" || w.repo.fetches != 1 {
+		if r.Conflict != mainMoved || r.String() != "merges main in, which the PR conflicts with" || w.repo.fetches != 3 {
 			t.Errorf("reopened %+v: %q, fetches %d", r, r, w.repo.fetches)
 		}
 		st = w.state(d)

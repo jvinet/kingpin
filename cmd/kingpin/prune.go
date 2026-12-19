@@ -292,6 +292,12 @@ func (p *pruner) end(r pruneRun) (notes []string, keep bool) {
 			return []string{fmt.Sprintf("stopping the %s's worker (pid %d) failed: %v", t.Role, t.Proc.PID, err)}, true
 		}
 	}
+	if pid, err := stopLeftCheck(r.dir); err != nil {
+		if pid == 0 {
+			return []string{err.Error()}, true
+		}
+		return []string{fmt.Sprintf("stopping the .kingpin.yaml check (pid %d) failed: %v", pid, err)}, true
+	}
 	switch {
 	case st.Worktree == "":
 	case r.wtHeir != nil:
@@ -334,6 +340,13 @@ func (p *pruner) wouldEnd(r pruneRun) (notes []string, keep bool) {
 	st := r.st
 	if t := st.Turn; t != nil && !t.Finished && t.Proc != nil && harness.Alive(*t.Proc) {
 		notes = append(notes, fmt.Sprintf("the %s's worker (pid %d), which a loop that died left running, would be stopped", t.Role, t.Proc.PID))
+	}
+	proc, err := r.dir.CheckProc()
+	if err != nil {
+		return append(notes, fmt.Sprintf("reading %s failed: %v", r.dir.File("checks", "running.json"), err), "the run would stay, for kingpin resume --run "+st.Handle()), true
+	}
+	if proc != nil && harness.Alive(*proc) {
+		notes = append(notes, fmt.Sprintf("the .kingpin.yaml check (pid %d), which a loop that died left running, would be stopped", proc.PID))
 	}
 	switch {
 	case st.Worktree == "" || !exists(st.Worktree):

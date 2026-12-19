@@ -407,6 +407,123 @@ func TestFileAt(t *testing.T) {
 	}
 }
 
+func TestEntryAt(t *testing.T) {
+	ctx := context.Background()
+	isolate(t)
+	dir := t.TempDir()
+	run(t, dir, "init", "--quiet", "-b", "main")
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("first.txt", "first\n")
+	run(t, dir, "add", "first.txt")
+	run(t, dir, "commit", "--quiet", "-m", "c1")
+	c1 := run(t, dir, "rev-parse", "HEAD")
+
+	write("FILE.yaml", "checks: []\n")
+	write("EXEC.yaml", "exec\n")
+	if err := os.MkdirAll(filepath.Join(dir, "DIR.yaml"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join("DIR.yaml", "inner.txt"), "x\n")
+	if err := os.Symlink("FILE.yaml", filepath.Join(dir, "LINK.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	run(t, dir, "add", "FILE.yaml", "DIR.yaml", "LINK.yaml")
+	run(t, dir, "add", "--chmod=+x", "EXEC.yaml")
+	run(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+c1+",SUB.yaml")
+	run(t, dir, "commit", "--quiet", "-m", "c2")
+	c2 := run(t, dir, "rev-parse", "HEAD")
+
+	ls := run(t, dir, "ls-tree", c2, "--", "FILE.yaml", "EXEC.yaml", "DIR.yaml", "LINK.yaml", "SUB.yaml")
+	for _, want := range []string{"100644 blob", "100755 blob", "040000 tree", "120000 blob", "160000 commit"} {
+		if !strings.Contains(ls, want) {
+			t.Fatalf("ls-tree of c2 lacks %q:\n%s", want, ls)
+		}
+	}
+
+	r := Repo{Dir: dir}
+	for _, c := range []struct {
+		path string
+		kind EntryKind
+		text string
+	}{
+		{"FILE.yaml", EntryFile, "checks: []"},
+		{"EXEC.yaml", EntryFile, "exec"},
+		{"DIR.yaml", EntryDir, ""},
+		{"LINK.yaml", EntrySymlink, ""},
+		{"SUB.yaml", EntrySubmodule, ""},
+		{"NOPE.yaml", EntryNone, ""},
+	} {
+		kind, text, err := r.EntryAt(ctx, c2, c.path)
+		if err != nil || kind != c.kind || text != c.text {
+			t.Errorf("EntryAt(%s, %s) = %v, %q, %v; want %v, %q, nil", c2, c.path, kind, text, err, c.kind, c.text)
+		}
+	}
+	if _, _, err := r.EntryAt(ctx, "no-such-ref", "FILE.yaml"); err == nil {
+		t.Error("EntryAt(no-such-ref, FILE.yaml) returned no error")
+	}
+
+	for _, c := range []struct {
+		path string
+		want string
+	}{
+		{"FILE.yaml", "checks: []"},
+		{"DIR.yaml", ""},
+		{"LINK.yaml", ""},
+		{"SUB.yaml", ""},
+		{"NOPE.yaml", ""},
+	} {
+		got, err := r.FileAt(ctx, c2, c.path)
+		if err != nil || got != c.want {
+			t.Errorf("FileAt(%s, %s) = %q, %v; want %q, nil", c2, c.path, got, err, c.want)
+		}
+	}
+}
+
+func TestEntryKindModes(t *testing.T) {
+	for _, c := range []struct {
+		mode string
+		kind EntryKind
+		ok   bool
+	}{
+		{"100644", EntryFile, true},
+		{"100755", EntryFile, true},
+		{"040000", EntryDir, true},
+		{"120000", EntrySymlink, true},
+		{"160000", EntrySubmodule, true},
+		{"100664", EntryNone, false},
+		{"644", EntryNone, false},
+		{"", EntryNone, false},
+	} {
+		kind, ok := entryKind(c.mode)
+		if kind != c.kind || ok != c.ok {
+			t.Errorf("entryKind(%q) = %v, %v; want %v, %v", c.mode, kind, ok, c.kind, c.ok)
+		}
+	}
+}
+
+func TestEntryKindString(t *testing.T) {
+	for _, c := range []struct {
+		kind EntryKind
+		want string
+	}{
+		{EntryNone, "no entry"},
+		{EntryFile, "a regular file"},
+		{EntryDir, "a directory"},
+		{EntrySymlink, "a symlink"},
+		{EntrySubmodule, "a submodule"},
+		{EntryKind(99), "entry kind 99"},
+	} {
+		if got := c.kind.String(); got != c.want {
+			t.Errorf("EntryKind(%d).String() = %q; want %q", int(c.kind), got, c.want)
+		}
+	}
+}
+
 func TestBlameRefusesOutputThatIsNotAnObjectID(t *testing.T) {
 	for _, out := range []string{
 		"not-an-id 1 1 1",
@@ -1478,5 +1595,31 @@ func TestWorktreeInUse(t *testing.T) {
 				t.Errorf("WorktreeInUse(%v) = %q; want %q", tc.err, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestEntryAtAMissingBlobIsAnError(t *testing.T) {
+	ctx := context.Background()
+	isolate(t)
+	dir := t.TempDir()
+	run(t, dir, "init", "--quiet", "-b", "main")
+	missing := strings.Repeat("1", 40)
+	cmd := exec.Command("git", "-C", dir, "mktree", "--missing")
+	cmd.Stdin = strings.NewReader("100644 blob " + missing + "\t.kingpin.yaml\n")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git mktree --missing: %v: %s", err, out)
+	}
+	tree := strings.TrimSpace(string(out))
+	commit := run(t, dir, "commit-tree", tree, "-m", "x")
+	kind, text, err := (Repo{Dir: dir}).EntryAt(ctx, commit, ".kingpin.yaml")
+	if err == nil {
+		t.Fatalf("EntryAt(missing blob) = %v, %q, nil; want an error", kind, text)
+	}
+	if kind != EntryNone {
+		t.Errorf("EntryAt(missing blob) kind = %v, want %v", kind, EntryNone)
+	}
+	if text != "" {
+		t.Errorf("EntryAt(missing blob) text = %q, want empty", text)
 	}
 }

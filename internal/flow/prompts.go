@@ -5,7 +5,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jvinet/kingpin/internal/checkrun"
 	"github.com/jvinet/kingpin/internal/git"
+	"github.com/jvinet/kingpin/internal/printable"
 	"github.com/jvinet/kingpin/internal/profile"
 	"github.com/jvinet/kingpin/internal/review"
 	"github.com/jvinet/kingpin/internal/run"
@@ -681,11 +683,36 @@ func (l *Loop) stillOpen() string {
 		status.Numbers(open), n)
 }
 
+// fence returns text in a Markdown code block with lang after the opening
+// fence. The fence is one backtick longer than the longest run of backticks in
+// text, and at least three.
+func fence(lang, text string) string {
+	longest, run := 0, 0
+	for _, r := range text {
+		if r == '`' {
+			run++
+			if run > longest {
+				longest = run
+			}
+		} else {
+			run = 0
+		}
+	}
+	n := longest + 1
+	if n < 3 {
+		n = 3
+	}
+	f := strings.Repeat("`", n)
+	return f + lang + "\n" + text + "\n" + f
+}
+
 func checkList(checks []review.CheckRun) string {
 	var b strings.Builder
 	for _, c := range checks {
 		link := c.Link
-		if link == "" {
+		if c.Local != nil {
+			link = c.Local.Log
+		} else if link == "" {
 			link = "no link"
 		}
 		fmt.Fprintf(&b, "- %s (%s): %s\n", c.Name, c.Bucket, link)
@@ -703,21 +730,86 @@ func (l *Loop) checkFixPrompt() string {
 		b.WriteString(l.fixedShape(StepCheckFix) + "\n\n" + l.fixAlso())
 		return b.String()
 	}
-	fmt.Fprintf(&b, "## Step: fix failing checks\n\n"+
-		"These checks fail on %s, the commit kingpin pushed to %s:\n\n%s\n\n",
-		short(l.st.Pushed), l.prURL(), checkList(l.st.Failing))
-	b.WriteString("Read each failure from its log (`gh run view <run-id> --log-failed`, or the\n" +
-		"link), fix it")
+	var gh, local []review.CheckRun
+	for _, c := range l.st.Failing {
+		if c.Local != nil {
+			local = append(local, c)
+		} else {
+			gh = append(gh, c)
+		}
+	}
+	if len(local) == 0 {
+		fmt.Fprintf(&b, "## Step: fix failing checks\n\n"+
+			"These checks fail on %s, the commit kingpin pushed to %s:\n\n%s\n\n",
+			short(l.st.Pushed), l.prURL(), checkList(l.st.Failing))
+		b.WriteString("Read each failure from its log (`gh run view <run-id> --log-failed`, or the\n" +
+			"link), fix it")
+		if l.st.Bindings.Sidekick != nil {
+			b.WriteString(" or delegate the fix")
+		}
+		b.WriteString(", and commit. A failure can be unrelated to this change, such as a\n" +
+			"flaky test or an outage: then reject it, with your evidence, and commit\n" +
+			"nothing for it. When you commit nothing at all, kingpin runs the failed jobs\n" +
+			"again on the same commit; when you commit a fix of another failure, the new\n" +
+			"commit runs every check anyway. Do not run a check again yourself: kingpin\n" +
+			"would not know of the new run.\n\n")
+		l.writeCheckFixEndings(&b)
+		return b.String()
+	}
+	if l.st.Local() {
+		fmt.Fprintf(&b, "## Step: fix failing checks\n\n"+
+			"These checks fail on %s, the commit kingpin published on %s:\n\n%s\n\n",
+			short(l.st.Pushed), l.prURL(), checkList(l.st.Failing))
+	} else {
+		fmt.Fprintf(&b, "## Step: fix failing checks\n\n"+
+			"These checks fail on %s, the commit kingpin pushed to %s:\n\n%s\n\n",
+			short(l.st.Pushed), l.prURL(), checkList(l.st.Failing))
+	}
+	if len(gh) > 0 {
+		b.WriteString("Read each GitHub check's failure from its log (`gh run view <run-id> --log-failed`, or the link).\n\n")
+	}
+	for _, c := range local {
+		lc := c.Local
+		fmt.Fprintf(&b, "### %s: %s\n\nIts command, which kingpin runs with `sh -c` in the worktree:\n\n%s\n\n",
+			c.Name, lc.Result, fence("sh", printable.Text(lc.Command, ' ')))
+		if len(lc.Changes) > 0 {
+			fmt.Fprintf(&b, "It changed the worktree, and kingpin left the changes in place. Commit what\nbelongs to the change, and remove the rest:\n\n%s\n\n",
+				fence("text", printable.Text(strings.Join(lc.Changes, "\n"), ' ')))
+		}
+		tail, cut, err := checkrun.Tail(lc.Log)
+		switch {
+		case err != nil:
+			fmt.Fprintf(&b, "Its log is %s, and kingpin cannot read it: %v.\n\n", lc.Log, err)
+		case tail == "":
+			fmt.Fprintf(&b, "Its log is %s, and it is empty.\n\n", lc.Log)
+		default:
+			more := ""
+			if cut {
+				more = " (the log is longer: read the file for the rest)"
+			}
+			fmt.Fprintf(&b, "Its log is %s. Its last lines%s:\n\n%s\n\n", lc.Log, more, fence("text", tail))
+		}
+	}
+	b.WriteString("Fix each failure")
 	if l.st.Bindings.Sidekick != nil {
 		b.WriteString(" or delegate the fix")
 	}
-	b.WriteString(", and commit. A failure can be unrelated to this change, such as a\n" +
-		"flaky test or an outage: then reject it, with your evidence, and commit\n" +
-		"nothing for it. When you commit nothing at all, kingpin runs the failed jobs\n" +
-		"again on the same commit; when you commit a fix of another failure, the new\n" +
-		"commit runs every check anyway. Do not run a check again yourself: kingpin\n" +
-		"would not know of the new run.\n\n" +
-		"Make the narrowest change that fixes each failure. Do not restructure, rename,\n" +
+	b.WriteString(", and commit. A failure can be unrelated to this change,\n" +
+		"such as a flaky test or an outage: then reject it, with your evidence, and\n" +
+		"commit nothing for it. When you commit nothing at all, kingpin runs the failed\n" +
+		"checks again on the same commit; when you commit a fix of another failure,\n" +
+		"the new commit runs every check anyway.")
+	if len(gh) > 0 {
+		b.WriteString(" Do not run a GitHub check again yourself: kingpin would not know of the new run.")
+	}
+	b.WriteString(" You can run a local check's command in the worktree to reproduce its failure.\n\n")
+	l.writeCheckFixEndings(&b)
+	return b.String()
+}
+
+// writeCheckFixEndings writes the paragraphs that end a check-fix prompt.
+func (l *Loop) writeCheckFixEndings(b *strings.Builder) {
+	b.WriteString("Make the narrowest change that fixes each failure. Do not restructure, rename,\n" +
 		"extend or improve anything else.\n\n")
 	if l.st.Conflict != "" {
 		b.WriteString(l.conflictBlock() + "\n\n" +
@@ -727,7 +819,6 @@ func (l *Loop) checkFixPrompt() string {
 		b.WriteString("Then end your turn with `fixed`: one entry for each failing check, by its name.\n\n")
 	}
 	b.WriteString(l.fixedShape(StepCheckFix) + "\n\n" + l.fixAlso())
-	return b.String()
 }
 
 // fixAlso says how a turn of a fix can end other than with fixed. With a

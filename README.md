@@ -190,7 +190,9 @@ kingpin cancel                       # abandon a run
 `kingpin status --run <code>` shows the PR URL, or, for a run with no PR, that it
 publishes the branch to origin, or for a run with no remote that it has none,
 naming the branch `<branch> (local)` and, once written, the path of
-`description.md`.
+`description.md`. Its `checks` row names the base branch's `.kingpin.yaml`
+checks and the ref and base commit the last checks step read the file at, or
+says the base has none.
 
 After a reopen, the review covers the change since the ready verdict — the
 branch's own commits since then and each base-branch merge's conflict resolution,
@@ -312,8 +314,8 @@ used.
 | `full_reviews` | `2` | Reviews in which every finding at or above `block_on` blocks. After a reopen, a review follows the reopen rule too (see [the review after a reopen](#managing-runs-from-another-terminal)): a finding on older code does not block unless it ranks high or re-lists an earlier finding, and a finding that re-lists one a person dismissed does not block at all. In a later round, a new finding that is only a missing test, on code the previous round's review read, does not block; it is reported as a finding below the gate is. A value at or above `max_rounds` makes every review a full one. |
 | `max_check_fixes` | `2` | Stop if checks still fail, or the PR still conflicts with its base branch, after this many consecutive fixes. |
 | `max_tasks` | `20` | Stop after this many delegations to the sidekick. |
-| `checks_settle` | `60s` | After a push, how long to wait for the first check and GitHub's conflict status. If none appear, counts as no checks / merging cleanly. It also bounds the wait for GitHub to start a check that kingpin runs again, and the run stops if GitHub has not. |
-| `checks_wait` | `30m` | How long to wait for pending checks. |
+| `checks_settle` | `60s` | In a run with a PR, how long to wait after a push for GitHub's first check and its conflict status. Only GitHub's checks count: `.kingpin.yaml`'s checks start at once and do not end the wait. If no GitHub check appears, the step goes on with `.kingpin.yaml`'s checks, or with none; it counts as merging cleanly when no conflict status appears. It also bounds the wait for GitHub to start a check that kingpin runs again, and the run stops if GitHub has not. |
+| `checks_wait` | `30m` | How long to wait for GitHub's pending checks, and the default `timeout` of every `.kingpin.yaml` check that sets none. |
 
 Omitted or `0` values use the default. Durations use Go syntax (`90s`, `5m`,
 `1h30m`). Every limit has a matching CLI flag (`--max-rounds`, etc.) that
@@ -358,6 +360,90 @@ With [Pigeon](https://github.com/jvinet/pigeon), tmux window tabs turn yellow
 when a run waits on you and red when it stops or ends (and clear when you focus
 the window). Pigeon cannot infer this from headless workers directly; point
 `notify` at your Pigeon checkout as shown above and verify with `pigeon status`.
+
+## A repository's own checks: `.kingpin.yaml`
+
+A repository can name the checks kingpin runs on each commit it publishes in a
+committed file at its root, `.kingpin.yaml`:
+
+```yaml
+checks:
+  - name: test
+    run: make check
+    timeout: 20m
+  - name: lint
+    run: golangci-lint run ./...
+```
+
+- `checks` is a list, run in the file's order.
+- `name` is required: 1 to 40 characters of `a-z`, `0-9` and `-`, starting with a
+  letter or a digit, and unique among the checks.
+- `run` is required and not blank. It runs with `sh -c` in the worktree.
+- `timeout` is optional: a duration above zero such as `90s`, `20m` or `1h30m`.
+  It defaults to the run's `--checks-wait` (default `30m`).
+- Any other key is an error.
+
+kingpin reads the file from the base branch (`origin/<base>`, or the local base
+branch in a run with no remote) at every checks step, never from the run's
+branch or worktree, so a change to it in a run's branch takes effect after it is
+merged.
+
+`kingpin status` shows a `checks` row from the last checks step: the checks'
+names with the ref and base commit the file was read at, or that the base has no
+file or no checks.
+
+No file, or no checks, means none. A file that does not decode or breaks a rule,
+a `.kingpin.yaml` that is a directory, a symlink or a submodule, or a git error
+stops the run, and `kingpin resume` goes on after the fix.
+
+The checks run on each commit kingpin publishes, one at a time in the file's
+order. A failure does not stop the next one. stdin is `/dev/null`. The
+environment is kingpin's own without `KINGPIN_RUN` and `KINGPIN_ROLE`.
+
+Each check's output goes to `checks/<commit>/<name>.log` in the run directory.
+Exit 0 passes; any other exit, a signal or the timeout fails. A check that
+changes `git status --porcelain` fails, and its changes are left in the worktree
+for the lead's check fix.
+
+Each check logs an event when it starts (`check test: make check, on abc1234`) and
+when it ends (`check test: pass after 3m12s`, or `check test: fail (exit 2) after
+41s; log: <path>`). The console, `kingpin watch` and the view's events show that
+one line. In the view, the text of a failure's event (`enter`) adds the end of
+its log.
+
+The check fix gives the lead each failing check's command, its result, its log
+path and the log's last 100 lines (or its last 20,000 characters, when that is
+less), with control characters made printable, and the changes for a check that
+changed the worktree.
+
+The lead can reject a failure with its evidence and commit nothing; kingpin then
+runs the rejected check again on the same commit. A person cannot run a failed
+check again on the same commit, as they can on GitHub.
+
+An outcome recorded for the same commit, command and timeout is not run again; a
+check cut short runs again. A failure goes to the lead's check fix before any
+review, and the verdict needs every check to pass.
+
+kingpin's own checks are named `local/<name>` in results, events and the check
+fix's items in a run with a pull request, to tell them from GitHub's; a run with
+no pull request uses the bare name. Their log and record files keep the bare
+name. A GitHub check itself named `local/<name>` shares its name with kingpin's.
+
+In a run with a pull request, these checks start when the checks step begins,
+after the conflict check, and progress while kingpin waits for GitHub's.
+`--checks-settle` waits for GitHub's checks only: a local check is listed at
+once, so if it counted the settle wait would end before GitHub registered its
+own checks. The step ends when no check of either kind is pending: GitHub's are
+bounded by `--checks-wait` from the end of the settle wait, and kingpin's by
+their own timeouts. kingpin logs one summary over both kinds, such as
+`checks on abc1234: 2 pass, 1 fail (failing: local/lint)`.
+
+A check is stopped like a worker at its timeout and when the loop exits, and
+leaves no process behind. A process that a check leaves running in the
+background after the check exits is not stopped.
+
+A check runs with your privileges, on the code of the run's branch, outside any
+harness's guard: it is exactly what running it by hand in the worktree would be.
 
 ## Documentation
 

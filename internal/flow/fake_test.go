@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jvinet/kingpin/internal/checkrun"
 	"github.com/jvinet/kingpin/internal/git"
 	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/harness"
@@ -38,6 +39,7 @@ type fakeRepo struct {
 	commits   []git.Commit
 	dirty     string
 	statusErr error // when set, Status fails
+	headErr   error // when set, Head fails
 	branch    string
 	remote    map[string]string
 	pushedAt  map[string]time.Time
@@ -73,6 +75,12 @@ type fakeRepo struct {
 	files   map[string]string
 	fileAts []string
 	fileErr error
+	// kinds maps "ref:path" to a kind other than a file, which EntryAt
+	// answers with ""; entryAts records each EntryAt call as "ref:path";
+	// entryErr makes EntryAt fail.
+	kinds    map[string]git.EntryKind
+	entryAts []string
+	entryErr error
 	// onFileAt, when set, is called with the number of each FileAt call
 	// (from 1) before FileAt answers, outside the lock; a test cancels the
 	// loop's context there, as a SIGTERM during the git call would.
@@ -165,6 +173,13 @@ type pushCommitCall struct {
 
 type deleteRemoteCall struct {
 	branch, at string
+}
+
+type checkCall struct {
+	Command string
+	Head    string
+	Log     string
+	Timeout time.Duration
 }
 
 func newFakeRepo(branch string) *fakeRepo {
@@ -408,6 +423,28 @@ func (r *fakeRepo) FileAt(ctx context.Context, ref, path string) (string, error)
 	return r.files[ref+":"+path], nil
 }
 
+// EntryAt answers from the test's kinds and files maps, or EntryNone when it
+// has no entry.
+func (r *fakeRepo) EntryAt(ctx context.Context, ref, path string) (git.EntryKind, string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entryAts = append(r.entryAts, ref+":"+path)
+	if err := ctx.Err(); err != nil {
+		return git.EntryNone, "", err
+	}
+	if r.entryErr != nil {
+		return git.EntryNone, "", r.entryErr
+	}
+	key := ref + ":" + path
+	if kind, ok := r.kinds[key]; ok {
+		return kind, "", nil
+	}
+	if content, ok := r.files[key]; ok {
+		return git.EntryFile, content, nil
+	}
+	return git.EntryNone, "", nil
+}
+
 // holdsLocked reports whether commit at's history holds commit a.
 func (r *fakeRepo) holdsLocked(at, a string) bool {
 	if a == r.base || a == at {
@@ -605,6 +642,9 @@ func (r *fakeRepo) UpdateRef(_ context.Context, ref, newSHA, oldSHA string) erro
 func (r *fakeRepo) Head(context.Context) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.headErr != nil {
+		return "", r.headErr
+	}
 	return r.headLocked(), nil
 }
 
@@ -729,8 +769,9 @@ type fakeGH struct {
 	files     []review.File
 	fileCalls int
 	// checksFor gives the checks on a commit, given how long ago it was
-	// pushed; nil means none.
+	// pushed; nil means none. checksErr makes Checks fail when set.
 	checksFor func(sha string, since time.Duration) []review.CheckRun
+	checksErr error
 	// attempts is each workflow run's attempt, by its ID; a run not in it is
 	// at attempt 1. A request that succeeds adds 1.
 	attempts map[int64]int
@@ -894,6 +935,11 @@ func (g *fakeGH) Comment(_ context.Context, n int, body string) (github.Comment,
 
 func (g *fakeGH) Checks(_ context.Context, n int) ([]review.CheckRun, error) {
 	g.mu.Lock()
+	if g.checksErr != nil {
+		err := g.checksErr
+		g.mu.Unlock()
+		return nil, err
+	}
 	var branch string
 	for _, p := range g.prs {
 		if p.Number == n {
@@ -1386,6 +1432,13 @@ type world struct {
 	stopProcs int
 	events    []harness.Event
 	notices   []notify.Notice
+	// checkCalls records every check kingpin ran; checkOutcome, when set,
+	// answers for it; stoppedProcs are the procs StopProc was asked to stop,
+	// and stopProcErr makes StopProc return it.
+	checkCalls   []checkCall
+	checkOutcome func(ctx context.Context, s checkrun.Spec, head string) (checkrun.Outcome, error)
+	stoppedProcs []harness.Proc
+	stopProcErr  error
 	// notifyErr, when set, is what Notify returns once, as a failing notify
 	// command's first failure.
 	notifyErr error
@@ -1456,12 +1509,15 @@ func (w *world) deps() Deps {
 			return w.repo.Head(ctx)
 		},
 		Open: w.open,
-		StopProc: func(harness.Proc, time.Duration) error {
+		StopProc: func(p harness.Proc, _ time.Duration) error {
 			w.mu.Lock()
 			w.stopProcs++
+			w.stoppedProcs = append(w.stoppedProcs, p)
+			err := w.stopProcErr
 			w.mu.Unlock()
-			return nil
+			return err
 		},
+		RunCheck: w.runCheck,
 		Takeover: func(context.Context, []string, string) error {
 			w.mu.Lock()
 			w.takeovers++
@@ -1483,6 +1539,29 @@ func (w *world) deps() Deps {
 			return err
 		},
 	}
+}
+
+// runCheck is the fake checkrunner: it records the call, reports the fake
+// process, writes a default log, and answers from checkOutcome.
+func (w *world) runCheck(ctx context.Context, s checkrun.Spec) (checkrun.Outcome, error) {
+	head, err := w.repo.Head(ctx)
+	if err != nil {
+		return checkrun.Outcome{}, err
+	}
+	w.mu.Lock()
+	w.checkCalls = append(w.checkCalls, checkCall{Command: s.Command, Head: head, Log: s.Log, Timeout: s.Timeout})
+	fn := w.checkOutcome
+	w.mu.Unlock()
+	if s.Started != nil {
+		s.Started(harness.Proc{PID: 4242, Start: "fake"})
+	}
+	if err := os.WriteFile(s.Log, []byte("log of "+s.Command+"\n"), 0o600); err != nil {
+		return checkrun.Outcome{}, err
+	}
+	if fn != nil {
+		return fn(ctx, s, head)
+	}
+	return checkrun.Outcome{Duration: time.Second}, nil
 }
 
 // noticed returns the notices Notify was told, and forgets them.

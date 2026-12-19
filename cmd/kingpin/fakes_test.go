@@ -153,6 +153,8 @@ func fakeReply(role, prompt string) (string, error) {
 		return reply("Read every hunk; nothing blocks.", rev), nil
 	case role == "lead" && leadStep(prompt) == "fix":
 		return fakeFix(prompt)
+	case role == "lead" && leadStep(prompt) == "check-fix":
+		return fakeCheckFix(prompt)
 	case role == "lead" && leadStep(prompt) == "implement":
 		if err := os.WriteFile("feature.txt", []byte("the feature\n"), 0o600); err != nil {
 			return "", err
@@ -182,6 +184,7 @@ var (
 	toFix        = regexp.MustCompile(`(?m)^- (R\d+-F\d+) \[`)
 	reviewFileRE = regexp.MustCompile(`(?m)^- (.+) \(\+\d+/-\d+\)$`)
 	mergeRef     = regexp.MustCompile("Merge it in with `git merge ([^`]+)`")
+	checkItem    = regexp.MustCompile(`(?m)^- (\S+) \((?:fail|cancel)\): `)
 )
 
 // fakeFix is the lead's fix. A finding the prompt asks it to fix, and a
@@ -249,10 +252,45 @@ func fakeFix(prompt string) (string, error) {
 	return reply("Fixed.", status.FixedStatus{Status: "fixed", Fixes: fixes}), nil
 }
 
+// fakeCheckFix is the lead's fix of a failing .kingpin.yaml check: it adds
+// fixed.txt and commits it, answering for every failing check in the prompt.
+func fakeCheckFix(prompt string) (string, error) {
+	var names []string
+	if _, after, ok := strings.Cut(prompt, "These checks fail on"); ok {
+		for _, m := range checkItem.FindAllStringSubmatch(after, -1) {
+			names = append(names, m[1])
+		}
+	}
+	if len(names) == 0 {
+		return "", fmt.Errorf("no failing checks in the prompt:\n%s", prompt)
+	}
+	if err := os.WriteFile("fixed.txt", []byte("fixed\n"), 0o600); err != nil {
+		return "", err
+	}
+	if _, err := runGit("add", "fixed.txt"); err != nil {
+		return "", err
+	}
+	if _, err := runGit("commit", "--quiet", "-m", "fix: add fixed.txt"); err != nil {
+		return "", err
+	}
+	sha, err := runGit("rev-parse", "--short=10", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	short := strings.TrimSpace(sha)
+	var fixes []status.Fix
+	for _, name := range names {
+		fixes = append(fixes, status.Fix{Item: name, Commit: short})
+	}
+	return reply("Fixed.", status.FixedStatus{Status: "fixed", Fixes: fixes}), nil
+}
+
 // leadStep tells the lead's step from its prompt: a step's own prompt, or a
 // continuation that restates what the turn is for.
 func leadStep(prompt string) string {
 	switch {
+	case strings.Contains(prompt, "## Step: fix failing checks"):
+		return "check-fix"
 	case strings.Contains(prompt, "## Step: fix the review's findings"),
 		strings.Contains(prompt, "## Step: do what a person asked"),
 		strings.Contains(prompt, "## Step: merge "):
