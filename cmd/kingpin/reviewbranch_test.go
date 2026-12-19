@@ -32,7 +32,10 @@ func TestPRLike(t *testing.T) {
 	}
 }
 
-type reviewCommit struct{ subject, body string }
+type reviewCommit struct {
+	subject, body string
+	file, content string // optional; default branch-<i>.txt with the subject
+}
 
 // makeBranch creates branch name from main in the primary checkout, commits
 // each message on it, and switches back to main.
@@ -40,8 +43,15 @@ func makeBranch(t *testing.T, e *env, name string, commits ...reviewCommit) {
 	t.Helper()
 	sh(t, e.primary, "git", "switch", "--quiet", "-c", name)
 	for i, c := range commits {
-		file := fmt.Sprintf("branch-%d.txt", i)
-		if err := os.WriteFile(filepath.Join(e.primary, file), []byte(c.subject+"\n"), 0o600); err != nil {
+		file := c.file
+		if file == "" {
+			file = fmt.Sprintf("branch-%d.txt", i)
+		}
+		content := c.content
+		if content == "" {
+			content = c.subject + "\n"
+		}
+		if err := os.WriteFile(filepath.Join(e.primary, file), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		sh(t, e.primary, "git", "add", file)
@@ -71,6 +81,20 @@ func assertNoRuns(t *testing.T, e *env) {
 	if ids, _ := run.List(e.state); len(ids) != 0 {
 		t.Errorf("a refused run left run directories: %v", ids)
 	}
+}
+
+// runPrompts returns the run's turns' prompts, in turn order.
+func runPrompts(t *testing.T, dir *run.Dir, st *run.State) []string {
+	t.Helper()
+	prompts := make([]string, 0, st.Turns)
+	for n := 1; n <= st.Turns; n++ {
+		b, err := os.ReadFile(filepath.Join(dir.TurnDir(n), "prompt.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		prompts = append(prompts, string(b))
+	}
+	return prompts
 }
 
 func TestReviewABranchRefusesACheckedOutBranch(t *testing.T) {
@@ -427,5 +451,230 @@ func TestReviewTakesOneArgument(t *testing.T) {
 		if code != 2 || !strings.Contains(out, "give one PR, by number or URL, or one branch") {
 			t.Errorf("review %v: exit %d:\n%s; want exit 2 and the one-argument usage error", args, code, out)
 		}
+	}
+}
+
+func TestReviewALocalBranchToReadyAndMerge(t *testing.T) {
+	e := newEnv(t)
+	sh(t, e.primary, "git", "remote", "remove", "origin")
+	makeBranch(t, e, "kingpin/x",
+		reviewCommit{subject: "feat: one", body: "Why one.", file: "feature.txt", content: "the feature\n"},
+		reviewCommit{subject: "feat: two"})
+	first := sh(t, e.primary, "git", "rev-parse", "refs/heads/kingpin/x~1")
+	head := sh(t, e.primary, "git", "rev-parse", "refs/heads/kingpin/x")
+	code, out := runReview(t, "kingpin/x")
+	if code != 0 {
+		t.Fatalf("review kingpin/x: exit %d:\n%s", code, out)
+	}
+	dir, st := onlyRun(t)
+	if st.Status != run.Ended || !st.Ready || st.Round != 1 || st.Kind != run.KindReview || st.Publish != run.PublishLocal {
+		t.Fatalf("run = status %q, ready %v, round %d, kind %q, publish %q; want ended, ready, 1, review, local",
+			st.Status, st.Ready, st.Round, st.Kind, st.Publish)
+	}
+	if st.Reviewed != head {
+		t.Errorf("Reviewed = %q; want branch head %q", st.Reviewed, head)
+	}
+	wantDesc := fmt.Sprintf("The commits on kingpin/x, oldest first:\n\n### %s feat: one\n\nWhy one.\n\n### %s feat: two\n",
+		first[:10], head[:10])
+	got, err := os.ReadFile(dir.File(run.DescriptionFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != wantDesc {
+		t.Errorf("description.md = %q; want %q", got, wantDesc)
+	}
+	if strings.Index(string(got), "feat: one") > strings.Index(string(got), "feat: two") {
+		t.Errorf("description.md puts feat: two before feat: one:\n%s", got)
+	}
+	if got := sh(t, e.primary, "git", "rev-parse", "refs/heads/kingpin/x"); got != st.Reviewed {
+		t.Errorf("after the run refs/heads/kingpin/x = %q; want %q", got, st.Reviewed)
+	}
+	if _, err := os.Stat(st.Worktree); !os.IsNotExist(err) {
+		t.Errorf("the worktree %s is still there: %v", st.Worktree, err)
+	}
+	if !strings.Contains(out, "the branch kingpin/x was there before the run, so it stays") {
+		t.Errorf("output lacks the branch-stays line:\n%s", out)
+	}
+
+	oldMain := sh(t, e.primary, "git", "rev-parse", "main")
+	fg, lock := openBranchForeground(t, dir)
+	said, err := fg.merge()
+	lock.Release()
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	main := sh(t, e.primary, "git", "rev-parse", "main")
+	parents := strings.Fields(sh(t, e.primary, "git", "rev-list", "--parents", "-n", "1", "main"))
+	if len(parents) != 3 || parents[0] != main || parents[1] != oldMain || parents[2] != st.Reviewed {
+		t.Errorf("main's parents = %v; want %s %s %s", parents, main, oldMain, st.Reviewed)
+	}
+	if msg := sh(t, e.primary, "git", "log", "-1", "--format=%B", "main"); msg != "Merge branch 'kingpin/x' into main\n\nkingpin/x" {
+		t.Errorf("main's message = %q, want %q", msg, "Merge branch 'kingpin/x' into main\n\nkingpin/x")
+	}
+	if got := sh(t, e.primary, "git", "rev-parse", "refs/heads/kingpin/x"); got != st.Reviewed {
+		t.Errorf("after the merge refs/heads/kingpin/x = %q; want %q", got, st.Reviewed)
+	}
+	if !strings.HasPrefix(said, "Merged kingpin/x into main by merge") {
+		t.Errorf("said = %q; want it to start with %q", said, "Merged kingpin/x into main by merge")
+	}
+	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Errorf("a local review or merge called gh:\n%s", b)
+	}
+}
+
+func TestReviewABranchWithAFileQuotesIt(t *testing.T) {
+	e := newEnv(t)
+	sh(t, e.primary, "git", "remote", "remove", "origin")
+	makeBranch(t, e, "kingpin/x",
+		reviewCommit{subject: "feat: one", body: "Why one.", file: "feature.txt", content: "the feature\n"},
+		reviewCommit{subject: "feat: two"})
+	start := sh(t, e.primary, "git", "rev-parse", "refs/heads/kingpin/x")
+	why := filepath.Join(t.TempDir(), "why.md")
+	if err := os.WriteFile(why, []byte("Make login work\n\nThe form drops the session.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_MED", "1")
+	code, out := runReview(t, "kingpin/x", "--file", why)
+	if code != 0 {
+		t.Fatalf("review kingpin/x --file: exit %d:\n%s", code, out)
+	}
+	dir, st := onlyRun(t)
+	if st.Status != run.Ended || !st.Ready || st.Round != 2 || st.Kind != run.KindReview || st.Publish != run.PublishLocal {
+		t.Fatalf("run = status %q, ready %v, round %d, kind %q, publish %q; want ended, ready, 2, review, local",
+			st.Status, st.Ready, st.Round, st.Kind, st.Publish)
+	}
+	const desc = "The form drops the session.\n"
+	got, err := os.ReadFile(dir.File(run.DescriptionFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != desc {
+		t.Errorf("description.md = %q; want %q", got, desc)
+	}
+
+	var reviewer, fix string
+	for _, p := range runPrompts(t, dir, st) {
+		if reviewer == "" && strings.Contains(p, "## What you review") {
+			reviewer = p
+		}
+		if fix == "" && strings.Contains(p, "## Step: fix the review's findings") {
+			fix = p
+		}
+	}
+	if reviewer == "" {
+		t.Fatal("no reviewer prompt")
+	}
+	for _, want := range []string{
+		"Title: Make login work",
+		"> The form drops the session.",
+		`The issue: the branch's title and description, quoted below under "## The description".`,
+	} {
+		if !strings.Contains(reviewer, want) {
+			t.Errorf("the reviewer's first prompt lacks %q:\n%s", want, reviewer)
+		}
+	}
+	if fix == "" {
+		t.Fatal("no lead fix prompt")
+	}
+	for _, want := range []string{
+		"You did not write this branch.",
+		"Title: Make login work\n\n> The form drops the session.",
+	} {
+		if !strings.Contains(fix, want) {
+			t.Errorf("the lead's fix prompt lacks %q:\n%s", want, fix)
+		}
+	}
+	for _, unwanted := range []string{`"summary"`, `"description": true`, "pull request"} {
+		if strings.Contains(fix, unwanted) {
+			t.Errorf("the lead's fix prompt contains %q:\n%s", unwanted, fix)
+		}
+	}
+
+	oldMain := sh(t, e.primary, "git", "rev-parse", "main")
+	fg, lock := openBranchForeground(t, dir)
+	_, err = fg.merge()
+	lock.Release()
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	main := sh(t, e.primary, "git", "rev-parse", "main")
+	parents := strings.Fields(sh(t, e.primary, "git", "rev-list", "--parents", "-n", "1", "main"))
+	if len(parents) != 3 || parents[0] != main || parents[1] != oldMain || parents[2] != st.Reviewed {
+		t.Errorf("main's parents = %v; want %s %s %s", parents, main, oldMain, st.Reviewed)
+	}
+	if st.Reviewed == start {
+		t.Errorf("the fix left the branch at its original head %s", start)
+	}
+	if msg := sh(t, e.primary, "git", "log", "-1", "--format=%B", "main"); msg != "Merge branch 'kingpin/x' into main\n\nMake login work" {
+		t.Errorf("main's message = %q, want %q", msg, "Merge branch 'kingpin/x' into main\n\nMake login work")
+	}
+	if after, err := os.ReadFile(dir.File(run.DescriptionFile)); err != nil || string(after) != desc {
+		t.Errorf("description.md after the merge = %q, %v; want %q", after, err, desc)
+	}
+}
+
+func TestReviewABranchOnOriginPushesItsFix(t *testing.T) {
+	e := newEnv(t)
+	branchOrigin(t, e)
+	makeBranch(t, e, "kingpin/x",
+		reviewCommit{subject: "feat: one", body: "Why one.", file: "feature.txt", content: "the feature\n"},
+		reviewCommit{subject: "feat: two"})
+	pushBranch(t, e, "kingpin/x")
+	start := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "refs/heads/kingpin/x")
+	sh(t, e.primary, "git", "branch", "-D", "kingpin/x")
+	t.Setenv("FAKE_MED", "1")
+	code, out := runReview(t, "kingpin/x")
+	if code != 0 {
+		t.Fatalf("review kingpin/x: exit %d:\n%s", code, out)
+	}
+	dir, st := onlyRun(t)
+	if st.Status != run.Ended || !st.Ready || st.Round != 2 || st.Kind != run.KindReview || st.Publish != run.PublishBranch {
+		t.Fatalf("run = status %q, ready %v, round %d, kind %q, publish %q; want ended, ready, 2, review, branch",
+			st.Status, st.Ready, st.Round, st.Kind, st.Publish)
+	}
+	originHead := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "refs/heads/kingpin/x")
+	if originHead != st.Reviewed {
+		t.Errorf("origin's kingpin/x = %q; want Reviewed %q", originHead, st.Reviewed)
+	}
+	if st.Reviewed == start {
+		t.Errorf("the fix left origin's branch at its original head %s", start)
+	}
+	sh(t, e.primary, "git", "--git-dir", e.origin, "merge-base", "--is-ancestor", start, st.Reviewed)
+	feature, err := exec.Command("git", "--git-dir", e.origin, "show", "refs/heads/kingpin/x:feature.txt").Output()
+	if err != nil || string(feature) != "the feature.\n" {
+		t.Errorf("origin's feature.txt = %q, %v; want %q", feature, err, "the feature.\n")
+	}
+	if !strings.Contains(out, "pushed ") || !strings.Contains(out, "to kingpin/x") {
+		t.Errorf("output lacks the pushed line:\n%s", out)
+	}
+	if !strings.Contains(out, "the branch kingpin/x was there before the run, so it stays") {
+		t.Errorf("output lacks the branch-stays line:\n%s", out)
+	}
+	if got := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "refs/heads/kingpin/x"); got != st.Reviewed {
+		t.Errorf("after the run origin's refs/heads/kingpin/x = %q; want %q", got, st.Reviewed)
+	}
+
+	oldMain := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "main")
+	fg, lock := openBranchForeground(t, dir)
+	_, err = fg.merge()
+	lock.Release()
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	main := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "main")
+	parents := strings.Fields(sh(t, e.primary, "git", "--git-dir", e.origin, "rev-list", "--parents", "-n", "1", "main"))
+	if len(parents) != 3 || parents[0] != main || parents[1] != oldMain || parents[2] != st.Reviewed {
+		t.Errorf("origin main's parents = %v; want %s %s %s", parents, main, oldMain, st.Reviewed)
+	}
+	if msg := sh(t, e.primary, "git", "--git-dir", e.origin, "log", "-1", "--format=%B", "main"); msg != "Merge branch 'kingpin/x' into main\n\nkingpin/x" {
+		t.Errorf("origin main's message = %q, want %q", msg, "Merge branch 'kingpin/x' into main\n\nkingpin/x")
+	}
+	if got := sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "refs/heads/kingpin/x"); got != st.Reviewed {
+		t.Errorf("after the merge origin's refs/heads/kingpin/x = %q; want %q", got, st.Reviewed)
+	}
+	if _, err := os.Stat(filepath.Join(e.fakes, "gh.log")); !os.IsNotExist(err) {
+		b, _ := os.ReadFile(filepath.Join(e.fakes, "gh.log"))
+		t.Errorf("a branch review or merge called gh:\n%s", b)
 	}
 }
