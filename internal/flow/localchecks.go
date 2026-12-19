@@ -18,8 +18,8 @@ import (
 	"github.com/jvinet/kingpin/internal/run"
 )
 
-// localRun is the base branch's checks on one commit, as the checks step runs
-// them.
+// localChecks is the base branch's checks on one commit, as the checks step
+// runs them.
 type localChecks struct {
 	commit  string
 	checks  []repoconf.Check
@@ -174,8 +174,8 @@ func (l *Loop) pumpLocal(ctx context.Context) error {
 			}
 			l.crash("check:after")
 			logPath := l.Dir.CheckLog(lr.commit, rc.check.Name)
-			lr.results = append(lr.results, localResult(rc.check, rc.timeout, rc.out, logPath))
-			l.event(harness.Event{Kind: KindCheck, Text: localEndText(rc.check.Name, rc.out, rc.timeout, logPath, "")})
+			lr.results = append(lr.results, l.localResult(rc.check, rc.timeout, rc.out, logPath))
+			l.event(harness.Event{Kind: KindCheck, Text: localEndText(l.localName(rc.check.Name), rc.out, rc.timeout, logPath, "")})
 		default:
 		}
 	}
@@ -190,12 +190,12 @@ func (l *Loop) pumpLocal(ctx context.Context) error {
 			rec = nil
 		}
 		if rec != nil && rec.Command == c.Run && rec.Timeout.D() == timeout {
-			lr.results = append(lr.results, localResult(c, timeout, rec.Outcome, logPath))
-			l.event(harness.Event{Kind: KindCheck, Text: localEndText(c.Name, rec.Outcome, timeout, logPath, " (recorded earlier, not run again)")})
+			lr.results = append(lr.results, l.localResult(c, timeout, rec.Outcome, logPath))
+			l.event(harness.Event{Kind: KindCheck, Text: localEndText(l.localName(c.Name), rec.Outcome, timeout, logPath, " (recorded earlier, not run again)")})
 			continue
 		}
 		l.crash("check:before")
-		l.event(harness.Event{Kind: KindCheck, Text: fmt.Sprintf("check %s: %s, on %s", c.Name, printable.Line(c.Run), short(lr.commit))})
+		l.event(harness.Event{Kind: KindCheck, Text: fmt.Sprintf("check %s: %s, on %s", l.localName(c.Name), printable.Line(c.Run), short(lr.commit))})
 		if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 			return err
 		}
@@ -230,14 +230,24 @@ func (l *Loop) pumpLocal(ctx context.Context) error {
 	return nil
 }
 
+// localName is how a check of .kingpin.yaml is named in results and events:
+// local/<name> in a run with a pull request, to tell it from GitHub's, and
+// as written otherwise.
+func (l *Loop) localName(name string) string {
+	if l.st.NoPR() {
+		return name
+	}
+	return "local/" + name
+}
+
 // localResult is the check result recorded for one check's outcome.
-func localResult(c repoconf.Check, timeout time.Duration, out checkrun.Outcome, logPath string) review.CheckRun {
+func (l *Loop) localResult(c repoconf.Check, timeout time.Duration, out checkrun.Outcome, logPath string) review.CheckRun {
 	bucket := review.BucketPass
 	if !out.Passed() {
 		bucket = review.BucketFail
 	}
 	return review.CheckRun{
-		Name:   c.Name,
+		Name:   l.localName(c.Name),
 		Bucket: bucket,
 		Local: &review.LocalCheck{
 			Command: c.Run,
@@ -283,6 +293,15 @@ func localTail(logPath string) string {
 // localDone reports whether every local check has an outcome.
 func (l *Loop) localDone() bool {
 	return l.local != nil && l.local.running == nil && l.local.next >= len(l.local.checks)
+}
+
+// localResults returns the local checks' results when they are for the
+// published commit, and nil otherwise.
+func (l *Loop) localResults() []review.CheckRun {
+	if l.st.LocalChecks == nil || l.st.LocalChecks.Commit != l.st.Pushed {
+		return nil
+	}
+	return l.st.LocalChecks.Results
 }
 
 // waitLocal runs the local checks and returns their results.

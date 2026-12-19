@@ -492,11 +492,14 @@ func (l *Loop) sleep(ctx context.Context, d time.Duration) error {
 		if err := l.drainInbox(ctx); err != nil {
 			return err
 		}
+		if err := l.pumpLocal(ctx); err != nil {
+			return err
+		}
 		left := time.Until(deadline)
 		if left <= 0 {
 			return nil
 		}
-		if !l.waitPoll(ctx, min(left, l.deps.Poll)) {
+		if !l.waitPollFor(ctx, min(left, l.deps.Poll), l.checkWake()) {
 			return ctx.Err()
 		}
 	}

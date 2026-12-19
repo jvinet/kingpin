@@ -403,15 +403,26 @@ An outcome recorded for the same commit, command and timeout is not run again; a
 check cut short runs again. A failure goes to the lead's check fix before any
 review, and the verdict needs every check to pass.
 
+kingpin's own checks are named `local/<name>` in results, events and the check
+fix's items, to tell them from GitHub's; their log and record files keep the
+bare name. A GitHub check itself named `local/<name>` shares its name with
+kingpin's.
+
+In a run with a pull request, these checks start when the checks step begins,
+after the conflict check, and progress while kingpin waits for GitHub's.
+`--checks-settle` waits for GitHub's checks only: a local check is listed at
+once, so if it counted the settle wait would end before GitHub registered its
+own checks. The step ends when no check of either kind is pending: GitHub's are
+bounded by `--checks-wait` from the end of the settle wait, and kingpin's by
+their own timeouts. kingpin logs one summary over both kinds, such as
+`checks on abc1234: 2 pass, 1 fail (failing: local/lint)`.
+
 A check is stopped like a worker at its timeout and when the loop exits, and
 leaves no process behind. A process that a check leaves running in the
 background after the check exits is not stopped.
 
 A check runs with your privileges, on the code of the run's branch, outside any
 harness's guard: it is exactly what running it by hand in the worktree would be.
-
-For now this applies to runs with no pull request (`--publish branch` or
-`local`).
 
 ## Documentation
 

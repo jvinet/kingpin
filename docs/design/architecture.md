@@ -1844,9 +1844,11 @@ no stream holds a compaction event.
    the run stops at the checks step when it cannot (see
    [Running a rejected check again](#running-a-rejected-check-again)). A PR with
    no checks goes on to review, and so does one whose checks are still pending at
-   the bound. A run
-   with no pull request runs only the base branch's `.kingpin.yaml` checks, if
-   any (see [Checks that kingpin runs](#checks-that-kingpin-runs)), and asks git
+   the bound. Kingpin's own checks from the base branch's `.kingpin.yaml` run
+   alongside GitHub's in a run with a PR: they start after the conflict check and
+   progress while kingpin waits for GitHub's, and `--checks-settle` counts
+   GitHub's checks only (see [Checks that kingpin runs](#checks-that-kingpin-runs)).
+   A run with no pull request runs only those checks, if any, and asks git
    whether the branch merges instead of GitHub (see
    [Without a pull request](#without-a-pull-request)).
 6. **Review.** One reviewer turn, in a fresh session, under the
@@ -2273,8 +2275,20 @@ on. A check is stopped by `harness.Stop` at its timeout and when the loop exits,
 and leaves no process behind, with the same grace as a worker; a background
 process the check itself left behind after it exited is not stopped.
 
-This covers runs with no pull request for now: `--publish branch` and `local`.
-A run with a pull request keeps GitHub's checks.
+Kingpin's own checks are named `local/<name>` in results, events and the check
+fix's items, to tell them from GitHub's; their log and record files keep the
+bare name. A GitHub check itself named `local/<name>` shares its name with
+kingpin's.
+
+In a run with a pull request, the `.kingpin.yaml` checks start when the checks
+step begins, after the conflict check, and progress while kingpin waits for
+GitHub's. `--checks-settle` waits for GitHub's checks only: GitHub registers a
+push's checks 3 to 10 s after it (*The loop*, step 5), and a local check is
+listed at once, so if it counted the settle wait would end before GitHub's
+appeared. The step ends when no check of either kind is pending: GitHub's are
+bounded by `--checks-wait` from the end of the settle wait, and kingpin's by
+their own timeouts. The step logs one summary over both kinds, such as
+`checks on abc1234: 2 pass, 1 fail (failing: local/lint)`.
 
 ### Reviewing an existing PR: `kingpin review <pr>`
 

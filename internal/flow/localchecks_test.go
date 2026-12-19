@@ -2,6 +2,7 @@ package flow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jvinet/kingpin/internal/checkrun"
 	"github.com/jvinet/kingpin/internal/git"
+	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/repoconf"
 	"github.com/jvinet/kingpin/internal/review"
@@ -658,6 +660,74 @@ func TestTheVerdictCountsLocalChecks(t *testing.T) {
 			t.Errorf("verdict with local results for another commit: ready %v, failing %+v; want ready", v.Ready, v.Failing)
 		}
 	})
+
+	t.Run("PR run", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			head, err := w.repo.Head(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			branch := w.repo.branch
+			w.repo.mu.Lock()
+			w.repo.remote[branch] = head
+			w.repo.pushedAt[head] = time.Now()
+			w.repo.mu.Unlock()
+			w.gh.mu.Lock()
+			w.gh.prs = []*github.PR{{Number: 7, URL: "https://github.com/o/r/pull/7", HeadRefName: branch, BaseRefName: "main", State: "OPEN"}}
+			w.gh.mu.Unlock()
+			w.gh.checksFor = func(_ string, since time.Duration) []review.CheckRun {
+				link := "https://github.com/o/r/actions/runs/11/job/1"
+				if since < 30*time.Second {
+					return []review.CheckRun{{Name: "ci", Bucket: review.BucketPending, Link: link}}
+				}
+				return []review.CheckRun{{Name: "ci", Bucket: review.BucketPass, Link: link}}
+			}
+			localFail := review.CheckRun{
+				Name:   "local/test",
+				Bucket: review.BucketFail,
+				Local:  &review.LocalCheck{Command: "make test", Result: "exit 2", Log: "/x/test.log"},
+			}
+			d := w.newRun(func(st *run.State) {
+				st.Round = 1
+				st.Pushed = head
+				st.PR = &run.PR{Number: 7, URL: "https://github.com/o/r/pull/7"}
+				st.LocalChecks = &run.LocalChecks{Commit: head, Results: []review.CheckRun{localFail}}
+			})
+			l, err := newLoop(d, w.state(d), w.deps())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, v, err := l.verdict(t.Context(), &review.Reviewed{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Ready || len(v.Failing) != 1 || v.Failing[0].Name != "local/test" {
+				t.Errorf("verdict = ready %v, failing %+v; want not ready with local/test failing", v.Ready, v.Failing)
+			}
+			// A passing local result while ci is pending is carried through the
+			// wait for ci, not dropped from the verdict.
+			l.st.LocalChecks.Results = []review.CheckRun{{
+				Name:   "local/test",
+				Bucket: review.BucketPass,
+				Local:  &review.LocalCheck{Command: "make test", Result: "pass", Log: "/x/test.log"},
+			}}
+			checks, v, err := l.verdict(t.Context(), &review.Reviewed{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !v.Ready {
+				t.Errorf("verdict after waiting for ci: ready %v, failing %+v; want ready", v.Ready, v.Failing)
+			}
+			var names []string
+			for _, c := range checks {
+				names = append(names, c.Name)
+			}
+			if !slices.Contains(names, "ci") || !slices.Contains(names, "local/test") {
+				t.Errorf("verdict checks = %v, want ci and local/test", names)
+			}
+		})
+	})
 }
 
 func TestAKilledLoopsCheckIsStoppedOnResume(t *testing.T) {
@@ -778,6 +848,275 @@ func TestAnUnreadableRecordRunsTheCheckAgain(t *testing.T) {
 		rec, err := d.ReadCheckRecord(commit, "test")
 		if err != nil || rec == nil {
 			t.Errorf("rewritten record = %+v, %v; want one", rec, err)
+		}
+	})
+}
+
+func TestThePRSettleWaitCountsGitHubsChecksOnly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "origin/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n")
+		w.gh.checksFor = func(_ string, since time.Duration) []review.CheckRun {
+			if since < 10*time.Second {
+				return nil
+			}
+			return []review.CheckRun{{Name: "ci", Bucket: review.BucketPass, Link: "https://github.com/o/r/actions/runs/11/job/1"}}
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		commit := st.Pushed
+		if commit == "" {
+			t.Fatal("the run has no pushed commit")
+		}
+		shortCommit := short(commit)
+		var matching []harness.Event
+		for _, e := range eventsOf(t, d, KindChecks) {
+			if strings.HasPrefix(e.Text, "checks on "+shortCommit+":") {
+				matching = append(matching, e)
+			}
+		}
+		if len(matching) != 1 || matching[0].Text != "checks on "+shortCommit+": 2 pass" {
+			t.Errorf("checks events on %s = %+v, want one %q", shortCommit, matching, "checks on "+shortCommit+": 2 pass")
+		}
+		body, err := os.ReadFile(d.File("rounds", "1", "checks.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var recorded []review.CheckRun
+		if err := json.Unmarshal(body, &recorded); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, c := range recorded {
+			names = append(names, c.Name)
+		}
+		for _, want := range []string{"ci", "local/test"} {
+			if !slices.Contains(names, want) {
+				t.Errorf("rounds/1/checks.json names = %v, want %q", names, want)
+			}
+		}
+		checkEvents := eventsOf(t, d, KindCheck)
+		if len(checkEvents) == 0 {
+			t.Fatal("no check events")
+		}
+		for _, e := range checkEvents {
+			if !strings.HasPrefix(e.Text, "check local/test:") {
+				t.Errorf("check event does not name local/test: %q", e.Text)
+			}
+		}
+		rec, err := d.ReadCheckRecord(commit, "test")
+		if err != nil || rec == nil {
+			t.Errorf("record for bare name test = %+v, %v; want one", rec, err)
+		}
+	})
+}
+
+func TestALocalCheckFailingInAPRRunIsFixedAsLocal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "origin/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n")
+		w.gh.checksFor = func(_ string, _ time.Duration) []review.CheckRun {
+			return []review.CheckRun{{Name: "ci", Bucket: review.BucketPass, Link: "https://github.com/o/r/actions/runs/11/job/1"}}
+		}
+		firstHead := sha("feat: implement X")
+		w.checkOutcome = func(_ context.Context, _ checkrun.Spec, head string) (checkrun.Outcome, error) {
+			if head == firstHead {
+				return checkrun.Outcome{Exit: 2, Duration: time.Second}, nil
+			}
+			return checkrun.Outcome{Duration: time.Second}, nil
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.CheckFixSeq != 1 {
+			t.Fatalf("run: %s ready %v check fixes %d: %s", st.Status, st.Ready, st.CheckFixSeq, st.Reason)
+		}
+		found := false
+		for _, p := range w.prompts["lead"] {
+			if strings.Contains(p, "- local/test (fail)") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("no lead check-fix prompt names local/test as failing: %q", w.prompts["lead"])
+		}
+	})
+}
+
+func TestAPRRunWithNoCIRunsItsOwnChecks(t *testing.T) {
+	t.Run("with local checks", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			w.agent.findings = map[int][]review.Finding{1: {}}
+			base, err := w.repo.Resolve(t.Context(), "origin/main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n")
+			d := w.newRun(nil)
+			st := mustLoop(t, w, d)
+			if st.Status != run.Ended || !st.Ready {
+				t.Fatalf("run: %s: %s", st.Status, st.Reason)
+			}
+			shortCommit := short(st.Pushed)
+			noGH := "no GitHub checks reported for " + shortCommit + " after 1m0s: going on with .kingpin.yaml's"
+			summary := "checks on " + shortCommit + ": 1 pass"
+			evs := eventsOf(t, d, KindChecks)
+			noGHAt, summaryAt := -1, -1
+			for i, e := range evs {
+				if e.Text == noGH {
+					noGHAt = i
+				}
+				if e.Text == summary {
+					summaryAt = i
+				}
+			}
+			if noGHAt < 0 || summaryAt < 0 || summaryAt < noGHAt {
+				t.Errorf("checks events = %+v; want %q then %q", evs, noGH, summary)
+			}
+		})
+	})
+	t.Run("with no local checks", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			w.agent.findings = map[int][]review.Finding{1: {}}
+			d := w.newRun(nil)
+			st := mustLoop(t, w, d)
+			if st.Status != run.Ended || !st.Ready {
+				t.Fatalf("run: %s: %s", st.Status, st.Reason)
+			}
+			want := "no checks reported for " + short(st.Pushed) + " after 1m0s: going on without them"
+			if !hasEvent(t, d, KindChecks, want) {
+				t.Errorf("no avoids-checks event %q: %+v", want, eventsOf(t, d, KindChecks))
+			}
+			for _, e := range eventsOf(t, d, KindChecks) {
+				if strings.HasPrefix(e.Text, "checks on ") {
+					t.Errorf("unexpected checks summary event: %q", e.Text)
+				}
+			}
+		})
+	})
+}
+
+func TestGitHubsWaitCountsFromTheSettleNotFromTheLocalChecks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "origin/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n")
+		w.gh.checksFor = func(_ string, _ time.Duration) []review.CheckRun {
+			return []review.CheckRun{{Name: "ci", Bucket: review.BucketPending, Link: "https://github.com/o/r/actions/runs/11/job/1"}}
+		}
+		w.checkOutcome = func(_ context.Context, _ checkrun.Spec, _ string) (checkrun.Outcome, error) {
+			time.Sleep(20 * time.Minute)
+			return checkrun.Outcome{Duration: time.Second}, nil
+		}
+		d := w.newRun(nil)
+		mustLoop(t, w, d)
+		pushes := eventsOf(t, d, KindPush)
+		if len(pushes) == 0 {
+			t.Fatal("no push event")
+		}
+		pushTime := pushes[0].Time
+		var still *harness.Event
+		for _, e := range eventsOf(t, d, KindChecks) {
+			if strings.Contains(e.Text, "still pending after 30m0s") {
+				if still == nil {
+					still = &e
+				}
+			}
+		}
+		if still == nil {
+			t.Fatalf("no still pending event: %+v", eventsOf(t, d, KindChecks))
+		}
+		if d := still.Time.Sub(pushTime); d >= 31*time.Minute {
+			t.Errorf("still pending event at push+%s; want less than 31m", d)
+		}
+		for _, want := range []string{"1 pending", "1 pass"} {
+			if !strings.Contains(still.Text, want) {
+				t.Errorf("still pending event %q lacks %q", still.Text, want)
+			}
+		}
+	})
+}
+
+func TestLocalNameIsPrefixedOnlyInAPRRun(t *testing.T) {
+	pr := &run.State{}
+	branch := &run.State{}
+	branchRun(branch)
+	local := &run.State{}
+	localRun(local)
+	for _, c := range []struct {
+		name string
+		st   *run.State
+		want string
+	}{
+		{"pr", pr, "local/lint"},
+		{"branch", branch, "lint"},
+		{"local", local, "lint"},
+	} {
+		l := &Loop{st: c.st}
+		if got := l.localName("lint"); got != c.want {
+			t.Errorf("%s localName = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestALocalCheckStartsDuringTheSettleWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "origin/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n")
+		w.gh.checksFor = func(_ string, since time.Duration) []review.CheckRun {
+			if since < 50*time.Second {
+				return nil
+			}
+			return []review.CheckRun{{Name: "ci", Bucket: review.BucketPass, Link: "https://github.com/o/r/actions/runs/11/job/1"}}
+		}
+		var startedAt time.Time
+		w.checkOutcome = func(_ context.Context, _ checkrun.Spec, _ string) (checkrun.Outcome, error) {
+			w.mu.Lock()
+			startedAt = time.Now()
+			w.mu.Unlock()
+			return checkrun.Outcome{Duration: time.Second}, nil
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		pushes := eventsOf(t, d, KindPush)
+		if len(pushes) == 0 {
+			t.Fatal("no push event")
+		}
+		w.mu.Lock()
+		start := startedAt
+		w.mu.Unlock()
+		if start.IsZero() {
+			t.Fatal("the check never started")
+		}
+		if !start.Before(pushes[0].Time.Add(50 * time.Second)) {
+			t.Errorf("local check started %s after the push, want before 50s", start.Sub(pushes[0].Time))
 		}
 	})
 }

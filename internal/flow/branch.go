@@ -145,8 +145,6 @@ func (l *Loop) readChecks(ctx context.Context) ([]review.CheckRun, error) {
 			return nil, err
 		}
 	}
-	if l.st.LocalChecks != nil && l.st.LocalChecks.Commit == l.st.Pushed {
-		checks = append(checks, l.st.LocalChecks.Results...)
-	}
+	checks = append(checks, l.localResults()...)
 	return checks, nil
 }
