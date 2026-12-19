@@ -147,7 +147,8 @@ type span struct {
 
 // marks finds the words in a line's text that get a style of their own: a
 // step, a turn and how it ended, a round or a brief, the tool a worker
-// calls, who does a piece of the plan, a verdict and the checks' counts. A
+// calls, who does a piece of the plan, a verdict, the checks' counts and how
+// a check ended. A
 // tool's output and usage are dimmed whole. A worker's own words are never
 // marked, so a step's name or a number in what it says stays plain. A
 // person's are painted whole in the person's style, and no word in them is
@@ -201,6 +202,14 @@ func marks(e harness.Event, text string) []span {
 		add(checkCount, 0, byLastWord)
 	case flow.KindChecks:
 		add(checkCount, 0, byLastWord)
+	case flow.KindCheck:
+		// How the check ended, right after its name; a start event's command
+		// is never marked. A name holds no ": ", so the first one ends it.
+		if e.Tool == flow.CheckPassed || e.Tool == flow.CheckFailed {
+			if i := strings.Index(text, ": "); i >= 0 && strings.HasPrefix(text[i+2:], e.Tool+" ") {
+				s = append(s, span{i + 2, i + 2 + len(e.Tool), wordStyle[e.Tool]})
+			}
+		}
 	case flow.KindSteer:
 		// kingpin's note on what the message did, then the person's words.
 		// A note cut short has no words after it.

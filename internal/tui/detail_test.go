@@ -259,3 +259,34 @@ func TestEventDetailShowsRunFiles(t *testing.T) {
 		t.Errorf("insideRunFile(empty path) = %q, %v; want \"\", false", text, ok)
 	}
 }
+
+func TestACheckEventsTextShowsItsLog(t *testing.T) {
+	f := newFixture(t).failingCheck()
+	a := f.app(true, 120, 40)
+	evs, err := f.dir.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failEvent harness.Event
+	for _, e := range evs {
+		if e.Kind == flow.KindCheck && e.Tool == flow.CheckFailed {
+			failEvent = e
+			break
+		}
+	}
+	if failEvent.Kind == "" {
+		t.Fatal("no failing check event")
+	}
+	lines := func(d *detail) string { return ansi.Strip(strings.Join(d.lines(120), "\n")) }
+	got := lines(eventDetail(&a.st, f.dir, failEvent))
+	for _, want := range []string{
+		"check test: fail (exit 2) after 41s; log: /r/checks/abc1234567/test.log",
+		"line 1",
+		"line 149",
+		"line 150 xxx",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("check event detail lacks %q:\n%s", want, got)
+		}
+	}
+}

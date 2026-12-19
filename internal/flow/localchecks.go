@@ -175,7 +175,11 @@ func (l *Loop) pumpLocal(ctx context.Context) error {
 			l.crash("check:after")
 			logPath := l.Dir.CheckLog(lr.commit, rc.check.Name)
 			lr.results = append(lr.results, l.localResult(rc.check, rc.timeout, rc.out, logPath))
-			l.event(harness.Event{Kind: KindCheck, Text: localEndText(l.localName(rc.check.Name), rc.out, rc.timeout, logPath, "")})
+			tool := CheckFailed
+			if rc.out.Passed() {
+				tool = CheckPassed
+			}
+			l.event(harness.Event{Kind: KindCheck, Tool: tool, Text: localEndText(l.localName(rc.check.Name), rc.out, rc.timeout, logPath, "")})
 		default:
 		}
 	}
@@ -191,7 +195,11 @@ func (l *Loop) pumpLocal(ctx context.Context) error {
 		}
 		if rec != nil && rec.Command == c.Run && rec.Timeout.D() == timeout {
 			lr.results = append(lr.results, l.localResult(c, timeout, rec.Outcome, logPath))
-			l.event(harness.Event{Kind: KindCheck, Text: localEndText(l.localName(c.Name), rec.Outcome, timeout, logPath, " (recorded earlier, not run again)")})
+			tool := CheckFailed
+			if rec.Passed() {
+				tool = CheckPassed
+			}
+			l.event(harness.Event{Kind: KindCheck, Tool: tool, Text: localEndText(l.localName(c.Name), rec.Outcome, timeout, logPath, " (recorded earlier, not run again)")})
 			continue
 		}
 		l.crash("check:before")
@@ -266,7 +274,7 @@ func localEndText(name string, out checkrun.Outcome, timeout time.Duration, logP
 		return fmt.Sprintf("check %s: pass after %s%s", name, dur, suffix)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "check %s: fail (%s) after %s; log: %s%s\n", name, out.Result(timeout), dur, logPath, suffix)
+	fmt.Fprintf(&b, "check %s: fail (%s) after %s%s; log: %s\n", name, out.Result(timeout), dur, suffix, logPath)
 	if len(out.Changes) > 0 {
 		b.WriteString("The check changed the worktree:\n")
 		b.WriteString(strings.Join(out.Changes, "\n"))

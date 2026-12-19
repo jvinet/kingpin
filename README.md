@@ -399,6 +399,12 @@ Exit 0 passes; any other exit, a signal or the timeout fails. A check that
 changes `git status --porcelain` fails, and its changes are left in the worktree
 for the lead's check fix.
 
+Each check logs an event when it starts (`check test: make check, on abc1234`) and
+when it ends (`check test: pass after 3m12s`, or `check test: fail (exit 2) after
+41s; log: <path>`). The console, `kingpin watch` and the view's events show that
+one line. In the view, the text of a failure's event (`enter`) adds the end of
+its log.
+
 The check fix gives the lead each failing check's command, its result, its log
 path and the log's last 100 lines (or its last 20,000 characters, when that is
 less), with control characters made printable, and the changes for a check that

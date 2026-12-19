@@ -48,6 +48,8 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 		"tools/end":   func(a *App) { press(a, "tab", "t", "$") },
 		"help":        func(a *App) { press(a, "?") },
 		"text":        func(a *App) { press(a, "tab", "enter") },
+		"check/row":   func(a *App) { press(a, "tab", "w") },
+		"check/text":  func(a *App) { press(a, "tab", "enter") },
 		"search":      func(a *App) { press(a, "tab", "enter", "/", "a") },
 		"command":     func(a *App) { press(a, ":", "r") },
 		"filter":      func(a *App) { press(a, "/", "x") },
@@ -72,7 +74,8 @@ func TestTheScreenIsTheTerminalsSize(t *testing.T) {
 	// page one that waits on the answers.
 	reply := strings.Repeat("a long reply, ", 60)
 	answered := newFixture(t).askingAfter(reply).answered(run.Answer{Answer: "b"}, run.Answer{Answer: strings.Repeat("in my own words, ", 30)})
-	on := map[string]*fixture{"questions": answered, "answers": answered, "merge/refused": branchMergeFixture(t)}
+	check := newFixture(t).failingCheck()
+	on := map[string]*fixture{"questions": answered, "answers": answered, "merge/refused": branchMergeFixture(t), "check/row": check, "check/text": check}
 	asking := newFixture(t).askingAfter(reply)
 	for name := range states {
 		if strings.HasPrefix(name, "page") {

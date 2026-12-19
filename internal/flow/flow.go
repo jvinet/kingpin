@@ -91,6 +91,13 @@ const (
 	AnsweredByKingpin = "kingpin"
 )
 
+// How a check of .kingpin.yaml ended, in its end event's Tool. Its start
+// event has no Tool.
+const (
+	CheckPassed = "pass"
+	CheckFailed = "fail"
+)
+
 // GitHub is what the loop asks of GitHub. *github.Client implements it.
 type GitHub interface {
 	Issue(ctx context.Context, n int) (github.Issue, error)

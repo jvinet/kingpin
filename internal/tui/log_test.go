@@ -549,3 +549,35 @@ func TestAPersonsRowStandsOut(t *testing.T) {
 		}
 	}
 }
+
+func TestACheckRowShowsItsFirstLine(t *testing.T) {
+	a := newFixture(t).failingCheck().app(true, 120, 40)
+	j := -1
+	for i, id := range a.log.rows {
+		if a.log.event(id).Tool == flow.CheckFailed {
+			j = i
+			break
+		}
+	}
+	if j < 0 {
+		t.Fatal("no row for the failing check")
+	}
+	first := "check test: fail (exit 2) after 41s; log: /r/checks/abc1234567/test.log"
+	if text, _ := a.log.text(a.log.rows[j], console.Plain); text != first {
+		t.Errorf("row text = %q, want %q", text, first)
+	}
+	if n := a.log.lineCount(j); n != 1 {
+		t.Errorf("lineCount = %d, want 1", n)
+	}
+	for _, row := range screen(a) {
+		for _, bad := range []string{"line 1 ", "line 150", "line 2"} {
+			if strings.Contains(row, bad) {
+				t.Errorf("screen row %q holds %q", row, bad)
+			}
+		}
+	}
+	press(a, "tab", "w")
+	if got, want := a.log.lineCount(j), len(console.Wrap(first, a.log.textWidth())); got != want {
+		t.Errorf("wrapped lineCount = %d, want %d", got, want)
+	}
+}

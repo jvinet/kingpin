@@ -1681,3 +1681,114 @@ func TestFence(t *testing.T) {
 		})
 	}
 }
+
+func TestACheckEventSaysHowItEnded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n")
+		firstHead := sha("feat: implement X")
+		w.checkOutcome = func(_ context.Context, _ checkrun.Spec, head string) (checkrun.Outcome, error) {
+			if head == firstHead {
+				return checkrun.Outcome{Exit: 2, Duration: time.Second}, nil
+			}
+			return checkrun.Outcome{Duration: time.Second}, nil
+		}
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		failLine := "check test: fail (exit 2) after 1s; log: " + d.CheckLog(firstHead, "test")
+		var starts, fail, pass int
+		for _, e := range eventsOf(t, d, KindCheck) {
+			first, _, _ := strings.Cut(e.Text, "\n")
+			if strings.Contains(e.Text, ": make test, on ") {
+				starts++
+				if e.Tool != "" {
+					t.Errorf("start event %q has Tool %q, want empty", e.Text, e.Tool)
+				}
+			}
+			if first == failLine {
+				fail++
+				if e.Tool != CheckFailed {
+					t.Errorf("fail event %q has Tool %q, want %q", first, e.Tool, CheckFailed)
+				}
+			}
+			if e.Text == "check test: pass after 1s" {
+				pass++
+				if e.Tool != CheckPassed {
+					t.Errorf("pass event %q has Tool %q, want %q", e.Text, e.Tool, CheckPassed)
+				}
+			}
+		}
+		if starts < 2 || fail != 1 || pass != 1 {
+			t.Errorf("check events: %d starts, %d fail, %d pass; want 2, 1, 1: %+v", starts, fail, pass, eventsOf(t, d, KindCheck))
+		}
+	})
+}
+
+func TestARecordedCheckSaysHowItEnded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n    timeout: 5m\n  - name: lint\n    run: make lint\n    timeout: 5m\n")
+		firstHead := sha("feat: implement X")
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		if err := d.WriteCheckRecord(firstHead, run.CheckRecord{
+			Name: "test", Command: "make test", Timeout: profile.Duration(5 * time.Minute),
+			Outcome: checkrun.Outcome{Exit: 2, Duration: time.Second},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.WriteCheckRecord(firstHead, run.CheckRecord{
+			Name: "lint", Command: "make lint", Timeout: profile.Duration(5 * time.Minute),
+			Outcome: checkrun.Outcome{Duration: time.Second},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		for _, c := range checkCallsOf(w) {
+			if c.Head == firstHead {
+				t.Errorf("check ran on %s despite its record: %+v", short(firstHead), c)
+			}
+		}
+		failFirst := "check test: fail (exit 2) after 1s (recorded earlier, not run again); log: " + d.CheckLog(firstHead, "test")
+		passText := "check lint: pass after 1s (recorded earlier, not run again)"
+		var fail, pass int
+		for _, e := range eventsOf(t, d, KindCheck) {
+			first, _, _ := strings.Cut(e.Text, "\n")
+			if first == failFirst {
+				fail++
+				if e.Tool != CheckFailed {
+					t.Errorf("recorded fail event has Tool %q, want %q", e.Tool, CheckFailed)
+				}
+			}
+			if e.Text == passText {
+				pass++
+				if e.Tool != CheckPassed {
+					t.Errorf("recorded pass event has Tool %q, want %q", e.Tool, CheckPassed)
+				}
+			}
+		}
+		if fail != 1 {
+			t.Errorf("recorded fail events = %d, want 1: %+v", fail, eventsOf(t, d, KindCheck))
+		}
+		if pass != 1 {
+			t.Errorf("recorded pass events = %d, want 1: %+v", pass, eventsOf(t, d, KindCheck))
+		}
+	})
+}

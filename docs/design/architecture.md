@@ -1388,7 +1388,8 @@ From top to bottom:
   request (Setup, Clarify, Implement, Publish), and a group for each round. A group
   lists its turns, each with its role, how it ended or the brief it worked on, and
   how long it took, and between them the events worth a row of their own: checks,
-  a verdict, a push, the PR (a branch publish, whose text holds ` is on origin` and
+  each `.kingpin.yaml` check as it starts and ends, a verdict, a push, the PR (a
+  branch publish, whose text holds ` is on origin` and
   no pull request number, is labeled `branch on origin`). Each group shows how far
   into the run it began.
   `z` hides it, with the usage under it, so that the events take the whole width,
@@ -2277,6 +2278,17 @@ and an event. The lead can reject a failure with its evidence and commit
 nothing, and kingpin then runs the rejected local check again on the same commit
 (see [Running a rejected check again](#running-a-rejected-check-again)); a
 person cannot run a failed check again.
+
+The loop logs a `check` event when one starts (`check test: make check, on
+abc1234`) and when it ends (`check test: pass after 3m12s`, or `check test: fail
+(exit 2) after 41s; log: <path>`; a recorded check's end has ` (recorded
+earlier, not run again)` before `; log: `). The end event's Tool is `pass` or
+`fail`: that is what the console colors, green or red as the checks' counts,
+and what the timeline reads, so a command's own words are never marked. A row in
+the console, `kingpin watch` and the view's events shows only the first line,
+and the view's text of the event (`enter`) the whole event, with a failure's log
+tail. A stretch with no checks summary is labeled by its last check event,
+without a failure's log path.
 
 A check's record in `checks/<commit>/<name>.json` holds its command, timeout,
 exit, signal, timed_out, duration and changes. A record is
