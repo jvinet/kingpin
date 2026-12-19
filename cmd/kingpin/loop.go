@@ -180,7 +180,7 @@ func cmdReview(ctx context.Context, args []string) int {
 	publish := fs.String("publish", "", publishUsage)
 	base := fs.String("base", "", "A branch's base (default: origin's HEAD, or the checked-out one)")
 	file := fs.String("file", "", "What a branch is for; - reads standard input (default: its commits)")
-	worktree := fs.String("worktree", "", "The worktree (default ../<repo>-pr<n> or ../<repo>-review-<branch>)")
+	worktree := fs.String("worktree", "", "The worktree (default ../<repo>-pr<n> or ../<repo>-review-<slug>)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return parsed(err)

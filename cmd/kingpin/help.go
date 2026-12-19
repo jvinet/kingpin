@@ -147,8 +147,9 @@ var pages = map[string]page{
 			"branch on origin: kingpin fetches it, makes the worktree on it, and pushes " +
 			"the fixes to it. With no origin, or with --publish local, it is a local " +
 			"branch, and fixes are commits on it. A branch named 123 is a branch. The " +
-			"base is --base, or origin's HEAD, or with no origin the branch checked out " +
-			"in the primary checkout. --file says what the branch is for: its first line " +
+			"base is --base; otherwise origin's HEAD for a branch on origin, and the " +
+			"branch checked out in the primary checkout for a local branch. --file says " +
+			"what the branch is for: its first line " +
 			"is the title, and the rest is the body. Without it, the branch's commit " +
 			"messages say it, under the branch's name. The branch stays at the run's " +
 			"end, and after :merge.",

@@ -159,6 +159,13 @@ func TestReviewPageListsItsBranchFlags(t *testing.T) {
 			t.Errorf("the Branch and description group lacks --%s:\n%s", strings.TrimPrefix(flag, "--"), out)
 		}
 	}
+	flat := strings.Join(strings.Fields(out), " ")
+	if !strings.Contains(flat, "the branch checked out in the primary checkout for a local branch") {
+		t.Errorf("the review page lacks the local default base sentence:\n%s", out)
+	}
+	if !strings.Contains(flat, "../<repo>-review-<slug>") || strings.Contains(out, "../<repo>-review-<branch>") {
+		t.Errorf("the review page's --worktree default is wrong:\n%s", out)
+	}
 	checkLines(t, "review", out)
 }
 
