@@ -2857,3 +2857,68 @@ func TestRepoChecksReturnsTheSaveError(t *testing.T) {
 		})
 	}
 }
+
+func TestAFailedLocalCheckCountsWhenGitHubsChecksStayPending(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "origin/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n")
+		link := "https://github.com/o/r/actions/runs/11/job/1"
+		w.gh.checksFor = func(_ string, _ time.Duration) []review.CheckRun {
+			return []review.CheckRun{{Name: "ci", Bucket: review.BucketPending, Link: link}}
+		}
+		w.checkOutcome = func(context.Context, checkrun.Spec, string) (checkrun.Outcome, error) {
+			return checkrun.Outcome{Exit: 2, Duration: time.Second}, nil
+		}
+		d := w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		if !strings.Contains(st.Reason, "--max-check-fixes") || strings.Contains(st.Reason, "--max-rounds") {
+			t.Errorf("reason = %q, want --max-check-fixes and no --max-rounds", st.Reason)
+		}
+		if n := len(w.prompts["reviewer"]); n != 0 {
+			t.Errorf("the reviewer ran %d turns, want none", n)
+		}
+		for _, e := range eventsOf(t, d, KindTurn) {
+			if e.Role == profile.Reviewer {
+				t.Errorf("a reviewer turn event ran: %+v", e)
+			}
+		}
+	})
+}
+
+func TestAStepAfterTheBaseDropsItsChecksRunsNone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n")
+		w.checkOutcome = func(context.Context, checkrun.Spec, string) (checkrun.Outcome, error) {
+			w.repo.mu.Lock()
+			delete(w.repo.files, base+":"+repoconf.File)
+			w.repo.mu.Unlock()
+			return checkrun.Outcome{Exit: 2, Duration: time.Second}, nil
+		}
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		if calls := checkCallsOf(w); len(calls) != 1 {
+			t.Errorf("checkCalls = %+v, want 1", calls)
+		}
+		if !hasEvent(t, d, KindChecks, "no checks: the run has no remote") {
+			t.Errorf("no no-checks event: %+v", eventsOf(t, d, KindChecks))
+		}
+	})
+}
