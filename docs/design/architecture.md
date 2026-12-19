@@ -2107,13 +2107,16 @@ A branch run never calls `gh`.
 In a branch run, no prompt names `gh` or says the run has a pull request. The
 fixed part of every worker's prompt says there is none and forbids opening one,
 and still forbids every outward action. The reviewer's prompt names the branch
-and the base, and quotes the title from the lead's `done` and `description.md`
-under `## The description`; the merge commit carries that title. The lead's fix
-offers the description's correction and quotes the description as it stands. A
-`pr` run's prompts are unchanged, except that `done: no title` replaces
-`done: no PR title` in every run, because `internal/status` does not know how a
-run publishes. A local run's fixed part is its own (see [Without a
-remote](#without-a-remote)).
+and the base, and quotes the title and `description.md` under
+`## The description`; the merge commit carries that title. In a ship run the
+title is the lead's `done`; in a review run of a branch it is `run.json`'s
+`title` (`State.Headline`). A ship run's fix offers the description's correction
+and quotes the description as it stands; a review run of a branch has no `done`,
+so its fix offers no correction, and kingpin sends one back, though its first
+fix prompt's branch facts quote the title and description. A `pr` run's prompts
+are unchanged, except that `done: no title` replaces `done: no PR title` in
+every run, because `internal/status` does not know how a run publishes. A local
+run's fixed part is its own (see [Without a remote](#without-a-remote)).
 
 kingpin chooses the way when it creates the run, from origin. It is on GitHub
 when either form of origin's URL, `git config --get remote.origin.url` or
@@ -2251,12 +2254,15 @@ drives it.
 
 At the end, at a cancel and in `kingpin prune`, kingpin removes a local run's
 worktree when it has nothing uncommitted. It never deletes the branch, and asks
-origin nothing: the note is `removed the worktree <path>; the branch <branch>
-holds the work, and stays`. A worktree with uncommitted changes stays, with the
-changes named. The cancel note, and prune's note for an ended run, give
+origin nothing. For a ship run the note is `removed the worktree <path>; the
+branch <branch> holds the work, and stays`; for a review run it is
+`removed the worktree <path>; the branch <branch> was there before the run, so
+it stays`. A worktree with uncommitted changes stays, with the changes named. A
+ship run's cancel note, and prune's note for an ended ship run, give
 `git branch -D <branch>`, with `git worktree remove --force <path>` first while
-the worktree stays. A merged run gets no note. `kingpin prune` deletes the run's
-directory, and with it the description and the comments. The branch stays.
+the worktree stays; a review run gets no cancel or prune note. A merged run gets
+no note. `kingpin prune` deletes the run's directory, and with it the description
+and the comments. The branch stays.
 
 A person reopens a run that ended ready from its branch in this repository (see
 [Reopening a run after a ready verdict](#reopening-a-run-after-a-ready-verdict)),
@@ -2852,7 +2858,7 @@ diff as before.
 
 The review after a reopen does not read the rest of the PR again. In the
 evidence below, those reviews raised 8 med findings on such lines. A person who
-wants a fresh whole review runs `kingpin review <pr>`. A finding on older code
+wants a fresh whole review runs `kingpin review <pr>`, or `kingpin review <branch>` in a run with no PR. A finding on older code
 that does not rank high does not block, whatever its kind, unless it re-lists an
 earlier finding; a finding that re-lists one a person dismissed does not block
 at all (see [a dismissal's re-list](#settling-a-fix-that-pushes-nothing)). Lines

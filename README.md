@@ -118,8 +118,9 @@ kingpin review kingpin/x         # or on a branch, where runs open no PR
 publishes. Without it, kingpin opens a PR when origin is on GitHub, pushes only
 the branch when origin is elsewhere, and pushes nothing when the repository has
 no origin. A `local` run's base is `--base`, or the branch checked out in the
-primary checkout, and a detached HEAD there needs `--base`. A run with no pull
-request takes only a local issue.
+primary checkout, and a detached HEAD there needs `--base`. A `ship` run with
+no pull request takes only a local issue, and `kingpin review` takes a branch
+there.
 
 A ready verdict exits `0`; any stop or other end exits `1`.
 
