@@ -2009,6 +2009,65 @@ func TestARejectedLocalCheckThatCannotBeSetAsideStopsTheRun(t *testing.T) {
 	})
 }
 
+func TestARejectedLocalCheckThatCannotBeSetAsideInAPRRunNamesItsRecord(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "origin/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n")
+		w.gh.checksFor = func(_ string, _ time.Duration) []review.CheckRun {
+			return []review.CheckRun{{Name: "ci", Bucket: review.BucketPass, Link: "https://github.com/o/r/actions/runs/11/job/1"}}
+		}
+		var d *run.Dir
+		calls := 0
+		w.checkOutcome = func(_ context.Context, _ checkrun.Spec, head string) (checkrun.Outcome, error) {
+			w.mu.Lock()
+			calls++
+			n := calls
+			w.mu.Unlock()
+			if n == 1 {
+				for i := 1; i <= 40; i++ {
+					dir := d.File("checks", head, fmt.Sprintf("test.t%d.json", i))
+					if err := os.MkdirAll(dir, 0o700); err != nil {
+						return checkrun.Outcome{}, err
+					}
+				}
+				return checkrun.Outcome{Exit: 2, Duration: time.Second}, nil
+			}
+			return checkrun.Outcome{Duration: time.Second}, nil
+		}
+		rejectCheckFixes(w)
+		d = w.newRun(nil)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		commit := st.Pushed
+		record := d.CheckRecordPath(commit, "test")
+		for _, want := range []string{"Remove " + record, "kingpin resume runs local/test again"} {
+			if !strings.Contains(st.Reason, want) {
+				t.Errorf("reason %q lacks %q", st.Reason, want)
+			}
+		}
+		if strings.Contains(st.Reason, "local/test.json") {
+			t.Errorf("reason %q names local/test.json", st.Reason)
+		}
+		if err := os.Remove(record); err != nil {
+			t.Fatalf("removing the named record %s: %v", record, err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("after removing the record and resuming: %s: %s", st.Status, st.Reason)
+		}
+		if calls := checkCallsOf(w); len(calls) != 2 {
+			t.Errorf("checkCalls = %+v, want 2", calls)
+		}
+	})
+}
+
 func TestALeftoverCheckThatCannotBeStoppedIsAWarning(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
