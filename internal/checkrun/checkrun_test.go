@@ -584,3 +584,58 @@ func lastLine(s string) string {
 	lines := strings.Split(s, "\n")
 	return lines[len(lines)-1]
 }
+
+func TestRunFailsWhenTheLogCannotBeMade(t *testing.T) {
+	t.Run("parent is a file", func(t *testing.T) {
+		dir := repo(t)
+		parent := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(parent, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Run(context.Background(), Spec{
+			Command: "touch ran",
+			Dir:     dir,
+			Timeout: time.Minute,
+			Log:     filepath.Join(parent, "x.log"),
+		})
+		if err == nil || !strings.Contains(err.Error(), "creating the directory for") {
+			t.Fatalf("Run error = %v, want an error containing creating the directory for", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "ran")); !os.IsNotExist(err) {
+			t.Errorf("the check ran despite the log error: stat ran = %v", err)
+		}
+	})
+	t.Run("log is a directory", func(t *testing.T) {
+		dir := repo(t)
+		logPath := filepath.Join(t.TempDir(), "check.log")
+		if err := os.Mkdir(logPath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Run(context.Background(), Spec{
+			Command: "touch ran",
+			Dir:     dir,
+			Timeout: time.Minute,
+			Log:     logPath,
+		})
+		if err == nil || !strings.Contains(err.Error(), "opening the check's log") {
+			t.Fatalf("Run error = %v, want an error containing opening the check's log", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "ran")); !os.IsNotExist(err) {
+			t.Errorf("the check ran despite the log error: stat ran = %v", err)
+		}
+	})
+}
+
+func TestRunFailsWhenGitStatusFailsAfterTheCheck(t *testing.T) {
+	dir := repo(t)
+	logPath := filepath.Join(t.TempDir(), "check.log")
+	_, err := Run(context.Background(), Spec{
+		Command: "rm -rf .git",
+		Dir:     dir,
+		Timeout: time.Minute,
+		Log:     logPath,
+	})
+	if err == nil || !strings.Contains(err.Error(), "git status in ") || !strings.Contains(err.Error(), " after the check") {
+		t.Fatalf("Run error = %v, want an error containing git status in ... after the check", err)
+	}
+}

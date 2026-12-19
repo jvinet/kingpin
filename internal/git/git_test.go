@@ -1597,3 +1597,29 @@ func TestWorktreeInUse(t *testing.T) {
 		})
 	}
 }
+
+func TestEntryAtAMissingBlobIsAnError(t *testing.T) {
+	ctx := context.Background()
+	isolate(t)
+	dir := t.TempDir()
+	run(t, dir, "init", "--quiet", "-b", "main")
+	missing := strings.Repeat("1", 40)
+	cmd := exec.Command("git", "-C", dir, "mktree", "--missing")
+	cmd.Stdin = strings.NewReader("100644 blob " + missing + "\t.kingpin.yaml\n")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git mktree --missing: %v: %s", err, out)
+	}
+	tree := strings.TrimSpace(string(out))
+	commit := run(t, dir, "commit-tree", tree, "-m", "x")
+	kind, text, err := (Repo{Dir: dir}).EntryAt(ctx, commit, ".kingpin.yaml")
+	if err == nil {
+		t.Fatalf("EntryAt(missing blob) = %v, %q, nil; want an error", kind, text)
+	}
+	if kind != EntryNone {
+		t.Errorf("EntryAt(missing blob) kind = %v, want %v", kind, EntryNone)
+	}
+	if text != "" {
+		t.Errorf("EntryAt(missing blob) text = %q, want empty", text)
+	}
+}
