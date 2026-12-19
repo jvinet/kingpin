@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jvinet/kingpin/internal/checkrun"
 	"github.com/jvinet/kingpin/internal/git"
 	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/harness"
@@ -171,6 +172,13 @@ type pushCommitCall struct {
 
 type deleteRemoteCall struct {
 	branch, at string
+}
+
+type checkCall struct {
+	Command string
+	Head    string
+	Log     string
+	Timeout time.Duration
 }
 
 func newFakeRepo(branch string) *fakeRepo {
@@ -1414,6 +1422,11 @@ type world struct {
 	stopProcs int
 	events    []harness.Event
 	notices   []notify.Notice
+	// checkCalls records every check kingpin ran; checkOutcome, when set,
+	// answers for it; stoppedProcs are the procs StopProc was asked to stop.
+	checkCalls   []checkCall
+	checkOutcome func(ctx context.Context, s checkrun.Spec, head string) (checkrun.Outcome, error)
+	stoppedProcs []harness.Proc
 	// notifyErr, when set, is what Notify returns once, as a failing notify
 	// command's first failure.
 	notifyErr error
@@ -1484,12 +1497,14 @@ func (w *world) deps() Deps {
 			return w.repo.Head(ctx)
 		},
 		Open: w.open,
-		StopProc: func(harness.Proc, time.Duration) error {
+		StopProc: func(p harness.Proc, _ time.Duration) error {
 			w.mu.Lock()
 			w.stopProcs++
+			w.stoppedProcs = append(w.stoppedProcs, p)
 			w.mu.Unlock()
 			return nil
 		},
+		RunCheck: w.runCheck,
 		Takeover: func(context.Context, []string, string) error {
 			w.mu.Lock()
 			w.takeovers++
@@ -1511,6 +1526,29 @@ func (w *world) deps() Deps {
 			return err
 		},
 	}
+}
+
+// runCheck is the fake checkrunner: it records the call, reports the fake
+// process, writes a default log, and answers from checkOutcome.
+func (w *world) runCheck(ctx context.Context, s checkrun.Spec) (checkrun.Outcome, error) {
+	head, err := w.repo.Head(ctx)
+	if err != nil {
+		return checkrun.Outcome{}, err
+	}
+	w.mu.Lock()
+	w.checkCalls = append(w.checkCalls, checkCall{Command: s.Command, Head: head, Log: s.Log, Timeout: s.Timeout})
+	fn := w.checkOutcome
+	w.mu.Unlock()
+	if s.Started != nil {
+		s.Started(harness.Proc{PID: 4242, Start: "fake"})
+	}
+	if err := os.WriteFile(s.Log, []byte("log of "+s.Command+"\n"), 0o600); err != nil {
+		return checkrun.Outcome{}, err
+	}
+	if fn != nil {
+		return fn(ctx, s, head)
+	}
+	return checkrun.Outcome{Duration: time.Second}, nil
 }
 
 // noticed returns the notices Notify was told, and forgets them.

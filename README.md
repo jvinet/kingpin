@@ -359,6 +359,60 @@ when a run waits on you and red when it stops or ends (and clear when you focus
 the window). Pigeon cannot infer this from headless workers directly; point
 `notify` at your Pigeon checkout as shown above and verify with `pigeon status`.
 
+## A repository's own checks: `.kingpin.yaml`
+
+A repository can name the checks kingpin runs on each commit it publishes in a
+committed file at its root, `.kingpin.yaml`:
+
+```yaml
+checks:
+  - name: test
+    run: make check
+    timeout: 20m
+  - name: lint
+    run: golangci-lint run ./...
+```
+
+- `checks` is a list, run in the file's order.
+- `name` is required: 1 to 40 characters of `a-z`, `0-9` and `-`, starting with a
+  letter or a digit, and unique among the checks.
+- `run` is required and not blank. It runs with `sh -c` in the worktree.
+- `timeout` is optional: a duration above zero such as `90s`, `20m` or `1h30m`.
+  It defaults to the run's `--checks-wait` (default `30m`).
+- Any other key is an error.
+
+kingpin reads the file from the base branch (`origin/<base>`, or the local base
+branch in a run with no remote) at every checks step, never from the run's
+branch or worktree, so a change to it in a run's branch takes effect after it is
+merged.
+
+No file, or no checks, means none. A file that does not decode or breaks a rule,
+a `.kingpin.yaml` that is a directory, a symlink or a submodule, or a git error
+stops the run, and `kingpin resume` goes on after the fix.
+
+The checks run on each commit kingpin publishes, one at a time in the file's
+order. A failure does not stop the next one. stdin is `/dev/null`. The
+environment is kingpin's own without `KINGPIN_RUN` and `KINGPIN_ROLE`.
+
+Each check's output goes to `checks/<commit>/<name>.log` in the run directory.
+Exit 0 passes; any other exit, a signal or the timeout fails. A check that
+changes `git status --porcelain` fails, and its changes are left in the worktree
+for the lead's check fix.
+
+An outcome recorded for the same commit, command and timeout is not run again; a
+check cut short runs again. A failure goes to the lead's check fix before any
+review, and the verdict needs every check to pass.
+
+A check is stopped like a worker at its timeout and when the loop exits, and
+leaves no process behind. A process that a check leaves running in the
+background after the check exits is not stopped.
+
+A check runs with your privileges, on the code of the run's branch, outside any
+harness's guard: it is exactly what running it by hand in the worktree would be.
+
+For now this applies to runs with no pull request (`--publish branch` or
+`local`).
+
 ## Documentation
 
 - [`docs/design/architecture.md`](docs/design/architecture.md) — full design

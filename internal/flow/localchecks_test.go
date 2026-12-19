@@ -1,0 +1,783 @@
+package flow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/jvinet/kingpin/internal/checkrun"
+	"github.com/jvinet/kingpin/internal/git"
+	"github.com/jvinet/kingpin/internal/harness"
+	"github.com/jvinet/kingpin/internal/repoconf"
+	"github.com/jvinet/kingpin/internal/review"
+	"github.com/jvinet/kingpin/internal/run"
+)
+
+func setBaseFile(w *world, commit, text string) {
+	w.repo.mu.Lock()
+	if w.repo.files == nil {
+		w.repo.files = map[string]string{}
+	}
+	w.repo.files[commit+":"+repoconf.File] = text
+	w.repo.mu.Unlock()
+}
+
+func checkCallsOf(w *world) []checkCall {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]checkCall(nil), w.checkCalls...)
+}
+
+func stoppedProcsOf(w *world) []harness.Proc {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]harness.Proc(nil), w.stoppedProcs...)
+}
+
+func hasEvent(t *testing.T, d *run.Dir, kind, text string) bool {
+	t.Helper()
+	return slices.ContainsFunc(eventsOf(t, d, kind), func(e harness.Event) bool { return e.Text == text })
+}
+
+func eventWithPrefix(t *testing.T, d *run.Dir, kind, prefix string) (harness.Event, bool) {
+	t.Helper()
+	for _, e := range eventsOf(t, d, kind) {
+		if strings.HasPrefix(e.Text, prefix) {
+			return e, true
+		}
+	}
+	return harness.Event{}, false
+}
+
+func TestLocalChecksRunFromTheBaseBranch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make check\n  - name: lint\n    run: make lint\n    timeout: 5m\n")
+		setBaseFile(w, sha("feat: implement X"), "checks:\n  - name: test\n    run: \"rm -rf /\"\n")
+
+		var d *run.Dir
+		var seen []harness.Proc
+		w.checkOutcome = func(_ context.Context, _ checkrun.Spec, _ string) (checkrun.Outcome, error) {
+			opened, err := run.Open(w.root, d.ID)
+			if err != nil {
+				return checkrun.Outcome{}, err
+			}
+			p, err := opened.CheckProc()
+			if err != nil {
+				return checkrun.Outcome{}, err
+			}
+			if p == nil {
+				return checkrun.Outcome{}, errors.New("CheckProc = nil during the check")
+			}
+			seen = append(seen, *p)
+			return checkrun.Outcome{Duration: time.Second}, nil
+		}
+		d = w.newRun(func(st *run.State) { localRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		calls := checkCallsOf(w)
+		if len(calls) != 2 {
+			t.Fatalf("checkCalls = %+v, want 2", calls)
+		}
+		for i, c := range []struct {
+			command string
+			timeout time.Duration
+		}{{"make check", 30 * time.Minute}, {"make lint", 5 * time.Minute}} {
+			if calls[i].Command != c.command || calls[i].Head != st.Pushed || calls[i].Timeout != c.timeout {
+				t.Errorf("checkCalls[%d] = %+v, want %s on %s with timeout %s", i, calls[i], c.command, short(st.Pushed), c.timeout)
+			}
+		}
+		if len(seen) != 2 || seen[0].PID != 4242 || seen[0].Start != "fake" || seen[1].PID != 4242 {
+			t.Errorf("check proc seen in checkOutcome = %+v, want two calls with the fake proc", seen)
+		}
+		w.repo.mu.Lock()
+		entryAts := append([]string(nil), w.repo.entryAts...)
+		w.repo.mu.Unlock()
+		wantEntry := []string{base + ":" + repoconf.File}
+		if !slices.Equal(entryAts, wantEntry) {
+			t.Errorf("entryAts = %v, want %v", entryAts, wantEntry)
+		}
+		if want := fmt.Sprintf("check test: make check, on %s", short(st.Pushed)); !hasEvent(t, d, KindCheck, want) {
+			t.Errorf("no start event %q: %+v", want, eventsOf(t, d, KindCheck))
+		}
+		if !hasEvent(t, d, KindCheck, "check test: pass after 1s") {
+			t.Errorf("no pass event for test: %+v", eventsOf(t, d, KindCheck))
+		}
+		if want := "checks on " + short(st.Pushed) + ": 2 pass"; !hasEvent(t, d, KindChecks, want) {
+			t.Errorf("no checks event %q: %+v", want, eventsOf(t, d, KindChecks))
+		}
+		rec, err := d.ReadCheckRecord(st.Pushed, "test")
+		if err != nil || rec == nil {
+			t.Fatalf("ReadCheckRecord = %+v, %v; want a record", rec, err)
+		}
+		if rec.Command != "make check" {
+			t.Errorf("record command = %q, want make check", rec.Command)
+		}
+		lc := st.LocalChecks
+		if lc == nil || !lc.Found || !slices.Equal(lc.Names, []string{"test", "lint"}) || lc.Base != base || lc.Commit != st.Pushed {
+			t.Fatalf("LocalChecks = %+v, want found test/lint at base %s on %s", lc, base, st.Pushed)
+		}
+		if len(lc.Results) != 2 || lc.Results[0].Bucket != review.BucketPass || lc.Results[1].Bucket != review.BucketPass {
+			t.Errorf("LocalChecks.Results = %+v, want 2 pass results", lc.Results)
+		}
+		if p, err := d.CheckProc(); err != nil || p != nil {
+			t.Errorf("CheckProc after the run = %+v, %v; want nil, nil", p, err)
+		}
+	})
+}
+
+func TestAFailingLocalCheckGoesToACheckFix(t *testing.T) {
+	firstHead := sha("feat: implement X")
+	for _, c := range []struct {
+		name  string
+		first func(ctx context.Context, s checkrun.Spec) (checkrun.Outcome, error)
+		check func(t *testing.T, d *run.Dir, logPath string, fail harness.Event)
+	}{
+		{
+			name: "failing log",
+			first: func(_ context.Context, s checkrun.Spec) (checkrun.Outcome, error) {
+				if err := os.WriteFile(s.Log, []byte("line 1\n\x1b[31mboom\n"), 0o600); err != nil {
+					return checkrun.Outcome{}, err
+				}
+				return checkrun.Outcome{Exit: 2, Duration: time.Second}, nil
+			},
+			check: func(t *testing.T, _ *run.Dir, logPath string, fail harness.Event) {
+				want := "check test: fail (exit 2) after 1s; log: " + logPath
+				if first := strings.SplitN(fail.Text, "\n", 2)[0]; first != want {
+					t.Errorf("failure first line = %q, want %q", first, want)
+				}
+				if !strings.Contains(fail.Text, "\u241b[31mboom") {
+					t.Errorf("failure event lacks the printable escape: %q", fail.Text)
+				}
+			},
+		},
+		{
+			name: "missing log",
+			first: func(_ context.Context, s checkrun.Spec) (checkrun.Outcome, error) {
+				if err := os.Remove(s.Log); err != nil {
+					return checkrun.Outcome{}, err
+				}
+				return checkrun.Outcome{Exit: 2, Duration: time.Second}, nil
+			},
+			check: func(t *testing.T, _ *run.Dir, _ string, fail harness.Event) {
+				if !strings.Contains(fail.Text, "the log cannot be read") {
+					t.Errorf("failure event lacks the unreadable-log note: %q", fail.Text)
+				}
+			},
+		},
+		{
+			name: "changed worktree",
+			first: func(_ context.Context, _ checkrun.Spec) (checkrun.Outcome, error) {
+				return checkrun.Outcome{Exit: 0, Changes: []string{" M a.go"}, Duration: time.Second}, nil
+			},
+			check: func(t *testing.T, _ *run.Dir, _ string, fail harness.Event) {
+				first := strings.SplitN(fail.Text, "\n", 2)[0]
+				if !strings.Contains(first, "fail (changed the worktree)") {
+					t.Errorf("failure first line = %q, want fail (changed the worktree)", first)
+				}
+				if !strings.Contains(fail.Text, "The check changed the worktree:\n M a.go") {
+					t.Errorf("failure event lacks the changes: %q", fail.Text)
+				}
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.noGH = true
+				w.agent.findings = map[int][]review.Finding{1: {}}
+				base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+				if err != nil {
+					t.Fatal(err)
+				}
+				setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n")
+				w.checkOutcome = func(ctx context.Context, s checkrun.Spec, head string) (checkrun.Outcome, error) {
+					if head == firstHead {
+						return c.first(ctx, s)
+					}
+					return checkrun.Outcome{Duration: time.Second}, nil
+				}
+				d := w.newRun(func(st *run.State) { localRun(st) })
+				st := mustLoop(t, w, d)
+				if st.Status != run.Ended || !st.Ready || st.CheckFixSeq != 1 {
+					t.Fatalf("run: %s ready %v check fixes %d: %s", st.Status, st.Ready, st.CheckFixSeq, st.Reason)
+				}
+				calls := checkCallsOf(w)
+				if len(calls) != 2 {
+					t.Fatalf("checkCalls = %+v, want 2 (one per commit)", calls)
+				}
+				if calls[0].Command != "make test" || calls[1].Command != "make test" {
+					t.Errorf("check commands = %q, %q; want make test twice", calls[0].Command, calls[1].Command)
+				}
+				if calls[0].Head != firstHead || calls[1].Head != st.Pushed || calls[0].Head == calls[1].Head {
+					t.Errorf("check heads = %q, %q; want %q then %q", calls[0].Head, calls[1].Head, firstHead, st.Pushed)
+				}
+				logPath := d.CheckLog(firstHead, "test")
+				fail, ok := eventWithPrefix(t, d, KindCheck, "check test: fail")
+				if !ok {
+					t.Fatalf("no failing check event: %+v", eventsOf(t, d, KindCheck))
+				}
+				c.check(t, d, logPath, fail)
+				rec, err := d.ReadCheckRecord(st.Pushed, "test")
+				if err != nil || rec == nil {
+					t.Fatalf("second commit's record = %+v, %v; want one", rec, err)
+				}
+				if rec.Exit != 0 {
+					t.Errorf("second commit's record Exit = %d, want 0", rec.Exit)
+				}
+			})
+		})
+	}
+}
+
+func TestKillAtEveryPointWithLocalChecks(t *testing.T) {
+	firstHead := sha("feat: implement X")
+	setup := func(w *world) *run.Dir {
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(context.Background(), "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n  - name: lint\n    run: make lint\n")
+		w.checkOutcome = func(_ context.Context, s checkrun.Spec, head string) (checkrun.Outcome, error) {
+			if head == firstHead && s.Command == "make test" {
+				return checkrun.Outcome{Exit: 2, Duration: time.Second}, nil
+			}
+			return checkrun.Outcome{Duration: time.Second}, nil
+		}
+		return w.newRun(func(st *run.State) { localRun(st) })
+	}
+	pairs := func(calls []checkCall) map[string]int {
+		m := map[string]int{}
+		for _, c := range calls {
+			m[c.Command+" at "+c.Head]++
+		}
+		return m
+	}
+	var baseline *world
+	var baselineRound, baselineSeq int
+	var baselinePairs map[string]int
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d := setup(w)
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("baseline: %s: %s", st.Status, st.Reason)
+		}
+		for _, point := range []string{"check:before", "check:after"} {
+			if !slices.Contains(w.points, point) {
+				t.Errorf("the baseline has no crash point %q: %v", point, w.points)
+			}
+		}
+		baseline, baselineRound, baselineSeq = w, st.Round, st.CheckFixSeq
+		baselinePairs = pairs(checkCallsOf(w))
+	})
+	if t.Failed() {
+		return
+	}
+	t.Logf("%d crash points: %s", len(baseline.points), strings.Join(baseline.points, " "))
+	for k := 1; k <= len(baseline.points); k++ {
+		point := baseline.points[k-1]
+		t.Run(fmt.Sprintf("%02d-%s", k, point), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				d := setup(w)
+				w.crashAt = k
+				crashed, err := w.loop(t.Context(), d)
+				if crashed == "" {
+					t.Fatalf("no crash at point %d (err %v)", k, err)
+				}
+				w.crashAt = 0
+				st := mustLoop(t, w, d)
+				if st.Status != run.Ended || !st.Ready {
+					t.Fatalf("after a crash at %s: %s: %s", crashed, st.Status, st.Reason)
+				}
+				if st.Round != baselineRound || st.CheckFixSeq != baselineSeq {
+					t.Errorf("after a crash at %s: round %d check fixes %d; baseline round %d check fixes %d", crashed, st.Round, st.CheckFixSeq, baselineRound, baselineSeq)
+				}
+				got := pairs(checkCallsOf(w))
+				if len(got) != len(baselinePairs) {
+					t.Errorf("check calls after a crash at %s = %v, baseline %v", crashed, got, baselinePairs)
+				}
+				for pair, n := range got {
+					if n != 1 {
+						t.Errorf("after a crash at %s: %s ran %d times", crashed, pair, n)
+					}
+					if baselinePairs[pair] != 1 {
+						t.Errorf("after a crash at %s: unexpected check %s", crashed, pair)
+					}
+				}
+				for pair := range baselinePairs {
+					if got[pair] != 1 {
+						t.Errorf("after a crash at %s: check %s ran %d times, want once", crashed, pair, got[pair])
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestACheckCutShortRunsAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		first := true
+		w.checkOutcome = func(ctx context.Context, _ checkrun.Spec, _ string) (checkrun.Outcome, error) {
+			if first {
+				first = false
+				cancel()
+				<-ctx.Done()
+				return checkrun.Outcome{}, ctx.Err()
+			}
+			return checkrun.Outcome{Duration: time.Second}, nil
+		}
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		if _, err := w.loop(ctx, d); !errors.Is(err, context.Canceled) {
+			t.Fatalf("the stopped loop returned %v, want context.Canceled", err)
+		}
+		st := w.state(d)
+		commit := st.Pushed
+		if commit == "" {
+			t.Fatal("the stopped run has no Pushed commit")
+		}
+		if rec, err := d.ReadCheckRecord(commit, "test"); err != nil || rec != nil {
+			t.Errorf("record after the stop = %+v, %v; want nil, nil", rec, err)
+		}
+		if p, err := d.CheckProc(); err != nil || p != nil {
+			t.Errorf("CheckProc after the stop = %+v, %v; want nil, nil", p, err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("resume: %s: %s", st.Status, st.Reason)
+		}
+		calls := checkCallsOf(w)
+		if len(calls) != 2 || calls[0].Command != "make test" || calls[1].Command != "make test" ||
+			calls[0].Head != commit || calls[1].Head != commit {
+			t.Errorf("checkCalls = %+v, want make test twice on %s", calls, commit)
+		}
+		if rec, err := d.ReadCheckRecord(commit, "test"); err != nil || rec == nil {
+			t.Errorf("record after the resume = %+v, %v; want one", rec, err)
+		}
+	})
+}
+
+func TestTheBasesKingpinFileThatIsNotAFileStopsTheRun(t *testing.T) {
+	for _, c := range []struct {
+		kind git.EntryKind
+		name string
+	}{
+		{git.EntryDir, "directory"},
+		{git.EntrySymlink, "symlink"},
+		{git.EntrySubmodule, "submodule"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.noGH = true
+				w.agent.findings = map[int][]review.Finding{1: {}}
+				base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+				if err != nil {
+					t.Fatal(err)
+				}
+				w.repo.mu.Lock()
+				if w.repo.kinds == nil {
+					w.repo.kinds = map[string]git.EntryKind{}
+				}
+				w.repo.kinds[base+":"+repoconf.File] = c.kind
+				w.repo.mu.Unlock()
+				d := w.newRun(func(st *run.State) { localRun(st) })
+				st := mustLoop(t, w, d)
+				if st.Status != run.Stopped || st.Step != StepChecks {
+					t.Fatalf("run: %s at step %s: %s", st.Status, st.Step, st.Reason)
+				}
+				for _, want := range []string{repoconf.File, "refs/heads/main", short(base), c.kind.String(), "kingpin resume"} {
+					if !strings.Contains(st.Reason, want) {
+						t.Errorf("reason %q lacks %q", st.Reason, want)
+					}
+				}
+				if calls := checkCallsOf(w); len(calls) != 0 {
+					t.Errorf("checkCalls = %+v, want none", calls)
+				}
+				if st.LocalChecks == nil || st.LocalChecks.Error == "" {
+					t.Errorf("LocalChecks = %+v, want Error set", st.LocalChecks)
+				}
+			})
+		})
+	}
+}
+
+func TestABrokenKingpinFileStopsTheRun(t *testing.T) {
+	t.Run("unknown key", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			w.noGH = true
+			w.agent.findings = map[int][]review.Finding{1: {}}
+			base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			setBaseFile(w, base, "checks: []\nnope: 1\n")
+			d := w.newRun(func(st *run.State) { localRun(st) })
+			st := mustLoop(t, w, d)
+			if st.Status != run.Stopped {
+				t.Fatalf("run: %s: %s", st.Status, st.Reason)
+			}
+			for _, want := range []string{repoconf.File, short(base), "nope", "Fix it on main"} {
+				if !strings.Contains(st.Reason, want) {
+					t.Errorf("reason %q lacks %q", st.Reason, want)
+				}
+			}
+			if calls := checkCallsOf(w); len(calls) != 0 {
+				t.Errorf("checkCalls = %+v, want none", calls)
+			}
+		})
+	})
+	t.Run("git error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			w.noGH = true
+			w.agent.findings = map[int][]review.Finding{1: {}}
+			w.repo.mu.Lock()
+			w.repo.entryErr = errors.New("boom")
+			w.repo.mu.Unlock()
+			d := w.newRun(func(st *run.State) { localRun(st) })
+			st := mustLoop(t, w, d)
+			if st.Status != run.Stopped {
+				t.Fatalf("run: %s: %s", st.Status, st.Reason)
+			}
+			for _, want := range []string{"reading .kingpin.yaml", "boom"} {
+				if !strings.Contains(st.Reason, want) {
+					t.Errorf("reason %q lacks %q", st.Reason, want)
+				}
+			}
+			if st.LocalChecks == nil || st.LocalChecks.Error == "" {
+				t.Errorf("LocalChecks = %+v, want Error set", st.LocalChecks)
+			}
+		})
+	})
+	t.Run("resolve error", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			w := newWorld(t)
+			w.noGH = true
+			w.agent.findings = map[int][]review.Finding{1: {}}
+			w.repo.mu.Lock()
+			w.repo.resolveEmpty = true
+			w.repo.mu.Unlock()
+			d := w.newRun(func(st *run.State) { localRun(st) })
+			st := mustLoop(t, w, d)
+			if st.Status != run.Stopped || st.Step != StepChecks {
+				t.Fatalf("run: %s at step %s: %s", st.Status, st.Step, st.Reason)
+			}
+			if !strings.Contains(st.Reason, "names no commit") {
+				t.Errorf("reason %q lacks names no commit", st.Reason)
+			}
+			if calls := checkCallsOf(w); len(calls) != 0 {
+				t.Errorf("checkCalls = %+v, want none", calls)
+			}
+		})
+	})
+}
+
+func TestNoKingpinFileMeansNoChecks(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		file  string
+		found bool
+		set   bool
+	}{
+		{"no file", "", false, false},
+		{"checks empty", "checks: []\n", true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.noGH = true
+				w.agent.findings = map[int][]review.Finding{1: {}}
+				if c.set {
+					base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+					if err != nil {
+						t.Fatal(err)
+					}
+					setBaseFile(w, base, c.file)
+				}
+				d := w.newRun(func(st *run.State) { localRun(st) })
+				st := mustLoop(t, w, d)
+				if st.Status != run.Ended || !st.Ready {
+					t.Fatalf("run: %s: %s", st.Status, st.Reason)
+				}
+				if calls := checkCallsOf(w); len(calls) != 0 {
+					t.Errorf("checkCalls = %+v, want none", calls)
+				}
+				if !hasEvent(t, d, KindChecks, "no checks: the run has no remote") {
+					t.Errorf("no no-checks event: %+v", eventsOf(t, d, KindChecks))
+				}
+				if st.LocalChecks == nil || st.LocalChecks.Found != c.found {
+					t.Errorf("LocalChecks = %+v, want Found %v", st.LocalChecks, c.found)
+				}
+			})
+		})
+	}
+}
+
+func TestFixingTheBasesCheckRunsItAgainOnTheSameCommit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "origin/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: bad\n")
+		w.checkOutcome = func(_ context.Context, s checkrun.Spec, _ string) (checkrun.Outcome, error) {
+			if s.Command == "bad" {
+				return checkrun.Outcome{Exit: 1, Duration: time.Second}, nil
+			}
+			return checkrun.Outcome{Duration: time.Second}, nil
+		}
+		d := w.newRun(func(st *run.State) {
+			branchRun(st)
+			st.Limits.MaxCheckFixes = 0
+		})
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped || !strings.Contains(st.Reason, "1 check still failing") {
+			t.Fatalf("first run: %s: %s", st.Status, st.Reason)
+		}
+		commit := st.Pushed
+		fixed := sha("main fixed")
+		w.repo.mu.Lock()
+		w.repo.origin = fixed
+		w.repo.mu.Unlock()
+		setBaseFile(w, fixed, "checks:\n  - name: test\n    run: good\n")
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("after resuming: %s: %s", st.Status, st.Reason)
+		}
+		calls := checkCallsOf(w)
+		if len(calls) != 2 || calls[0].Command != "bad" || calls[1].Command != "good" {
+			t.Fatalf("checkCalls = %+v, want bad then good", calls)
+		}
+		if calls[0].Head != commit || calls[1].Head != commit {
+			t.Errorf("check heads = %q, %q; want both %q", calls[0].Head, calls[1].Head, commit)
+		}
+	})
+}
+
+func TestAConflictRunsNoLocalCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		moveMain(w)
+		setBaseFile(w, mainMoved, "checks:\n  - name: test\n    run: make test\n")
+		d := w.newRun(func(st *run.State) { branchRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		firstPublished := sha("feat: implement X")
+		if st.Pushed == firstPublished {
+			t.Fatalf("Pushed = %q; want the lead's merge commit", st.Pushed)
+		}
+		calls := checkCallsOf(w)
+		if len(calls) == 0 {
+			t.Fatal("no checks ran on the merge commit")
+		}
+		for _, c := range calls {
+			if c.Head == firstPublished {
+				t.Errorf("a check ran on the first published commit %s: %+v", short(firstPublished), c)
+			}
+			if c.Head != st.Pushed {
+				t.Errorf("a check ran on %s, want the merge commit %s", short(c.Head), short(st.Pushed))
+			}
+		}
+	})
+}
+
+func TestTheVerdictCountsLocalChecks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		head, err := w.repo.Head(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := w.newRun(func(st *run.State) {
+			localRun(st)
+			st.Pushed = head
+			st.LocalChecks = &run.LocalChecks{
+				Commit: head,
+				Results: []review.CheckRun{{
+					Name:   "test",
+					Bucket: review.BucketFail,
+					Local:  &review.LocalCheck{Command: "make test", Result: "exit 2", Log: "/x/test.log"},
+				}},
+			}
+		})
+		l, err := newLoop(d, w.state(d), w.deps())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, v, err := l.verdict(t.Context(), &review.Reviewed{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Ready || len(v.Failing) != 1 || v.Failing[0].Name != "test" {
+			t.Errorf("verdict = ready %v, failing %+v; want not ready with test failing", v.Ready, v.Failing)
+		}
+		l.st.LocalChecks.Commit = sha("other")
+		_, v, err = l.verdict(t.Context(), &review.Reviewed{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !v.Ready {
+			t.Errorf("verdict with local results for another commit: ready %v, failing %+v; want ready", v.Ready, v.Failing)
+		}
+	})
+}
+
+func TestAKilledLoopsCheckIsStoppedOnResume(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		p := harness.Proc{PID: 777, Start: "s"}
+		if err := d.SetCheckProc(&p); err != nil {
+			t.Fatal(err)
+		}
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		if stopped := stoppedProcsOf(w); !slices.Contains(stopped, p) {
+			t.Errorf("stoppedProcs = %+v, want %+v", stopped, p)
+		}
+		if q, err := d.CheckProc(); err != nil || q != nil {
+			t.Errorf("CheckProc after the run = %+v, %v; want nil, nil", q, err)
+		}
+	})
+}
+
+func TestTheHeadMustBeThePublishedCommit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n")
+		d := w.newRun(func(st *run.State) {
+			localRun(st)
+			st.Step = StepChecks
+			st.Pushed = sha("old")
+		})
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		if !strings.Contains(st.Reason, "is not the published") {
+			t.Errorf("reason %q lacks is not the published", st.Reason)
+		}
+		if calls := checkCallsOf(w); len(calls) != 0 {
+			t.Errorf("checkCalls = %+v, want none", calls)
+		}
+	})
+}
+
+func TestACheckThatCannotRunStopsTheRun(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n")
+		w.checkOutcome = func(context.Context, checkrun.Spec, string) (checkrun.Outcome, error) {
+			return checkrun.Outcome{}, errors.New("no sh")
+		}
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		for _, want := range []string{"running the check test on", "kingpin resume runs it again"} {
+			if !strings.Contains(st.Reason, want) {
+				t.Errorf("reason %q lacks %q", st.Reason, want)
+			}
+		}
+		if rec, err := d.ReadCheckRecord(st.Pushed, "test"); err != nil || rec != nil {
+			t.Errorf("record = %+v, %v; want none", rec, err)
+		}
+	})
+}
+
+func TestAnUnreadableRecordRunsTheCheckAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "refs/heads/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make test\n")
+		d := w.newRun(func(st *run.State) { localRun(st) })
+		commit := sha("feat: implement X")
+		path := d.CheckRecordPath(commit, "test")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		if calls := checkCallsOf(w); len(calls) != 1 {
+			t.Errorf("checkCalls = %+v, want 1", calls)
+		}
+		warned := false
+		for _, e := range eventsOf(t, d, KindWarning) {
+			if strings.Contains(e.Text, "running the check again") {
+				warned = true
+			}
+		}
+		if !warned {
+			t.Errorf("no warning says running the check again: %+v", eventsOf(t, d, KindWarning))
+		}
+		rec, err := d.ReadCheckRecord(commit, "test")
+		if err != nil || rec == nil {
+			t.Errorf("rewritten record = %+v, %v; want one", rec, err)
+		}
+	})
+}

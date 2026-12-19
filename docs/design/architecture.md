@@ -402,13 +402,14 @@ default `~/.local/state/kingpin/runs/<run-id>/`. There is no daemon, so any `kin
 process can pick a run up from its directory:
 
 ```
-run.json        issue number (none for a local issue), repo, worktree, branch, base (the base branch), PR, publish (pr, branch or local), base_why (for a local run, why kingpin chose the base), role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), the ready review a person last reopened the run after (reopened), the checks kingpin asked GitHub to run again (rerun), the rejections of a fix that made no commit (rejected), and a person's dismissals waiting for the review step (dismissal)
+run.json        issue number (none for a local issue), repo, worktree, branch, base (the base branch), PR, publish (pr, branch or local), base_why (for a local run, why kingpin chose the base), role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), the ready review a person last reopened the run after (reopened), the checks kingpin asked GitHub to run again (rerun), the rejections of a fix that made no commit (rejected), a person's dismissals waiting for the review step (dismissal), and the base branch's .kingpin.yaml as the last checks step read it (local_checks)
 issue.md        the issue's title and body: fetched from GitHub, or as a person wrote it
 description.md  the description of a run with no pull request
 sessions.json   role → harness session ID, and what the session had cost when its last turn finished
 events.jsonl    every normalized event, and every decision kingpin makes
 turns/<n>/      one turn: its role, prompt.md, reply.md, and the harness's stream as it came
 rounds/<n>/     the checks and any check fixes, findings.json (the commit the review read, the findings the full_reviews rule exempts, the findings a person dismissed, and, after a reopen, what the review covered and which findings are on older code), the review comment, the fix comment; in a run with no pull request, the round's comments under comments/
+checks/<commit>/ <name>.log and <name>.json for each of .kingpin.yaml's checks on that commit; checks/running.json is the check that is running
 questions/<n>/  the lead's questions (questions.json), the answers kingpin took itself in an unattended run (auto.json), and a person's answers (answers.json)
 inbox/          messages, answers and a cancel request from other kingpin processes
 loop.lock       held by the process running the loop, for as long as it runs; holds its PID
@@ -1844,8 +1845,9 @@ no stream holds a compaction event.
    [Running a rejected check again](#running-a-rejected-check-again)). A PR with
    no checks goes on to review, and so does one whose checks are still pending at
    the bound. A run
-   with no pull request has no checks: its checks step logs that and goes on at
-   once, and asks git whether the branch merges instead of GitHub (see
+   with no pull request runs only the base branch's `.kingpin.yaml` checks, if
+   any (see [Checks that kingpin runs](#checks-that-kingpin-runs)), and asks git
+   whether the branch merges instead of GitHub (see
    [Without a pull request](#without-a-pull-request)).
 6. **Review.** One reviewer turn, in a fresh session, under the
    [review contract](#the-review-contract). The reviewer works in the worktree,
@@ -2053,8 +2055,10 @@ The changed files come from `git diff -M --numstat -z <origin/base>...<head>`. A
 rename is listed once, under its new path, as GitHub lists it. A binary file
 counts 0 and 0. Without `-z`, git prints `old => new` where the path goes.
 
-A branch run has no checks. Its checks step logs `no checks: the run has no pull
-request` at once, and waits no `--checks-settle`.
+A branch run has no GitHub checks. Its checks step runs the base branch's
+`.kingpin.yaml` checks, if any (see [Checks that kingpin runs](#checks-that-kingpin-runs));
+with none it logs `no checks: the run has no pull request` at once, and waits no
+`--checks-settle`.
 
 Whether it merges comes from `git merge-tree --write-tree --no-messages
 <origin/base> <pushed>` after a fetch of the base: exit 0 merges cleanly; exit 1
@@ -2160,7 +2164,9 @@ Measured 2026-12-17 on git 2.56.1, per the issue.
 
 The run's branch starts at `refs/heads/<base>`, with no fetch. A local run never
 fetches. At Setup, kingpin logs the way and its reason, and
-`base: <base> (<why>)`. It has no checks, and its checks step logs
+`base: <base> (<why>)`. It has no GitHub checks; its checks step runs the base
+branch's `.kingpin.yaml` checks, if any (see
+[Checks that kingpin runs](#checks-that-kingpin-runs)), and with none it logs
 `no checks: the run has no remote`.
 
 Publish pushes nothing. It records the worktree's HEAD as the published commit
@@ -2221,6 +2227,54 @@ A person reopens a run that ended ready from its branch in this repository (see
 [Reopening a run after a ready verdict](#reopening-a-run-after-a-ready-verdict)),
 and merges it into its local base branch (see [Merging after a ready
 verdict](#merging-after-a-ready-verdict)).
+
+### Checks that kingpin runs
+
+A repository can name checks in a committed `.kingpin.yaml` at its root (see the
+README for the keys). The person's decision of 2026-12-17 was that the commands
+come from a file read from the base branch, so a branch cannot change its own
+checks: kingpin reads it from `origin/<base>`, or from `refs/heads/<base>` in a
+run with no remote, at every checks step, never from the run's branch or
+worktree. A change to it in a branch takes effect once merged.
+
+The evidence for a repository-run gate was the checks step as it stands. From 29
+run directories on 2026-12-17: 25 runs on magellan, a repository with CI,
+entered the checks step 89 times. 82 read a commit's checks, 3 found a conflict
+first, and 4 found no check reported. 7 of the 82 found a failing check, in 7
+different runs: 4 in round 1, and one each in rounds 2, 4 and 6. 4 runs on
+kingpin's own repository, which has no CI, logged `no checks reported … going on
+without them` at all 16 of their checks steps.
+
+It reads the file's entry kind with `EntryAt`, not `FileAt`: `FileAt` answers
+`""` for a symlink too, which would read as "no checks" and pass the gate. No
+entry, or `checks: []`, means no checks. A file that does not decode or breaks a
+rule, a directory, symlink or submodule at the path, or a git error stops the
+run and records why in `run.json`'s `local_checks`; `kingpin resume` goes on
+after the fix. Nothing runs when the step finds a conflict with the base branch
+(see [A conflict with the base branch](#a-conflict-with-the-base-branch)).
+
+The checks run on each commit kingpin publishes, one at a time in the file's
+order, with `sh -c` in the worktree, stdin `/dev/null`, and kingpin's environment
+without `KINGPIN_RUN` and `KINGPIN_ROLE`. A failure does not stop the next one.
+Each log is `checks/<commit>/<name>.log`. Exit 0 passes; any other exit, a
+signal, or the timeout fails. A check that changes `git status --porcelain`
+fails, and its changes stay in the worktree for the lead's check fix.
+
+A check's record in `checks/<commit>/<name>.json` holds its command, timeout,
+exit, signal, timed_out, duration and changes. A record is
+reused only when the command and the timeout match as well as the name: otherwise
+a failure from the base's file would outlive the person's fix to it, since
+`resume` returns to the same commit. A check cut short runs again.
+
+The loop writes a record at the crash point `check:after` and starts a check at
+`check:before`. While a check runs, its process is in `checks/running.json`; a
+resumed loop stops it as it stops a worker an earlier loop left, before it goes
+on. A check is stopped by `harness.Stop` at its timeout and when the loop exits,
+and leaves no process behind, with the same grace as a worker; a background
+process the check itself left behind after it exited is not stopped.
+
+This covers runs with no pull request for now: `--publish branch` and `local`.
+A run with a pull request keeps GitHub's checks.
 
 ### Reviewing an existing PR: `kingpin review <pr>`
 
@@ -3193,7 +3247,9 @@ model in any role, and nothing that v1 builds rules one out.
 - **More than one sidekick, or workers in parallel.** One writer in one worktree is
   what keeps v1 simple; a second writer needs a worktree of its own and a way to
   bring the work together.
-- **Per-repo configuration.**
+- **More per-repo configuration.** `.kingpin.yaml` has only `checks`; checks in
+  parallel, and a person running a failed check again on the same commit, are not
+  built.
 
 ## Prior art
 

@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jvinet/kingpin/internal/checkrun"
 	"github.com/jvinet/kingpin/internal/git"
 	"github.com/jvinet/kingpin/internal/github"
 	"github.com/jvinet/kingpin/internal/harness"
@@ -59,6 +60,7 @@ const (
 	KindPR        = "pr"
 	KindPublish   = "publish" // a local run recorded a commit as published, or its branch's description
 	KindChecks    = "checks"
+	KindCheck     = "check" // one of .kingpin.yaml's checks started or ended
 	KindVerdict   = "verdict"
 	KindComment   = "comment"
 	KindWarning   = "warning"
@@ -195,6 +197,8 @@ type Deps struct {
 	// StopProc stops a worker an earlier loop left running; default
 	// harness.StopProc.
 	StopProc func(harness.Proc, time.Duration) error
+	// RunCheck runs one of .kingpin.yaml's checks; default checkrun.Run.
+	RunCheck func(ctx context.Context, s checkrun.Spec) (checkrun.Outcome, error)
 	// Sink also receives every event, for the foreground view or console.
 	Sink harness.EventSink
 	// Wake, when it receives, makes the loop read inbox/ at once instead of at
@@ -233,6 +237,10 @@ type Loop struct {
 	// the loop and from each turn's stream.
 	whereMu sync.Mutex
 	where   place
+
+	// local is the base branch's checks on one commit, while the checks step
+	// runs them. Only the loop goroutine reads or writes it.
+	local *localChecks
 
 	// notified is the last notice Notify was told, so that a notice that
 	// changes nothing is not sent.
@@ -274,6 +282,9 @@ func newLoop(dir *run.Dir, st *run.State, deps Deps) (*Loop, error) {
 	}
 	if deps.StopProc == nil {
 		deps.StopProc = harness.StopProc
+	}
+	if deps.RunCheck == nil {
+		deps.RunCheck = checkrun.Run
 	}
 	if deps.Poll <= 0 {
 		deps.Poll = time.Second
@@ -377,6 +388,17 @@ func (l *Loop) Run(ctx context.Context) error {
 		if err := l.deps.StopProc(*t.Proc, l.deps.StopGrace); err != nil {
 			l.warn("stopping the %s's worker that an earlier loop left (pid %d): %v", t.Role, t.Proc.PID, err)
 		}
+	}
+	checkProcPath := l.Dir.File("checks", "running.json")
+	if p, err := l.Dir.CheckProc(); err != nil {
+		l.warn("reading the check an earlier loop left running (%s): %v", checkProcPath, err)
+	} else if p != nil {
+		if err := l.deps.StopProc(*p, l.deps.StopGrace); err != nil {
+			l.warn("stopping the check an earlier loop left running (pid %d): %v", p.PID, err)
+		}
+	}
+	if err := l.Dir.SetCheckProc(nil); err != nil {
+		l.warn("clearing the check an earlier loop left running (%s): %v", checkProcPath, err)
 	}
 	for {
 		if err := l.drainInbox(ctx); err != nil {

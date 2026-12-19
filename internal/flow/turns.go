@@ -415,12 +415,18 @@ func (l *Loop) watchTurn(ctx context.Context, role string, stop context.CancelCa
 
 // waitPoll waits for d, a wake-up, or ctx; it reports false on ctx.
 func (l *Loop) waitPoll(ctx context.Context, d time.Duration) bool {
+	return l.waitPollFor(ctx, d, nil)
+}
+
+// waitPollFor is waitPoll, also returning true when wake receives.
+func (l *Loop) waitPollFor(ctx context.Context, d time.Duration, wake <-chan struct{}) bool {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
 		return false
 	case <-l.deps.Wake:
+	case <-wake:
 	case <-t.C:
 	}
 	return true

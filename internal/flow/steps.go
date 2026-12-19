@@ -682,7 +682,8 @@ func (l *Loop) push(ctx context.Context, head string) error {
 // checks waits for the pushed commit's checks, and sends failing ones to the
 // lead before any review. In a run with no pull request it writes
 // description.md if a resume came before decisions synced, checks for a
-// conflict with merge-tree, and has no checks to wait for.
+// conflict with merge-tree, and runs the base branch's .kingpin.yaml checks if
+// it has any.
 func (l *Loop) checks(ctx context.Context) error {
 	l.enter(StepChecks)
 	if l.st.NoPR() {
@@ -703,9 +704,32 @@ func (l *Loop) checks(ctx context.Context) error {
 		l.event(harness.Event{Kind: KindChecks, Text: l.conflictNote(base) + ", before its checks"})
 		return l.toCheckFix(ctx, nil, base)
 	}
-	checks, err := l.waitChecks(ctx)
-	if err != nil {
-		return err
+	var checks []review.CheckRun
+	if l.st.NoPR() {
+		local, err := l.repoChecks(ctx, false)
+		if err != nil {
+			return err
+		}
+		if len(local) > 0 {
+			if err := l.startLocal(ctx, local); err != nil {
+				return err
+			}
+			defer l.endLocal()
+			if checks, err = l.waitLocal(ctx); err != nil {
+				return err
+			}
+			l.event(harness.Event{Kind: KindChecks, Text: "checks on " + short(l.st.Pushed) + ": " + checksSummary(checks)})
+			if err := l.saveChecks(checks); err != nil {
+				return err
+			}
+		} else if checks, err = l.waitChecks(ctx); err != nil {
+			return err
+		}
+	} else {
+		checks, err = l.waitChecks(ctx)
+		if err != nil {
+			return err
+		}
 	}
 	var failing []review.CheckRun
 	for _, c := range checks {
