@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -677,5 +678,67 @@ func TestSpecGrace(t *testing.T) {
 	}
 	if got := (Spec{Grace: 5 * time.Second}).grace(); got != 5*time.Second {
 		t.Errorf("Spec{Grace: 5s}.grace() = %s, want 5s", got)
+	}
+}
+
+func TestACheckRunsInItsOwnProcessGroup(t *testing.T) {
+	dir := repo(t)
+	logPath := filepath.Join(t.TempDir(), "check.log")
+	var (
+		pid          int
+		start        string
+		alive        bool
+		pgid, pgrp   int
+		getpgidError error
+	)
+	out, err := Run(context.Background(), Spec{
+		Command: "sleep 1",
+		Dir:     dir,
+		Timeout: time.Minute,
+		Log:     logPath,
+		Started: func(p harness.Proc) {
+			pid, start = p.PID, p.Start
+			alive = harness.Alive(p)
+			pgid, getpgidError = syscall.Getpgid(p.PID)
+			pgrp = syscall.Getpgrp()
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if out.Exit != 0 {
+		t.Errorf("Exit = %d, want 0", out.Exit)
+	}
+	if pid <= 0 {
+		t.Errorf("Started pid = %d, want > 0", pid)
+	}
+	if start == "" {
+		t.Error("Started Start is empty")
+	}
+	if !alive {
+		t.Errorf("harness.Alive(%d) = false while it ran", pid)
+	}
+	if getpgidError != nil {
+		t.Fatalf("Getpgid(%d): %v", pid, getpgidError)
+	}
+	if pgid != pid {
+		t.Errorf("pgid = %d, want the check's pid %d", pgid, pid)
+	}
+	if pgid == pgrp {
+		t.Errorf("pgid = %d is kingpin's own process group", pgrp)
+	}
+}
+
+func TestRunFailsWhenTheCheckCannotStart(t *testing.T) {
+	dir := repo(t)
+	logPath := filepath.Join(t.TempDir(), "check.log")
+	_, err := Run(context.Background(), Spec{
+		Command: strings.Repeat("x", 200_000),
+		Dir:     dir,
+		Timeout: time.Minute,
+		Log:     logPath,
+	})
+	if err == nil || !strings.Contains(err.Error(), "starting the check") {
+		t.Fatalf("Run error = %v, want an error containing starting the check", err)
 	}
 }
