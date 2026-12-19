@@ -205,7 +205,7 @@ func (l *limitFlags) add(fs *flag.FlagSet) {
 	fs.IntVar(&l.maxCheckFixes, "max-check-fixes", 0, "Stop after n check fixes in a row fail (default 2)")
 	fs.IntVar(&l.maxTasks, "max-tasks", 0, "Stop after n delegations (default 20)")
 	fs.DurationVar(&l.checksSettle, "checks-settle", 0, "Wait for GitHub's checks to start (default 60s)")
-	fs.DurationVar(&l.checksWait, "checks-wait", 0, "Wait for checks; .kingpin.yaml default timeout 30m")
+	fs.DurationVar(&l.checksWait, "checks-wait", 0, "Check wait and .kingpin.yaml timeout (default 30m)")
 	fs.BoolVar(&l.unattended, "unattended", false, "The lead decides questions it marks cheap to undo")
 }
 
