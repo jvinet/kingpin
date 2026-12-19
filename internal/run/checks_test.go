@@ -1,8 +1,12 @@
 package run
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"testing"
+
+	"github.com/jvinet/kingpin/internal/harness"
 )
 
 func TestSetCheckAside(t *testing.T) {
@@ -63,4 +67,28 @@ func TestSetCheckAside(t *testing.T) {
 			t.Errorf("renamed log = %q, want %q", b, "only a log\n")
 		}
 	})
+}
+
+func TestWriteCheckRecordFailsWhenChecksIsAFile(t *testing.T) {
+	d := &Dir{Path: t.TempDir(), ID: "r"}
+	if err := os.WriteFile(d.File("checks"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := d.WriteCheckRecord("commit", CheckRecord{Name: "test"})
+	var pe *fs.PathError
+	if !errors.As(err, &pe) || pe.Op != "mkdir" {
+		t.Fatalf("WriteCheckRecord error = %v, want a *fs.PathError with Op mkdir", err)
+	}
+}
+
+func TestSetCheckProcFailsWhenChecksIsAFile(t *testing.T) {
+	d := &Dir{Path: t.TempDir(), ID: "r"}
+	if err := os.WriteFile(d.File("checks"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := d.SetCheckProc(&harness.Proc{PID: 1, Start: "x"})
+	var pe *fs.PathError
+	if !errors.As(err, &pe) || pe.Op != "mkdir" {
+		t.Fatalf("SetCheckProc error = %v, want a *fs.PathError with Op mkdir", err)
+	}
 }
