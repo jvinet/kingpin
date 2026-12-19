@@ -464,8 +464,8 @@ named the same worktree and branch, after the issue was shipped a second time.
 `--incomplete` takes the runs that have not ended too. Prune takes each run's lock
 first, as `kingpin cancel` does, so it never touches a run that a loop is running,
 and no loop starts on a run while it goes. Then it does what `cancel` does with no
-loop running: it stops the worker that a loop which died left running, and removes
-the worktree, and a ship run's local branch, unless something in them is
+loop running: it stops the worker, and the `.kingpin.yaml` check, that a loop which
+died left running, and removes the worktree, and a ship run's local branch, unless something in them is
 uncommitted or unpushed. A local run's branch stays, because it holds the work
 (see [Without a remote](#without-a-remote)). A run whose worktree stays is kept,
 and not ended, for `kingpin resume`: it is the record of that work. A worktree that several runs name
@@ -1346,6 +1346,8 @@ Steering:
   loop reads about once a second. With no loop running, the message waits for the
   next one. `kingpin cancel` ends the run from any terminal: a running loop does it
   when it reads the request, and with no loop running the command does it itself.
+  With no loop running it first stops a worker or a `.kingpin.yaml` check that a
+  loop which died left running.
 
 The reviewer takes no messages: a review that a person steered is no longer an
 independent sample. Its turn can still be stopped.
@@ -2306,7 +2308,8 @@ a failure from the base's file would outlive the person's fix to it, since
 The loop writes a record at the crash point `check:after` and starts a check at
 `check:before`. While a check runs, its process is in `checks/running.json`; a
 resumed loop stops it as it stops a worker an earlier loop left, before it goes
-on. A check is stopped by `harness.Stop` at its timeout and when the loop exits,
+on. `kingpin cancel` with no loop running, and `kingpin prune --incomplete`, stop
+it too. A check is stopped by `harness.Stop` at its timeout and when the loop exits,
 and leaves no process behind, with the same grace as a worker; a background
 process the check itself left behind after it exited is not stopped.
 
