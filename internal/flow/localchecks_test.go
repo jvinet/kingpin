@@ -1245,12 +1245,13 @@ func TestTheCheckFixPromptQuotesALocalFailure(t *testing.T) {
 			"line 51\n",
 			"\u241b[31mboom",
 			" You can run a local check's command in the worktree",
+			", the commit kingpin published on " + st.Branch + " (local):",
 		} {
 			if !strings.Contains(prompt, want) {
 				t.Errorf("check fix prompt lacks %q:\n%s", want, prompt)
 			}
 		}
-		for _, bad := range []string{"line 50\n", "gh run view", "Do not run a GitHub check"} {
+		for _, bad := range []string{"line 50\n", "gh run view", "Do not run a GitHub check", "pushed"} {
 			if strings.Contains(prompt, bad) {
 				t.Errorf("check fix prompt has %q:\n%s", bad, prompt)
 			}
@@ -1789,6 +1790,38 @@ func TestARecordedCheckSaysHowItEnded(t *testing.T) {
 		}
 		if pass != 1 {
 			t.Errorf("recorded pass events = %d, want 1: %+v", pass, eventsOf(t, d, KindCheck))
+		}
+	})
+}
+
+func TestABranchRunsCheckFixSaysPushed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.agent.findings = map[int][]review.Finding{1: {}}
+		base, err := w.repo.Resolve(t.Context(), "origin/main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		setBaseFile(w, base, "checks:\n  - name: test\n    run: make check\n")
+		firstHead := sha("feat: implement X")
+		w.checkOutcome = func(_ context.Context, _ checkrun.Spec, head string) (checkrun.Outcome, error) {
+			if head == firstHead {
+				return checkrun.Outcome{Exit: 2, Duration: time.Second}, nil
+			}
+			return checkrun.Outcome{Duration: time.Second}, nil
+		}
+		d := w.newRun(func(st *run.State) { branchRun(st) })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("run: %s: %s", st.Status, st.Reason)
+		}
+		prompt := lastCheckFixPrompt(w)
+		if prompt == "" {
+			t.Fatal("no check fix prompt")
+		}
+		if want := ", the commit kingpin pushed to " + st.Branch + " on origin:"; !strings.Contains(prompt, want) {
+			t.Errorf("check fix prompt lacks %q:\n%s", want, prompt)
 		}
 	})
 }

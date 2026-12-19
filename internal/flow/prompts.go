@@ -756,9 +756,15 @@ func (l *Loop) checkFixPrompt() string {
 		l.writeCheckFixEndings(&b)
 		return b.String()
 	}
-	fmt.Fprintf(&b, "## Step: fix failing checks\n\n"+
-		"These checks fail on %s, the commit kingpin pushed to %s:\n\n%s\n\n",
-		short(l.st.Pushed), l.prURL(), checkList(l.st.Failing))
+	if l.st.Local() {
+		fmt.Fprintf(&b, "## Step: fix failing checks\n\n"+
+			"These checks fail on %s, the commit kingpin published on %s:\n\n%s\n\n",
+			short(l.st.Pushed), l.prURL(), checkList(l.st.Failing))
+	} else {
+		fmt.Fprintf(&b, "## Step: fix failing checks\n\n"+
+			"These checks fail on %s, the commit kingpin pushed to %s:\n\n%s\n\n",
+			short(l.st.Pushed), l.prURL(), checkList(l.st.Failing))
+	}
 	if len(gh) > 0 {
 		b.WriteString("Read each GitHub check's failure from its log (`gh run view <run-id> --log-failed`, or the link).\n\n")
 	}
