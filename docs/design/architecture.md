@@ -2384,8 +2384,9 @@ named `123` is a branch.
 - The description is `--file`, whose first line is the title and whose rest is
   the body, or the branch's non-merge commits, oldest first, as
   `### <sha10> <subject>` with each body under it, under the branch's name as
-  title. The run's ID is `<repo>-review-<slug>` and its worktree
-  `../<repo>-review-<slug>`.
+  title. The run's ID is `<repo>-review-<slug>-<YYYYMMDD-HHMMSS>`, where `<slug>`
+  is the branch's name made branch-safe (`kingpin/x` gives `kingpin-x`), and its
+  worktree `../<repo>-review-<slug>`.
 - In a branch or local run the branch stays at the run's end and after `:merge`.
 - Set up makes a worktree on the PR's branch. Git allows a branch in only one
   worktree, so when the branch is checked out somewhere else, kingpin names that
