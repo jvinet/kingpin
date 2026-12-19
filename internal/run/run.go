@@ -215,7 +215,7 @@ type State struct {
 	Plan       string             `json:"plan,omitempty"`
 	Work       []status.Piece     `json:"work,omitempty"` // who does each piece of the plan, with a sidekick bound
 	Done       *status.DoneStatus `json:"done,omitempty"`
-	Pushed     string             `json:"pushed,omitempty"` // the last commit kingpin pushed
+	Pushed     string             `json:"pushed,omitempty"` // the last commit kingpin pushed; in a run with no remote, the last commit it published, with no push
 	FixBase    string             `json:"fix_base,omitempty"`
 	Reviewed   string             `json:"reviewed,omitempty"` // the commit the round's review read
 	// The worktree's `git status --porcelain` when the round's review began:

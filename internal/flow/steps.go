@@ -1438,6 +1438,9 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 			return nil, err
 		}
 		if head != l.st.Pushed {
+			if l.st.Local() {
+				return nil, stopf("the worktree's HEAD %s is not the published %s", short(head), short(l.st.Pushed))
+			}
 			return nil, stopf("the worktree's HEAD %s is not the pushed %s", short(head), short(l.st.Pushed))
 		}
 		l.st.Reviewed, l.st.ReviewStatus = head, porcelain

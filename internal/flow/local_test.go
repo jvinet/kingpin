@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/jvinet/kingpin/internal/profile"
 	"github.com/jvinet/kingpin/internal/review"
@@ -998,6 +999,53 @@ func TestWhyALocalWorktreeStays(t *testing.T) {
 			t.Errorf("unpushedCalls = %d; want 0", w.repo.unpushedCalls)
 		}
 	})
+}
+
+// A review stops when the worktree's HEAD is not the published commit: a
+// local run says published, and a branch run says pushed.
+func TestTheReviewStopsWhenHEADIsNotThePublishedCommit(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		ready func(*testing.T, *world) (*run.Dir, *run.State)
+		local bool
+		verb  string
+	}{
+		{name: "local", ready: readyLocalRun, local: true, verb: "published"},
+		{name: "branch", ready: readyBranchRun, verb: "pushed"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				d, st := c.ready(t, w)
+				pushed := st.Pushed
+				if pushed == "" {
+					t.Fatal("the run's Pushed is empty")
+				}
+				st.Status, st.Step, st.Ended, st.Ready, st.Turn = run.Stopped, StepReview, time.Time{}, false, nil
+				if err := d.Save(st); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.RemoveAll(d.RoundDir(st.Round)); err != nil {
+					t.Fatal(err)
+				}
+				head := w.repo.commit("a person's commit")
+				st = mustLoop(t, w, d)
+				want := fmt.Sprintf("the worktree's HEAD %s is not the %s %s", short(head), c.verb, short(pushed))
+				if st.Status != run.Stopped {
+					t.Errorf("status = %s; want stopped", st.Status)
+				}
+				if !strings.Contains(st.Reason, want) {
+					t.Errorf("reason = %q; want %q", st.Reason, want)
+				}
+				if c.local && strings.Contains(st.Reason, "pushed") {
+					t.Errorf("local reason = %q; want no pushed", st.Reason)
+				}
+				if st.Reviewed == head {
+					t.Errorf("st.Reviewed = %q, the new head; want the reviewed commit unchanged", st.Reviewed)
+				}
+			})
+		})
+	}
 }
 
 // A local run's cancel note names the branch that holds the work and the
