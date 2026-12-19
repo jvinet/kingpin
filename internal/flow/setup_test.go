@@ -112,8 +112,7 @@ func runGit(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// A local run's worktree starts at the local base branch, not a tag with the
-// same name, and fetches nothing.
+// isolateGit makes the test's git commands read no global or system config, and commit as a fixed identity.
 func isolateGit(t *testing.T) {
 	t.Helper()
 	for k, v := range map[string]string{
@@ -125,6 +124,8 @@ func isolateGit(t *testing.T) {
 	}
 }
 
+// A local run's worktree starts at the local base branch, not a tag with the
+// same name, and fetches nothing.
 func TestMakeWorktreeForALocalRun(t *testing.T) {
 	ctx := context.Background()
 	isolateGit(t)
