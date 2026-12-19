@@ -1981,6 +1981,12 @@ func TestARejectedLocalCheckThatCannotBeSetAsideStopsTheRun(t *testing.T) {
 		if want := "setting aside the failed record of test on " + short(firstHead) + " to run it again: "; !strings.Contains(st.Reason, want) {
 			t.Errorf("reason %q lacks %q", st.Reason, want)
 		}
+		record := d.CheckRecordPath(firstHead, "test")
+		for _, want := range []string{"Remove " + record, "kingpin resume runs test again"} {
+			if !strings.Contains(st.Reason, want) {
+				t.Errorf("reason %q lacks %q", st.Reason, want)
+			}
+		}
 		found := false
 		for _, body := range branchComments(t, d) {
 			if strings.Contains(body, "kingpin did not run the rejected checks again: ") {
@@ -1989,6 +1995,16 @@ func TestARejectedLocalCheckThatCannotBeSetAsideStopsTheRun(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("no fix comment says kingpin did not run the rejected checks again: %v", branchComments(t, d))
+		}
+		if err := os.Remove(record); err != nil {
+			t.Fatal(err)
+		}
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready {
+			t.Fatalf("after removing the record and resuming: %s: %s", st.Status, st.Reason)
+		}
+		if calls := checkCallsOf(w); len(calls) != 2 {
+			t.Errorf("checkCalls = %+v, want 2", calls)
 		}
 	})
 }

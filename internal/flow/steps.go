@@ -1253,7 +1253,8 @@ func (l *Loop) rerunFailing(ctx context.Context) (note string, unsent []int64, e
 	}
 	for _, c := range localChecks {
 		if err := l.Dir.SetCheckAside(l.st.Pushed, c.Local.Name, l.st.Turn.N); err != nil {
-			stop := stopf("setting aside the failed record of %s on %s to run it again: %v", c.Name, short(l.st.Pushed), err)
+			stop := stopf("setting aside the failed record of %s on %s to run it again: %v. Remove %s, and kingpin resume runs %s again; while it is there, a resume sends the same failure back to the lead",
+				c.Name, short(l.st.Pushed), err, l.Dir.CheckRecordPath(l.st.Pushed, c.Local.Name), c.Name)
 			return "kingpin did not run the rejected checks again: " + stop.Error(), nil, stop
 		}
 	}

@@ -1851,8 +1851,10 @@ no stream holds a compaction event.
    evidence, and commit nothing for it. When a check fix pushes nothing, kingpin
    asks GitHub to run the rejected checks again on the same commit, once per
    workflow run, and waits on the same round for each new run; a check that fails
-   again goes back to the lead. kingpin runs only GitHub Actions jobs again, and
-   the run stops at the checks step when it cannot (see
+   again goes back to the lead. kingpin runs again only GitHub Actions jobs of
+   GitHub's checks. A rejected `.kingpin.yaml` check runs again at the next checks
+   step, because kingpin sets its record aside. The run stops at the checks step
+   when kingpin cannot do either (see
    [Running a rejected check again](#running-a-rejected-check-again)). A PR with
    no checks goes on to review, and so does one whose checks are still pending at
    the bound. Kingpin's own checks from the base branch's `.kingpin.yaml` run
@@ -1972,7 +1974,8 @@ A rejected local check is not sent to GitHub. kingpin renames its record and log
 to `<name>.t<turn>.json` and `<name>.t<turn>.log`, so the next checks step finds
 no record and runs it again. The rename is skipped for a file that is not there,
 so a resumed loop can do it again. A check that fails again goes back to the lead
-within `--max-check-fixes`.
+within `--max-check-fixes`. When the rename fails, the run stops, as the Stops list
+says.
 
 A check fix for a conflict alone that pushes nothing, because the lead named a
 merge already on the branch while GitHub's conflict status lagged, sends no
@@ -1987,10 +1990,10 @@ check fix with its new link, and `--max-check-fixes` stops the run as before:
 needs every check on the reviewed commit to pass or be skipped. A rejection gives
 a check one more run, and cannot let a failing check through. A job that runs
 again uses the commit and the workflow file of its first run; a fix to CI that
-has since landed on the base branch does not reach it. kingpin runs only GitHub
-Actions jobs again.
+has since landed on the base branch does not reach it. kingpin runs again only GitHub
+Actions jobs of GitHub's checks.
 
-**Stops.** Three things stop the run, each leaving its step at `checks`, so
+**Stops.** Four things stop the run, each leaving its step at `checks`, so
 `kingpin resume` reads the checks on the same commit before it asks the lead
 anything:
 
@@ -2000,10 +2003,14 @@ anything:
   the repository's Actions, or on a run too old to run again; the stop quotes
   gh's error;
 - a recorded link still shown after `--checks-settle`: the stop says that GitHub
-  did not start the new run.
+  did not start the new run;
+- a rejected `.kingpin.yaml` check whose record kingpin cannot set aside (rename)
+  under `checks/<commit>/`: the stop names the record. With the record removed,
+  `kingpin resume` runs the check again; with it still there, the resume reuses
+  it, and the same failure goes back to the lead.
 
-Each stop's reason names the way on: run the failed jobs again on GitHub, or fix
-what stopped the request, then `kingpin resume`.
+Each stop's reason names the way on: run the failed jobs again on GitHub, fix what
+stopped the request, or remove the record that it names, then `kingpin resume`.
 
 **Prompts.** `kingpinDoes` and the check-fix prompt tell the lead that kingpin
 runs a rejected check again, that the lead is to reject an unrelated failure with
