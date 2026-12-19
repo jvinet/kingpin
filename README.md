@@ -191,7 +191,8 @@ kingpin cancel                       # abandon a run
 `kingpin status --run <code>` shows the PR URL, or, for a run with no PR, that it
 publishes the branch to origin, or for a run with no remote that it has none,
 naming the branch `<branch> (local)` and, once written, the path of
-`description.md`. Its `checks` row names the base branch's `.kingpin.yaml`
+`description.md`. A branch review run also shows its title on a `title` row. Its
+`checks` row names the base branch's `.kingpin.yaml`
 checks and the ref and base commit the last checks step read the file at, or
 says the base has none.
 

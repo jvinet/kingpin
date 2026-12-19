@@ -382,6 +382,35 @@ func TestStatusLocalRunRows(t *testing.T) {
 	}
 }
 
+func TestStatusNamesABranchReviewsTitle(t *testing.T) {
+	d, st := statusRun(t)
+	st.PR = nil
+	st.Kind = run.KindReview
+	st.Publish = run.PublishLocal
+	st.Branch = "kingpin/x"
+	st.Origin = ""
+	st.Title = "Make login work"
+	var out strings.Builder
+	showRun(&out, d, st, console.Plain, 0)
+	found := false
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(line, "title") && strings.Contains(line, "Make login work") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("status lacks a title row naming Make login work:\n%s", out.String())
+	}
+	st.Title = ""
+	out.Reset()
+	showRun(&out, d, st, console.Plain, 0)
+	for _, line := range strings.Split(out.String(), "\n") {
+		if strings.HasPrefix(line, "title") {
+			t.Errorf("status has a title row with no title: %q:\n%s", line, out.String())
+		}
+	}
+}
+
 func TestStatusShowsTheChecks(t *testing.T) {
 	const base = "abcdef1234567890abcdef1234567890abcdef12"
 	for _, c := range []struct {

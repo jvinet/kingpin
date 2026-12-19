@@ -898,6 +898,8 @@ func banner(st *run.State) string {
 		what = st.Issue.URL
 	case st.PR != nil:
 		what = st.PR.URL
+	case st.Title != "":
+		what = st.Title
 	}
 	fmt.Fprintf(&b, "run %s: %s\n", st.Handle(), what)
 	if st.PublishWhy != "" {

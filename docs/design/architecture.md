@@ -1309,7 +1309,8 @@ Watching:
   event says who answered (`Tool`), and only a person's are shown as a person's.
 - `kingpin status` prints a snapshot of each run: the role bindings, the step and
   round, the last event, whether a loop is running, and for a stopped run the
-  reason. For a run with no PR, the `pr` row reads
+  reason. A run with a title, as a branch review run has, shows it in a `title`
+  row. For a run with no PR, the `pr` row reads
   `none: the run publishes <branch> to origin (<origin>)`, and once `description.md`
   exists a `description` row holds its path. Once a checks step has read the
   base branch's `.kingpin.yaml`, the `checks` row reads

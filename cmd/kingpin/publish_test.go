@@ -1168,6 +1168,20 @@ func TestTheBannerSaysHowTheRunPublishes(t *testing.T) {
 			t.Errorf("a local run's banner names origin or a pull request:\n%s", out)
 		}
 	})
+	t.Run("branch review", func(t *testing.T) {
+		st := &run.State{
+			ID: "r-1", Kind: run.KindReview, Title: "Make login work",
+			Worktree: "/work/r-x", Branch: "kingpin/x",
+			Publish: run.PublishLocal, PublishWhy: "this repository has no remote",
+			Bindings: profile.Bindings{Lead: profile.Binding{Name: "opus"}, Reviewer: profile.Binding{Name: "opus"}},
+			Prompts:  "default",
+		}
+		out := banner(st)
+		line, _, _ := strings.Cut(out, "\n")
+		if want := "run r-1: Make login work"; line != want {
+			t.Errorf("the branch review banner's first line = %q, want %q:\n%s", line, want, out)
+		}
+	})
 	t.Run("pr", func(t *testing.T) {
 		newEnv(t)
 		issue := writeLocalIssue(t)
