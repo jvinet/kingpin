@@ -349,7 +349,7 @@ func TestARerunSaveErrorIsReturned(t *testing.T) {
 		if err := os.Mkdir(d.File("run.json"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := l.waitPending(t.Context()); err == nil {
+		if _, err := l.waitPending(t.Context(), time.Now(), nil); err == nil {
 			t.Error("waitPending with an unwritable run.json returned nil")
 		}
 	})

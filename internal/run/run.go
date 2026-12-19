@@ -230,6 +230,7 @@ type State struct {
 	// decisions in its next status are that conversation's: a person's.
 	LeadTakeover bool              `json:"lead_takeover,omitempty"`
 	Failing      []review.CheckRun `json:"failing,omitempty"`       // the checks a check fix is for
+	LocalChecks  *LocalChecks      `json:"local_checks,omitempty"`  // the base branch's .kingpin.yaml as the last checks step read it
 	CheckFixSeq  int               `json:"check_fix_seq,omitempty"` // check fixes in the whole run; names their comments
 	// Rerun is the checks kingpin asked GitHub to run again on the pushed
 	// commit, after a check fix that rejected their failures and pushed

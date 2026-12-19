@@ -212,3 +212,70 @@ func TestTimelineLabelsALocalPublish(t *testing.T) {
 		})
 	}
 }
+
+func TestTimelineLabelsACheck(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		events []harness.Event
+		want   string
+	}{
+		{
+			"start", []harness.Event{
+				{Kind: flow.KindCheck, Text: "check test: make check, on abc1234567"},
+			},
+			"check test: make check, on abc1234567",
+		},
+		{
+			"fail", []harness.Event{
+				{Kind: flow.KindCheck, Text: "check test: make check, on abc1234567"},
+				{Kind: flow.KindCheck, Tool: flow.CheckFailed, Text: "check test: fail (exit 2) after 41s; log: /r/x.log\nline 1"},
+			},
+			"check test: fail (exit 2) after 41s",
+		},
+		{
+			"fail whose tail names a log", []harness.Event{
+				{Kind: flow.KindCheck, Text: "check test: make check, on abc1234567"},
+				{Kind: flow.KindCheck, Tool: flow.CheckFailed, Text: "check test: fail (exit 2) after 41s; log: /r/x.log\nFAIL pkg/a\nsee the details; log: /tmp/go-build/out.txt"},
+			},
+			"check test: fail (exit 2) after 41s",
+		},
+		{
+			"recorded fail", []harness.Event{
+				{Kind: flow.KindCheck, Tool: flow.CheckFailed, Text: "check test: fail (exit 2) after 1s (recorded earlier, not run again); log: /r/x.log"},
+			},
+			"check test: fail (exit 2) after 1s (recorded earlier, not run again)",
+		},
+		{
+			"pass", []harness.Event{
+				{Kind: flow.KindCheck, Tool: flow.CheckPassed, Text: "check test: pass after 3m12s"},
+			},
+			"check test: pass after 3m12s",
+		},
+		{
+			"start with log in command", []harness.Event{
+				{Kind: flow.KindCheck, Text: "check test: make test; log: x, on abc1234567"},
+			},
+			"check test: make test; log: x, on abc1234567",
+		},
+		{
+			"checks summary wins", []harness.Event{
+				{Kind: flow.KindCheck, Text: "check test: make check, on abc1234567"},
+				{Kind: flow.KindCheck, Tool: flow.CheckPassed, Text: "check test: pass after 41s"},
+				{Kind: flow.KindChecks, Text: "checks on abc1234567: 1 pass"},
+			},
+			"checks: 1 pass",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.in(flow.StepChecks, 1)
+			for _, e := range c.events {
+				f.log(e)
+			}
+			tl := timelineOf(t, f)
+			if got := outline(tl); len(got) != 1 || got[0] != "round-1: ["+c.want+"]" {
+				t.Errorf("outline = %q, want [round-1: [%s]]", got, c.want)
+			}
+		})
+	}
+}

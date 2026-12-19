@@ -20,6 +20,7 @@ import (
 	"github.com/jvinet/kingpin/internal/flow"
 	"github.com/jvinet/kingpin/internal/harness"
 	"github.com/jvinet/kingpin/internal/profile"
+	"github.com/jvinet/kingpin/internal/repoconf"
 	"github.com/jvinet/kingpin/internal/run"
 	"github.com/jvinet/kingpin/internal/tui"
 )
@@ -147,6 +148,33 @@ func loopText(pid int) string {
 	return "-"
 }
 
+// checksRow is what status says of the base branch's .kingpin.yaml, as the
+// last checks step read it (run.json's local_checks); ok is false before a
+// checks step has read it.
+func checksRow(lc *run.LocalChecks) (text string, ok bool) {
+	if lc == nil {
+		return "", false
+	}
+	if lc.Error != "" {
+		return lc.Error, true
+	}
+	at := " at " + shortSHA(lc.Base)
+	if !lc.Found {
+		return "none: " + lc.Ref + at + " has no " + repoconf.File, true
+	}
+	if len(lc.Names) == 0 {
+		return "none: " + repoconf.File + " on " + lc.Ref + at + " has no checks", true
+	}
+	return strings.Join(lc.Names, ", ") + " (" + repoconf.File + " on " + lc.Ref + at + ")", true
+}
+
+func shortSHA(s string) string {
+	if len(s) > 10 {
+		return s[:10]
+	}
+	return s
+}
+
 // showRun shows a run: what it works on, where it stands, its roles and
 // what they have cost, its last event, and how to open each role's session.
 // Its colors follow one rule: every key is dim, every value is plain, and
@@ -204,6 +232,9 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter, wi
 		l.MaxRounds, l.BlockOn, l.FullReviews, l.MaxCheckFixes, l.MaxTasks, l.ChecksSettle, l.ChecksWait))
 	if st.Unattended {
 		row("", "unattended: the lead decides the questions it marks cheap to undo")
+	}
+	if text, ok := checksRow(st.LocalChecks); ok {
+		row("checks", text)
 	}
 	if t := st.Turn; t != nil && !t.Finished {
 		row("turn", fmt.Sprintf("%d, the %s's: %s", t.N, t.Role, t.Purpose))
@@ -556,6 +587,9 @@ func cancelRun(ctx context.Context, dir *run.Dir, warn io.Writer) (said string, 
 			fmt.Fprintf(warn, "kingpin cancel: stopping the %s's worker (pid %d): %v\n", t.Role, t.Proc.PID, err)
 		}
 	}
+	if err := stopLeftCheck(dir); err != nil {
+		fmt.Fprintf(warn, "kingpin cancel: %v\n", err)
+	}
 	reason := "canceled by a person"
 	st.Status, st.Reason, st.Ended, st.Waiting, st.ResumeRounds = run.Ended, reason, time.Now(), nil, 0
 	if err := dir.Save(st); err != nil {
@@ -578,6 +612,27 @@ func cancelRun(ctx context.Context, dir *run.Dir, warn io.Writer) (said string, 
 		said += "\n" + note
 	}
 	return said, false, nil
+}
+
+// stopLeftCheck stops the .kingpin.yaml check that a loop which died left
+// running, which checks/running.json records, as a worker is stopped
+// (harness.StopProc, with the same grace), and then removes the record. Each
+// error names what failed.
+func stopLeftCheck(dir *run.Dir) error {
+	p, err := dir.CheckProc()
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", dir.File("checks", "running.json"), err)
+	}
+	if p == nil {
+		return nil
+	}
+	if err := harness.StopProc(*p, harness.DefaultStopGrace); err != nil {
+		return fmt.Errorf("stopping the .kingpin.yaml check (pid %d) that a loop which died left running: %w", p.PID, err)
+	}
+	if err := dir.SetCheckProc(nil); err != nil {
+		return fmt.Errorf("the .kingpin.yaml check (pid %d) that a loop which died left running is no longer running, but its record cannot be removed: %w", p.PID, err)
+	}
+	return nil
 }
 
 // waitEnded waits, up to a minute, for a loop to end the run, which stops the

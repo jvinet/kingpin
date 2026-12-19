@@ -36,6 +36,9 @@ func samples() []harness.Event {
 		{Kind: flow.KindPlan, Role: profile.Lead, Turn: 1, Text: "sidekick: probe.sh's scratch directory, and its tests"},
 		{Kind: flow.KindPlan, Role: profile.Lead, Turn: 1, Text: "lead: the skills' paths (a brief would be longer than the change)"},
 		{Kind: flow.KindChecks, Text: "checks on 90ad92d: 2 pass, 1 fail, 1 pending (failing: lint)"},
+		{Kind: flow.KindCheck, Text: "check test: make check, on 90ad92d"},
+		{Kind: flow.KindCheck, Tool: flow.CheckPassed, Text: "check test: pass after 3m12s"},
+		{Kind: flow.KindCheck, Tool: flow.CheckFailed, Text: "check local/lint: fail (exit 2) after 41s; log: /r/checks/90ad92d/lint.log\nline 1\nline 2 pass fail"},
 		{Kind: flow.KindVerdict, Text: "round 1: needs-work (1 finding blocking; checks: 3 pass)"},
 		{Kind: flow.KindVerdict, Text: "round 2: ready-to-merge (0 findings blocking; checks: 3 pass)"},
 		{Kind: harness.KindUsage, Role: profile.Reviewer, Usage: used},
@@ -221,6 +224,8 @@ func TestMarks(t *testing.T) {
 		{flow.KindChecks, "checks on", "2 pass", codes(StyleGreen)},
 		{flow.KindChecks, "checks on", "1 fail", codes(StyleRed)},
 		{flow.KindChecks, "checks on", "1 pending", codes(StyleYellow)},
+		{flow.KindCheck, "pass after", "pass", codes(StyleGreen)},
+		{flow.KindCheck, "fail (exit 2)", "fail", codes(StyleRed)},
 		{flow.KindVerdict, "needs-work", "round 1", codes(StyleBold)},
 		{flow.KindVerdict, "needs-work", "needs-work", codes(StyleAsk)},
 		{flow.KindVerdict, "needs-work", "3 pass", codes(StyleGreen)},
@@ -340,5 +345,38 @@ func TestText(t *testing.T) {
 	}
 	if s, ok := Text(harness.Event{Time: at, Kind: harness.KindDone}, Plain); ok || s != "" {
 		t.Errorf("an empty done shows %q (ok %v)", s, ok)
+	}
+}
+
+func TestACheckStartIsNotMarked(t *testing.T) {
+	text := "check test: pass after 1s fail (x), on 90ad92d"
+	e := harness.Event{Time: at, Kind: flow.KindCheck, Text: text}
+	if line := Render(e, 0, true); !strings.HasSuffix(line, text) {
+		t.Errorf("check start event: %q", line)
+	}
+}
+
+func TestACheckRendersItsFirstLine(t *testing.T) {
+	var e harness.Event
+	for _, s := range samples() {
+		if s.Kind == flow.KindCheck && s.Tool == flow.CheckFailed {
+			e = s
+			break
+		}
+	}
+	if e.Kind == "" {
+		t.Fatal("no failing check sample")
+	}
+	first := "check local/lint: fail (exit 2) after 41s; log: /r/checks/90ad92d/lint.log"
+	line := Render(e, 0, false)
+	if !strings.HasSuffix(line, first) {
+		t.Errorf("Render = %q, want it to end with %q", line, first)
+	}
+	if strings.Contains(line, "line 1") || strings.Contains(line, "\n") {
+		t.Errorf("Render row holds more than the first line: %q", line)
+	}
+	text, ok := Text(e, Plain)
+	if !ok || text != first {
+		t.Errorf("Text = %q, %v; want %q, true", text, ok, first)
 	}
 }

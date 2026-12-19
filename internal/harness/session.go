@@ -225,6 +225,10 @@ func StopProc(proc Proc, grace time.Duration) error {
 	return nil
 }
 
+// ProcOf returns the process with pid as a Proc: its PID and when it started.
+// Its Start is "" when no such process exists.
+func ProcOf(pid int) Proc { return Proc{PID: pid, Start: procStart(pid)} }
+
 // Alive reports whether the process is still running: a process with the PID
 // exists and started when the recorded one did.
 func Alive(proc Proc) bool {

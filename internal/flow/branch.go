@@ -134,10 +134,17 @@ func (l *Loop) branchConflict(ctx context.Context) (string, error) {
 }
 
 // readChecks returns the checks on the run: none for a run with no pull
-// request, and GitHub's checks otherwise.
+// request, and GitHub's checks otherwise, with the base branch's .kingpin.yaml
+// checks when they are for the published commit.
 func (l *Loop) readChecks(ctx context.Context) ([]review.CheckRun, error) {
-	if l.st.NoPR() {
-		return nil, nil
+	var checks []review.CheckRun
+	if !l.st.NoPR() {
+		var err error
+		checks, err = l.deps.GitHub.Checks(ctx, l.st.PR.Number)
+		if err != nil {
+			return nil, err
+		}
 	}
-	return l.deps.GitHub.Checks(ctx, l.st.PR.Number)
+	checks = append(checks, l.localResults()...)
+	return checks, nil
 }

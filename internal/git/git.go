@@ -147,21 +147,91 @@ func (r Repo) Blame(ctx context.Context, commit, path string, n int) (string, er
 	return sha, nil
 }
 
+// EntryKind is what a commit has at a path.
+type EntryKind int
+
+// The kinds of entry a commit can have at a path.
+const (
+	EntryNone      EntryKind = iota // no entry at the path
+	EntryFile                       // a regular file: mode 100644 or 100755
+	EntryDir                        // a directory: mode 040000
+	EntrySymlink                    // a symlink: mode 120000
+	EntrySubmodule                  // a submodule: mode 160000
+)
+
+func (k EntryKind) String() string {
+	switch k {
+	case EntryNone:
+		return "no entry"
+	case EntryFile:
+		return "a regular file"
+	case EntryDir:
+		return "a directory"
+	case EntrySymlink:
+		return "a symlink"
+	case EntrySubmodule:
+		return "a submodule"
+	default:
+		return fmt.Sprintf("entry kind %d", int(k))
+	}
+}
+
+// entryKind maps an ls-tree object mode to its kind. It reports false for a
+// mode it does not know.
+func entryKind(mode string) (EntryKind, bool) {
+	switch mode {
+	case "100644", "100755":
+		return EntryFile, true
+	case "040000":
+		return EntryDir, true
+	case "120000":
+		return EntrySymlink, true
+	case "160000":
+		return EntrySubmodule, true
+	default:
+		return EntryNone, false
+	}
+}
+
+// EntryAt returns what commit-ish ref has at path: its kind, and its content
+// when it is a regular file, trimmed as Run trims its output. It reads the
+// commit, not the worktree. A symlink's blob is the path it points to, so its
+// text is not returned. ls-tree's --format needs git 2.36 or later.
+func (r Repo) EntryAt(ctx context.Context, ref, path string) (EntryKind, string, error) {
+	out, err := r.Run(ctx, "ls-tree", "--full-tree", "--format=%(objectmode) %(objectname)", ref, "--", path)
+	if err != nil {
+		return EntryNone, "", err
+	}
+	if out == "" {
+		return EntryNone, "", nil
+	}
+	mode, obj, _ := strings.Cut(out, " ")
+	kind, ok := entryKind(mode)
+	if !ok {
+		return EntryNone, "", fmt.Errorf("ls-tree %s at %s: unexpected mode %q", path, ref, mode)
+	}
+	if kind != EntryFile {
+		return kind, "", nil
+	}
+	text, err := r.Run(ctx, "cat-file", "blob", obj)
+	if err != nil {
+		return EntryNone, "", err
+	}
+	return kind, text, nil
+}
+
 // FileAt returns the content of path as commit-ish ref has it, trimmed as Run
 // trims its output, and "" when ref has no regular file at path: no entry, or
-// a directory, a submodule or a symlink there. A symlink is no file: its blob
-// is the path it points to, not that file's text. It reads the commit, not
-// the worktree. ls-tree's --format needs git 2.36 or later.
+// a directory, a submodule or a symlink there. EntryAt tells those cases apart.
+// A symlink is no file: its blob is the path it points to, not that file's
+// text. It reads the commit, not the worktree. ls-tree's --format needs git
+// 2.36 or later.
 func (r Repo) FileAt(ctx context.Context, ref, path string) (string, error) {
-	out, err := r.Run(ctx, "ls-tree", "--full-tree", "--format=%(objectmode) %(objectname)", ref, "--", path)
+	_, text, err := r.EntryAt(ctx, ref, path)
 	if err != nil {
 		return "", err
 	}
-	mode, obj, _ := strings.Cut(out, " ")
-	if mode != "100644" && mode != "100755" {
-		return "", nil
-	}
-	return r.Run(ctx, "cat-file", "blob", obj)
+	return text, nil
 }
 
 // isObjectID reports whether s is a lowercase SHA-1 or SHA-256 object ID.

@@ -91,6 +91,10 @@ func columns(e harness.Event) (clock, who, label, text string, ok bool) {
 		}
 	case flow.KindSteer:
 		text = steerNote(e) + ": " + text
+	case flow.KindCheck:
+		// A failure's log tail follows its first line: a row shows the first
+		// line, and the view's text of the event all of it.
+		text, _, _ = strings.Cut(text, "\n")
 	}
 	return clock, who, label, oneLine(text), true
 }

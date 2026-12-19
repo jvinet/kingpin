@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -211,6 +212,20 @@ func (f *fixture) lowFindings() *fixture {
 	if err := f.dir.WriteJSON(filepath.Join(f.dir.RoundDir(2), "findings.json"), rev); err != nil {
 		f.t.Fatal(err)
 	}
+	return f
+}
+
+// failingCheck logs a .kingpin.yaml check that starts and fails in round
+// 1's checks step, as the loop logs one: its log's tail after the first line.
+func (f *fixture) failingCheck() *fixture {
+	f.in(flow.StepChecks, 1)
+	f.log(harness.Event{Kind: flow.KindCheck, Text: "check test: make check, on abc1234567"})
+	lines := []string{"check test: fail (exit 2) after 41s; log: /r/checks/abc1234567/test.log"}
+	for i := 1; i <= 149; i++ {
+		lines = append(lines, fmt.Sprintf("line %d", i))
+	}
+	lines = append(lines, "line 150 "+strings.Repeat("x", 291))
+	f.log(harness.Event{Kind: flow.KindCheck, Tool: flow.CheckFailed, Text: strings.Join(lines, "\n")})
 	return f
 }
 

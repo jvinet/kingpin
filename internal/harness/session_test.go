@@ -354,3 +354,24 @@ func TestStopProcLeavesAnotherProcessAlone(t *testing.T) {
 	}
 	waitGone(t, cmd.Process.Pid)
 }
+
+func TestProcOfRecordsTheStart(t *testing.T) {
+	p := ProcOf(os.Getpid())
+	if p.Start == "" {
+		t.Fatal("ProcOf(self).Start is empty")
+	}
+	if !Alive(p) {
+		t.Errorf("Alive(ProcOf(self)) = false, want true: %+v", p)
+	}
+	b, err := os.ReadFile("/proc/sys/kernel/pid_max")
+	if err != nil {
+		t.Fatalf("reading pid_max: %v", err)
+	}
+	maxPID, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatalf("pid_max %q: %v", b, err)
+	}
+	if gone := ProcOf(maxPID + 1000); gone.Start != "" {
+		t.Errorf("ProcOf(pid above pid_max) = %+v, want empty Start", gone)
+	}
+}

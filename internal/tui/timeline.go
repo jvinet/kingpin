@@ -288,7 +288,7 @@ func (tl *timeline) shown(r *row) bool {
 // the first kind a stretch holds names it.
 var salience = []string{
 	flow.KindVerdict, flow.KindEnded, flow.KindStopped, flow.KindReopened, flow.KindDismissed, flow.KindMerged, flow.KindQuestions, flow.KindPR,
-	flow.KindChecks, flow.KindPush, flow.KindPublish, flow.KindPaused, flow.KindTakeover, flow.KindSteer,
+	flow.KindChecks, flow.KindCheck, flow.KindPush, flow.KindPublish, flow.KindPaused, flow.KindTakeover, flow.KindSteer,
 	flow.KindAnswers, flow.KindWarning, flow.KindLoop, flow.KindComment, flow.KindInfo, flow.KindStep,
 }
 
@@ -359,6 +359,14 @@ func (tl *timeline) stretchLabel(r *row) string {
 				return "checks: " + strings.TrimSpace(m[1])
 			}
 			return "checks: " + e.Text
+		case flow.KindCheck:
+			first, _, _ := strings.Cut(e.Text, "\n")
+			if e.Tool == flow.CheckFailed {
+				if i := strings.LastIndex(first, "; log: "); i >= 0 {
+					first = first[:i]
+				}
+			}
+			return first
 		case flow.KindPush:
 			if m := pushedRange.FindStringSubmatch(e.Text); m != nil {
 				return "pushed " + m[1]
