@@ -129,6 +129,35 @@ func TestABranchReviewsDescriptionDropsCRs(t *testing.T) {
 	})
 }
 
+func TestABranchReviewStopsWhenItCannotWriteItsDescription(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.noGH = true
+		w.repo.branch = "kingpin/x"
+		head, err := w.repo.Head(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := w.newRun(branchReview(head, false))
+		if err := d.WriteFile("issue.md", []byte("# kingpin/x\n\nline one\n")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(d.File(run.DescriptionFile), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(d.File(run.DescriptionFile, "keep"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st := mustLoop(t, w, d)
+		if st.Status != run.Stopped {
+			t.Fatalf("status = %q; want stopped: %s", st.Status, st.Reason)
+		}
+		if !strings.HasPrefix(st.Reason, "writing the description") {
+			t.Errorf("reason = %q; want it to start with writing the description", st.Reason)
+		}
+	})
+}
+
 func TestABranchReviewStopsOnAMovedBranch(t *testing.T) {
 	for _, c := range []struct {
 		name string
