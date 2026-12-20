@@ -938,3 +938,44 @@ func TestReviewABranchWithACRLFCommit(t *testing.T) {
 		t.Errorf("description.md = %q; want no CR and line one followed by line two", got)
 	}
 }
+
+func TestReviewABranchRecordsItsHeadBeforeSetup(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		local bool
+	}{
+		{"local", true},
+		{"branch", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			var head string
+			if c.local {
+				sh(t, e.primary, "git", "remote", "remove", "origin")
+				makeBranch(t, e, "kingpin/x", reviewCommit{subject: "feat: x"})
+				head = sh(t, e.primary, "git", "rev-parse", "refs/heads/kingpin/x")
+			} else {
+				branchOrigin(t, e)
+				makeBranch(t, e, "kingpin/x", reviewCommit{subject: "feat: x"})
+				pushBranch(t, e, "kingpin/x")
+				head = sh(t, e.primary, "git", "--git-dir", e.origin, "rev-parse", "refs/heads/kingpin/x")
+			}
+			t.Setenv("FAKE_GIT_FAIL", "worktree add")
+			fakeGitOnPath(t)
+			code, out := runReview(t, "kingpin/x")
+			if code == 0 {
+				t.Fatalf("review kingpin/x with worktree add failing: exit 0:\n%s", out)
+			}
+			_, st := onlyRun(t)
+			if st.Status != run.Stopped {
+				t.Fatalf("status = %q; want stopped: %s", st.Status, st.Reason)
+			}
+			if !strings.Contains(st.Reason, "injected failure of worktree add") {
+				t.Errorf("reason = %q; want it holding injected failure of worktree add", st.Reason)
+			}
+			if st.Pushed != head {
+				t.Errorf("Pushed = %q; want the branch head recorded before Setup %q", st.Pushed, head)
+			}
+		})
+	}
+}
