@@ -93,6 +93,28 @@ func RunID(repo, desc string, now time.Time) string {
 	return fmt.Sprintf("%s-%s-%s", repo, desc, now.Format("20060102-150405"))
 }
 
+// BranchCommits is what a branch is for when no file says it: its commits
+// past the base, oldest first, each with its subject and body, as the
+// description of a review run of the branch.
+func BranchCommits(branch string, msgs []git.Message) string {
+	if len(msgs) == 0 {
+		return branch + " has no commits of its own but merges."
+	}
+	blocks := []string{fmt.Sprintf("The commits on %s, oldest first:", branch)}
+	for _, m := range msgs {
+		sha := m.SHA
+		if len(sha) > 10 {
+			sha = sha[:10]
+		}
+		block := fmt.Sprintf("### %s %s", sha, m.Subject)
+		if body := strings.TrimSpace(m.Body); body != "" {
+			block += "\n\n" + body
+		}
+		blocks = append(blocks, block)
+	}
+	return strings.Join(blocks, "\n\n")
+}
+
 // ShipInput is what `kingpin ship` starts a run from.
 type ShipInput struct {
 	Root       string // where run directories live: run.Root()
@@ -148,6 +170,59 @@ func CreateShip(ctx context.Context, in ShipInput) (*run.Dir, error) {
 		Harnesses: in.Harnesses, Limits: in.Limits.WithDefaults(), Unattended: in.Unattended,
 		Status: run.Running, Step: StepSetup,
 	}
+	return create(in.Root, st, md)
+}
+
+// BranchReviewInput is what `kingpin review <branch>` starts a run from in a
+// repository with no pull requests: a branch on origin (publish branch) or a
+// local branch (publish local).
+type BranchReviewInput struct {
+	Root       string
+	Primary    string
+	Branch     string // the branch under review
+	Head       string // the commit the branch is at as the run is created
+	Base       string
+	BaseWhy    string
+	Publish    string // run.PublishBranch or run.PublishLocal
+	PublishWhy string
+	Origin     string
+	Title      string // what the branch is for: a file's first line, or the branch's name
+	Body       string // the rest of that file, or the branch's commits
+	Bindings   profile.Bindings
+	Prompts    string
+	Limits     profile.Limits
+	Unattended bool
+	Worktree   string // "" for ../<repo>-review-<slug>
+	Harnesses  map[string]string
+	Now        time.Time
+}
+
+// CreateBranchReview writes a new review run's directory for a branch, in a
+// run with no pull request.
+func CreateBranchReview(ctx context.Context, in BranchReviewInput) (*run.Dir, error) {
+	if in.Publish != run.PublishBranch && in.Publish != run.PublishLocal {
+		return nil, fmt.Errorf("a review of a branch is a run with no pull request, and publish is %q", in.Publish)
+	}
+	repo := filepath.Base(in.Primary)
+	s := Slugify(in.Branch, 40)
+	if s == "" {
+		s = "branch"
+	}
+	desc := "review-" + s
+	_, worktree, err := freeNames(ctx, in.Primary, "", filepath.Join(filepath.Dir(in.Primary), repo+"-"+desc), "", in.Worktree)
+	if err != nil {
+		return nil, err
+	}
+	st := &run.State{
+		ID: RunID(repo, desc, in.Now), Kind: run.KindReview, Created: in.Now,
+		Repo: in.Primary, Base: in.Base, BaseWhy: in.BaseWhy,
+		Publish: in.Publish, PublishWhy: in.PublishWhy, Origin: in.Origin,
+		Worktree: worktree, Branch: in.Branch, Title: in.Title,
+		Bindings: in.Bindings, Prompts: in.Prompts, Harnesses: in.Harnesses,
+		Limits: in.Limits.WithDefaults(), Unattended: in.Unattended,
+		Status: run.Running, Step: StepSetup, Round: 1, Pushed: in.Head,
+	}
+	md := fmt.Sprintf("# %s\n\n%s\n", in.Title, strings.TrimSpace(in.Body))
 	return create(in.Root, st, md)
 }
 
@@ -262,8 +337,11 @@ func freeNames(ctx context.Context, primary, branch, worktree, wantBranch, wantW
 // MakeWorktree creates the run's worktree as a sibling of the primary
 // checkout, or checks the one an earlier loop made, and returns its HEAD. A
 // ship run's branch starts at origin's base branch, or at the local base branch
-// for a local run, with no fetch; a review run's worktree is on the PR's
-// branch, which git allows in one worktree only.
+// for a local run, with no fetch. A review run's worktree is on the PR's
+// branch, or on the branch under review in a run with no PR: in a branch run, a
+// local branch of that name made from origin's branch, or checked against it
+// when one exists; in a local run, the local branch. Git allows either branch
+// in one worktree only.
 func MakeWorktree(ctx context.Context, st *run.State) (string, error) {
 	return makeWorktree(ctx, st, st.Kind == run.KindReview)
 }

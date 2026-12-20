@@ -1323,13 +1323,43 @@ func TestCancelDuringTurn(t *testing.T) {
 	})
 }
 
+// ReviewCommand says how to start a new review of what the run worked on.
+func TestReviewCommand(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		st   run.State
+		want string
+	}{
+		{"pr", run.State{PR: &run.PR{Number: 7}}, "kingpin review 7"},
+		{"pr legacy publish", run.State{Publish: "", PR: &run.PR{Number: 7}}, "kingpin review 7"},
+		{"pr with no PR", run.State{Publish: run.PublishPR}, ""},
+		{"branch", run.State{Publish: run.PublishBranch, PublishWhy: "origin (x) is not on GitHub", Branch: "kingpin/x", Base: "main"},
+			"kingpin review kingpin/x --base main"},
+		{"branch chosen by flag", run.State{Publish: run.PublishBranch, PublishWhy: "--publish branch chose it", Branch: "kingpin/x", Base: "main"},
+			"kingpin review kingpin/x --publish branch --base main"},
+		{"local", run.State{Publish: run.PublishLocal, PublishWhy: "this repository has no remote", Branch: "kingpin/x", Base: "trunk"},
+			"kingpin review kingpin/x --base trunk"},
+		{"local chosen by flag", run.State{Publish: run.PublishLocal, PublishWhy: "--publish local chose it", Branch: "kingpin/x", Base: "trunk"},
+			"kingpin review kingpin/x --publish local --base trunk"},
+		{"local with branch flag reason", run.State{Publish: run.PublishLocal, PublishWhy: "--publish branch chose it", Branch: "kingpin/x", Base: "trunk"},
+			"kingpin review kingpin/x --base trunk"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := ReviewCommand(&c.st); got != c.want {
+				t.Errorf("ReviewCommand = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // Ending a run removes its worktree when nothing in it is uncommitted or
 // unpushed, and a ship run's local branch with it. A review run's branch is
-// the PR's, and stays.
+// the PR's, or the branch it reviews, and stays.
 func TestRemoveWorktreeIfDone(t *testing.T) {
 	for _, c := range []struct {
 		name          string
 		kind          string
+		publish       string
 		commit, push  bool   // the branch has a commit of its own; it is on origin
 		dirty         string // the worktree's git status
 		want          string
@@ -1345,6 +1375,10 @@ func TestRemoveWorktreeIfDone(t *testing.T) {
 			want: "kept the worktree WT: it has uncommitted changes:\n?? x.txt"},
 		{name: "review", kind: run.KindReview, commit: true, push: true,
 			want: "removed the worktree WT; the branch kingpin/1-do-x is the PR's, so it stays", removed: true},
+		{name: "review of a branch", kind: run.KindReview, publish: run.PublishBranch, commit: true, push: true,
+			want: "removed the worktree WT; the branch kingpin/1-do-x was there before the run, so it stays", removed: true},
+		{name: "local review", kind: run.KindReview, publish: run.PublishLocal, commit: true, push: true,
+			want: "removed the worktree WT; the branch kingpin/1-do-x was there before the run, so it stays", removed: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(t)
@@ -1360,7 +1394,7 @@ func TestRemoveWorktreeIfDone(t *testing.T) {
 				}
 			}
 			w.repo.dirty = c.dirty
-			st := &run.State{Kind: c.kind, Repo: filepath.Dir(w.wt), Base: "main", Worktree: w.wt, Branch: w.repo.branch}
+			st := &run.State{Kind: c.kind, Publish: c.publish, Repo: filepath.Dir(w.wt), Base: "main", Worktree: w.wt, Branch: w.repo.branch}
 			if got, want := RemoveWorktreeIfDone(t.Context(), st, w.deps()), strings.ReplaceAll(c.want, "WT", w.wt); got != want {
 				t.Errorf("said %q, want %q", got, want)
 			}

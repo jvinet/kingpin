@@ -220,6 +220,7 @@ func Reopen(ctx context.Context, dir *run.Dir, st *run.State, deps Deps, words [
 // and writes the run stopped at step Fix.
 func (l *Loop) reopen(ctx context.Context, r *Reopened) error {
 	st := l.st
+	rc := ReviewCommand(st)
 	var err error
 	switch {
 	case st.Local():
@@ -242,8 +243,8 @@ func (l *Loop) reopen(ctx context.Context, r *Reopened) error {
 			return fmt.Errorf("%s is %s, so there is nothing to fix", st.PR.URL, strings.ToLower(pr.State))
 		}
 		if pr.HeadRefOid != st.Reviewed {
-			return fmt.Errorf("%s's head is %s, and round %d's review read %s: a fix starts from the code that review read. kingpin review %d starts a new run on the PR as it is now",
-				st.PR.URL, short(pr.HeadRefOid), st.Round, short(st.Reviewed), st.PR.Number)
+			return fmt.Errorf("%s's head is %s, and round %d's review read %s: a fix starts from the code that review read. %s starts a new run on the PR as it is now",
+				st.PR.URL, short(pr.HeadRefOid), st.Round, short(st.Reviewed), rc)
 		}
 	}
 	// A run that ended ready can conflict with its base branch since: a
@@ -276,9 +277,9 @@ func (l *Loop) reopen(ctx context.Context, r *Reopened) error {
 			why += "; " + RemoveWorktreeIfDone(ctx, st, l.deps)
 		}
 		if st.NoPR() {
-			return fmt.Errorf("%s. A fix starts clean, from the commit that review read: move what differs out of the worktree, to a branch of its own or a stash, leave the worktree at %s with nothing uncommitted, and reopen the run again", why, short(st.Reviewed))
+			return fmt.Errorf("%s. A fix starts clean, from the commit that review read: move what differs out of the worktree, to a branch of its own or a stash, leave the worktree at %s with nothing uncommitted, and reopen the run again, or start a new run with %s", why, short(st.Reviewed), rc)
 		}
-		return fmt.Errorf("%s. A fix starts clean, from the commit that review read: commit, push or remove what differs, or start a new run with kingpin review %d", why, st.PR.Number)
+		return fmt.Errorf("%s. A fix starts clean, from the commit that review read: commit, push or remove what differs, or start a new run with %s", why, rc)
 	}
 	rev, err := l.findings(st.Round)
 	if err != nil {
@@ -376,8 +377,8 @@ func (l *Loop) branchReopenable(ctx context.Context) error {
 		return fmt.Errorf("origin has no branch %s: a fix starts from %s, the commit round %d's review read, on origin's %s. git push origin %s:refs/heads/%s puts it back",
 			st.Branch, short(st.Reviewed), st.Round, st.Branch, st.Reviewed, st.Branch)
 	case at != st.Reviewed:
-		return fmt.Errorf("origin's %s is at %s, and round %d's review read %s: a fix starts from the code that review read. git push --force-with-lease=refs/heads/%s:%s origin %s:refs/heads/%s puts it back",
-			st.Branch, short(at), st.Round, short(st.Reviewed), st.Branch, at, st.Reviewed, st.Branch)
+		return fmt.Errorf("origin's %s is at %s, and round %d's review read %s: a fix starts from the code that review read. git push --force-with-lease=refs/heads/%s:%s origin %s:refs/heads/%s puts it back, or %s starts a new run on the branch as it is now",
+			st.Branch, short(at), st.Round, short(st.Reviewed), st.Branch, at, st.Reviewed, st.Branch, ReviewCommand(st))
 	}
 	if _, err := g.Resolve(ctx, st.Reviewed); err != nil {
 		if err := g.Fetch(ctx, st.Branch); err != nil {
@@ -422,8 +423,8 @@ func (l *Loop) localReopenable(ctx context.Context) error {
 			st.Branch, short(st.Reviewed), st.Round, st.Branch, st.Reviewed)
 	}
 	if at != st.Reviewed {
-		return fmt.Errorf("the branch %s is at %s, and round %d's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then %s",
-			st.Branch, short(at), st.Round, short(st.Reviewed), localBranchBack(ctx, g, st))
+		return fmt.Errorf("the branch %s is at %s, and round %d's review read %s: a fix starts from the code that review read. Keep what differs on a branch of its own, then %s, or %s starts a new run on the branch as it is now",
+			st.Branch, short(at), st.Round, short(st.Reviewed), localBranchBack(ctx, g, st), ReviewCommand(st))
 	}
 	return nil
 }

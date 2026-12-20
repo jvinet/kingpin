@@ -76,6 +76,28 @@ func TestShipRunsTheNotifyCommand(t *testing.T) {
 	)
 }
 
+func TestReviewABranchRunsTheNotifyCommand(t *testing.T) {
+	e := newEnv(t)
+	sh(t, e.primary, "git", "remote", "remove", "origin")
+	makeBranch(t, e, "kingpin/x", reviewCommit{subject: "feat: x"})
+	writeConfig(t, fmt.Sprintf("notify: [%q, hook, kingpin]\n", filepath.Join(e.bin, "notify")))
+	code, out := runReview(t, "kingpin/x")
+	if code != 0 {
+		t.Fatalf("review: exit %d:\n%s", code, out)
+	}
+	_, st := onlyRun(t)
+	if st.ID == "" {
+		t.Fatal("the run has no ID")
+	}
+	want := "KINGPIN_RUN=" + strconv.Quote(st.ID)
+	for _, c := range notified(t, e) {
+		if strings.Contains(c, want) {
+			return
+		}
+	}
+	t.Errorf("no notify call for run %s:\n%s", st.ID, strings.Join(notified(t, e), "\n"))
+}
+
 // stoppedRun writes a run that stopped at the wait for checks, with a cancel
 // waiting in its inbox, so that a resumed loop ends it at once. code is empty
 // for a run made before codes.

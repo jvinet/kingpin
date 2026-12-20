@@ -137,13 +137,24 @@ var pages = map[string]page{
 		exits: true,
 	},
 	"review": {
-		summary: "Take an existing PR through checks, review and fixes",
-		usage:   []string{"<pr> [flags]"},
+		summary: "Take an existing PR, or a branch, through checks, review and fixes",
+		usage:   []string{"<pr|branch> [flags]"},
 		about: "<pr> is a PR number or URL. kingpin creates a worktree on the PR's " +
 			"branch, and runs rounds of checks, review and fixes in the foreground until " +
 			"a review finds the PR ready. It never merges on its own: :merge in the " +
-			"view merges the PR when you ask.",
+			"view merges the PR when you ask.\n\n" +
+			"When origin is not on GitHub, or with --publish branch, the argument is a " +
+			"branch on origin: kingpin fetches it, makes the worktree on it, and pushes " +
+			"the fixes to it. With no origin, or with --publish local, it is a local " +
+			"branch, and fixes are commits on it. A branch named 123 is a branch. The " +
+			"base is --base; otherwise origin's HEAD for a branch on origin, and the " +
+			"branch checked out in the primary checkout for a local branch. --file says " +
+			"what the branch is for: its first line " +
+			"is the title, and the rest is the body. Without it, the branch's commit " +
+			"messages say it, under the branch's name. The branch stays at the run's " +
+			"end, and after :merge.",
 		groups: []group{
+			{title: "Branch and description", flags: []string{"publish", "base", "file"}},
 			{title: "Worktree", flags: []string{"worktree"}},
 			rolesGroup,
 			limitsGroup,
@@ -154,6 +165,8 @@ var pages = map[string]page{
 		examples: []string{
 			"kingpin review 456",
 			"kingpin review 456 --reviewer claude:opus:high --block-on high",
+			"kingpin review kingpin/fix-login --base main",
+			"kingpin review fix-login --publish local --file why.md",
 		},
 		exits: true,
 	},
@@ -251,9 +264,10 @@ var pages = map[string]page{
 		usage:   []string{"[flags]"},
 		about: "Ends the run, and stops its running turn, or with no loop running, the worker or .kingpin.yaml check that a loop which died left. Its worktree is removed unless " +
 			"something in it is uncommitted or unpushed, and a ship run's local branch " +
-			"with it. In a run with no remote the branch holds the work and always " +
+			"with it. In a ship run with no remote the branch holds the work and always " +
 			"stays, and the note gives `git branch -D <branch>` for a person who wants " +
-			"it gone. Origin's branch and the PR stay, and for a ship run it prints the " +
+			"it gone; a review run's branch stays with no such note. Origin's branch and " +
+			"the PR stay, and for a ship run it prints the " +
 			"command that closes the PR, or, with no PR, the one that deletes the " +
 			"branch on origin. Leaving a run instead keeps all of it for kingpin " +
 			"resume.",
@@ -270,9 +284,10 @@ var pages = map[string]page{
 			"never one that a loop is running. First it does what kingpin cancel " +
 			"does: it stops the worker, and the .kingpin.yaml check, that a loop which died left running, and " +
 			"removes the worktree, and a ship run's local branch, unless something " +
-			"in them is uncommitted or unpushed. In a run with no remote the branch " +
+			"in them is uncommitted or unpushed. In a ship run with no remote the branch " +
 			"holds the work and always stays, and the note gives `git branch -D <branch>` " +
-			"for a person who wants it gone. A run whose worktree stays is kept, " +
+			"for a person who wants it gone; a review run's branch stays with no such " +
+			"note. A run whose worktree stays is kept, " +
 			"for kingpin resume. A worktree or a PR that a newer run names is that " +
 			"run's, and stays as it is.\n\n" +
 			"No later run is given a deleted run's code.",

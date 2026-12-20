@@ -201,6 +201,9 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter, wi
 			row("issue", st.Issue.Title+" "+st.Issue.URL)
 		}
 	}
+	if st.Title != "" {
+		row("title", st.Title)
+	}
 	if st.Local() || st.NoPR() {
 		pr := fmt.Sprintf("none: the run publishes %s to origin", st.Branch)
 		if st.Local() {

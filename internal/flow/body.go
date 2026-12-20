@@ -143,9 +143,9 @@ func (l *Loop) correction(fs status.FixedStatus) (summary, requirements bool) {
 		len(fs.Requirements) > 0 && requirementRows(fs.Requirements) != requirementRows(d.Requirements)
 }
 
-// checkDescription checks what a fixed status says of the pull request's
-// description. findings are the IDs of the findings the fix is for: only a
-// finding can be fixed in the description, not a failing check.
+// checkDescription checks what a fixed status says of the pull request's or
+// the branch's description. findings are the IDs of the findings the fix is
+// for: only a finding can be fixed in the description, not a failing check.
 func (l *Loop) checkDescription(fs status.FixedStatus, findings []string) []string {
 	var inDescription []string
 	for _, f := range fs.Fixes {
@@ -157,6 +157,10 @@ func (l *Loop) checkDescription(fs status.FixedStatus, findings []string) []stri
 		return nil
 	}
 	if l.st.Done == nil {
+		if l.st.NoPR() {
+			return []string{"fixed: kingpin did not write this branch's description and does not rewrite it: send no \"summary\", " +
+				"no \"requirements\" and no \"description\"; reject a finding about the description alone, and say what the description should say"}
+		}
 		return []string{"fixed: kingpin did not write this pull request's description and does not rewrite it: send no \"summary\", " +
 			"no \"requirements\" and no \"description\"; reject a finding about the description alone, and say what the description should say"}
 	}

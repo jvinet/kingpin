@@ -407,7 +407,17 @@ func (l *Loop) setup(ctx context.Context) error {
 	}
 	if l.st.Kind == run.KindReview {
 		if l.st.Pushed != "" && head != l.st.Pushed {
+			if l.st.NoPR() {
+				return &End{Reason: fmt.Sprintf("the worktree's HEAD %s is not %s, the head of %s as the run was created, so the run ends: %s starts a new one on the branch as it is now",
+					short(head), short(l.st.Pushed), l.prURL(), ReviewCommand(l.st))}
+			}
 			return stopf("the worktree's HEAD %s is not the pull request's head %s", short(head), short(l.st.Pushed))
+		}
+		if l.st.NoPR() {
+			if err := l.syncDescription(); err != nil {
+				return stopf("writing the description %s: %v", l.descriptionPath(), err)
+			}
+			l.info("the description of %s is %s", l.prURL(), l.descriptionPath())
 		}
 		l.st.Pushed, l.st.Step = head, StepChecks
 		if l.st.Round == 0 {
@@ -1552,9 +1562,7 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 	}
 	if l.st.NoPR() {
 		in.NoPR, in.Base = true, l.st.Base
-		if l.st.Done != nil {
-			in.Title = l.st.Done.Title
-		}
+		in.Title = l.st.Headline()
 		desc, err := l.Dir.ReadFile(run.DescriptionFile)
 		if err != nil {
 			in.Description = "(description.md is missing from the run directory)"
@@ -1702,6 +1710,8 @@ func (l *Loop) issueRef() string {
 		return "written for this run and never filed; it is quoted word for word under \"## Issue\" in the pull request's description"
 	case st.Issue != nil && st.Issue.URL != "":
 		return st.Issue.URL + " (read it with `gh issue view " + st.Issue.URL + "`)"
+	case st.Kind == run.KindReview && st.NoPR():
+		return "the branch's title and description, quoted below under \"## The description\""
 	case st.Kind == run.KindReview:
 		return "the issues the pull request closes, if any, and its description"
 	}

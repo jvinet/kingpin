@@ -341,7 +341,27 @@ func ResumeCommand(st *run.State, args ...string) string {
 	return strings.Join(w, " ")
 }
 
-// End ends the run: a ready verdict or a cancel.
+// ReviewCommand is the command that starts a new review run on what a run
+// worked on: its pull request, by number, or, in a run with no pull request,
+// its branch against the run's base. It carries --publish when that flag
+// chose the run's way, since the repository's own way may differ. It is ""
+// for a pr run with no pull request.
+func ReviewCommand(st *run.State) string {
+	if !st.NoPR() {
+		if st.PR == nil {
+			return ""
+		}
+		return fmt.Sprintf("kingpin review %d", st.PR.Number)
+	}
+	w := []string{"kingpin", "review", st.Branch}
+	if p := st.Publishes(); st.PublishWhy == "--publish "+p+" chose it" {
+		w = append(w, "--publish", p)
+	}
+	return strings.Join(append(w, "--base", st.Base), " ")
+}
+
+// End ends the run: a ready verdict, a cancel, or, not ready, a review run of a
+// branch whose branch moved before Setup.
 type End struct {
 	Reason string
 	Ready  bool
@@ -493,9 +513,9 @@ func (l *Loop) end(ctx context.Context, e *End) {
 // uncommitted or unpushed, and with it a ship run's local branch, which then
 // holds nothing that origin lacks: left behind, it only makes the next run of
 // the issue take the name <branch>-2. A local run's branch is the work, so it
-// stays. A review run's branch is the PR's, and may have been there before
-// the run, so it stays. Origin's branch and the PR always stay. It says what
-// it did, and why anything stays.
+// stays. A review run's branch is the PR's, or the branch it reviews, which
+// was there before the run, so it stays. Origin's branch and the PR always
+// stay. It says what it did, and why anything stays.
 func RemoveWorktreeIfDone(ctx context.Context, st *run.State, d Deps) string {
 	if st.Worktree == "" {
 		return "the run has no worktree"
@@ -510,6 +530,9 @@ func RemoveWorktreeIfDone(ctx context.Context, st *run.State, d Deps) string {
 		if err := d.RemoveWorktree(ctx, st.Repo, st.Worktree); err != nil {
 			return fmt.Sprintf("kept the worktree %s: removing it failed: %v", st.Worktree, err)
 		}
+		if st.Kind == run.KindReview {
+			return fmt.Sprintf("removed the worktree %s; the branch %s was there before the run, so it stays", st.Worktree, st.Branch)
+		}
 		return fmt.Sprintf("removed the worktree %s; the branch %s holds the work, and stays", st.Worktree, st.Branch)
 	}
 	// The commit those checks were made on: the branch is deleted only while
@@ -519,6 +542,9 @@ func RemoveWorktreeIfDone(ctx context.Context, st *run.State, d Deps) string {
 		return fmt.Sprintf("kept the worktree %s: removing it failed: %v", st.Worktree, err)
 	}
 	if st.Kind == run.KindReview {
+		if st.NoPR() {
+			return fmt.Sprintf("removed the worktree %s; the branch %s was there before the run, so it stays", st.Worktree, st.Branch)
+		}
 		return fmt.Sprintf("removed the worktree %s; the branch %s is the PR's, so it stays", st.Worktree, st.Branch)
 	}
 	if headErr != nil {

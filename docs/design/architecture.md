@@ -402,9 +402,9 @@ default `~/.local/state/kingpin/runs/<run-id>/`. There is no daemon, so any `kin
 process can pick a run up from its directory:
 
 ```
-run.json        issue number (none for a local issue), repo, worktree, branch, base (the base branch), PR, publish (pr, branch or local), base_why (for a local run, why kingpin chose the base), role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), the ready review a person last reopened the run after (reopened), the checks kingpin asked GitHub to run again (rerun), the rejections of a fix that made no commit (rejected), a person's dismissals waiting for the review step (dismissal), and the base branch's .kingpin.yaml as the last checks step read it (local_checks)
+run.json        issue number (none for a local issue), repo, worktree, branch, base (the base branch), PR, publish (pr, branch or local), base_why (for a local run, why kingpin chose the base), title (in a review run of a branch, what the branch is for: its title), role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), the ready review a person last reopened the run after (reopened), the checks kingpin asked GitHub to run again (rerun), the rejections of a fix that made no commit (rejected), a person's dismissals waiting for the review step (dismissal), and the base branch's .kingpin.yaml as the last checks step read it (local_checks)
 issue.md        the issue's title and body: fetched from GitHub, or as a person wrote it
-description.md  the description of a run with no pull request
+description.md  the description of a run with no pull request; in a review run of a branch, issue.md's body with the decisions
 sessions.json   role → harness session ID, and what the session had cost when its last turn finished
 events.jsonl    every normalized event, and every decision kingpin makes
 turns/<n>/      one turn: its role, prompt.md, reply.md, and the harness's stream as it came
@@ -811,7 +811,10 @@ On SIGHUP or SIGTERM, the loop stops the running turn before it exits, so a clos
 terminal leaves no worker running. A loop that is killed outright cannot do that,
 and the next loop stops the worker it left, as above.
 
-A run ends in two ways: on a ready verdict, and on `kingpin cancel`. kingpin then
+A run ends in three ways: on a ready verdict; on `kingpin cancel`; and, not
+ready, at Setup of a review run of a branch whose branch moved after the run was
+created, since no resume could get past that (see [Reviewing an existing PR or
+branch](#reviewing-an-existing-pr-or-branch-kingpin-review-prbranch)). kingpin then
 removes the worktree, unless something in it is uncommitted or unpushed, in which
 case it leaves the worktree and says why. Unpushed counts the commits that are not
 on origin's branch, or, before the branch's first push, those past origin's base
@@ -957,6 +960,9 @@ kingpin changes nothing until each of these holds:
 - The PR is open, and its head is still the commit the last review read. A fix
   starts from the code that the review read. If someone else pushed since, the
   review is stale, and `kingpin review <pr>` starts a new run on the PR as it is.
+  In a run with no pull request, `kingpin review <branch> --base <base>` starts a
+  new run on the branch, with `--publish <way>` when that flag chose the run's
+  way; the refusals of a moved branch and of a worktree that differs name it.
 - There is something for the lead to do: a finding picked, a request, or a
   conflict. `--fix none` with no message, on a PR that merges cleanly, is refused.
 - The worktree can come back. The run's end removed it, and with it a ship run's
@@ -1129,9 +1135,12 @@ kingpin merges nothing unless each of these holds:
 - The run ended on a ready verdict, and kingpin has not recorded a merge of its PR.
 - The PR is open, and its head is still the commit that the last review read.
   kingpin merges only code that a review found ready. If someone pushed since,
-  `kingpin review <pr>` starts a new run on the PR as it is. The merge carries
-  that commit too (`gh pr merge --match-head-commit`), so GitHub refuses it if a
-  push lands between kingpin's check and the merge.
+  `kingpin review <pr>` starts a new run on the PR as it is. In a run with no
+  pull request, `kingpin review <branch> --base <base>` starts a new run on the
+  branch, with `--publish <way>` when that flag chose the run's way; the refusal
+  of a moved branch names it. The merge carries that commit too
+  (`gh pr merge --match-head-commit`), so GitHub refuses it if a push lands
+  between kingpin's check and the merge.
 - GitHub does not say that the PR conflicts with its base branch. One that does
   needs the base merged in, and `:fix` reopens the run for the lead to do it, with
   a review of the merge after it (see
@@ -1196,8 +1205,10 @@ make the merge commit itself and push it to origin's base. It checks, in order:
 
 The merge commit's parents are the fetched base commit first and the reviewed
 commit second, never a ref name; its message is `Merge branch '<branch>' into
-<base>`, then a blank line and the lead's `done` title when there is one; its
-author and committer are the ones git uses in the repository. It is signed when
+<base>`, then a blank line and the run's title when there is one: the lead's
+`done` title in a ship run, or `run.json`'s `title` in a review run of a branch
+(the first line of `--file`, or the branch's name); its author and committer are
+the ones git uses in the repository. It is signed when
 `commit.gpgSign` is true, as `git merge` would sign it: `git commit-tree`
 ignores only `commit.gpgSign`, though with `-S` it signs with the configured
 key and format, and kingpin passes `-S` when `commit.gpgSign` is true; a
@@ -1213,9 +1224,10 @@ gets the merge; the local base branch is untouched.
 A kill after the merge commit is made but before the push leaves the run
 unmerged, and the next `:merge` makes the merge commit again. A kill after the
 push lands on the already-merged path: the run records the merge with no method
-or commit, and says to delete the branch if it is still on origin; that
-cut-short deletion is not retried. A kill after the deletion records the same
-already-merged state with no hint. `CanMerge` and `CanReopen` refuse a merged
+or commit, and for a ship run says to delete the branch if it is still on
+origin; that cut-short deletion is not retried. A kill after the deletion
+records the same already-merged state with no hint. `CanMerge` and `CanReopen`
+refuse a merged
 branch run from `run.json`'s `merged` alone, without git or gh. In `kingpin
 watch`, `:merge` opens the commands that merge the branch by hand in the primary
 checkout, with the reviewed commit, and records nothing.
@@ -1244,8 +1256,9 @@ nothing but fails while a worktree uses the base, as one does during a rebase or
 a bisect, when `git worktree list` shows it detached; then
 `git update-ref refs/heads/<base> <merge> <old tip>`, which refuses when the base
 moved since kingpin read it. A refusal moves no branch, and `:merge` again merges
-onto the base as it is then. kingpin then deletes the run's branch at the
-reviewed commit; a failure is a warning, and its hint gives
+onto the base as it is then. kingpin then deletes a ship run's branch at the
+reviewed commit, and a review run's branch stays; a failure is a warning, and
+its hint gives
 `git branch -D <branch>`. While a worktree has the branch checked out, the hint
 gives `git worktree remove --force <path> && git branch -D <branch>` instead,
 and says that this also deletes every file there that is not committed; when
@@ -1303,7 +1316,8 @@ Watching:
   event says who answered (`Tool`), and only a person's are shown as a person's.
 - `kingpin status` prints a snapshot of each run: the role bindings, the step and
   round, the last event, whether a loop is running, and for a stopped run the
-  reason. For a run with no PR, the `pr` row reads
+  reason. A run with a title, as a branch review run has, shows it in a `title`
+  row. For a run with no PR, the `pr` row reads
   `none: the run publishes <branch> to origin (<origin>)`, and once `description.md`
   exists a `description` row holds its path. Once a checks step has read the
   base branch's `.kingpin.yaml`, the `checks` row reads
@@ -1673,7 +1687,7 @@ the run's state changes, with one word appended:
 | `questions` | the lead's questions wait on a person, and again when a resumed loop shows them |
 | `paused` | a person stopped a turn, which waits for them |
 | `stopped` | the loop stopped before the run ended: a limit, a failure, a person who left |
-| `ended` | the run ended: ready to merge, or canceled |
+| `ended` | the run ended: ready to merge, canceled, or a review run of a branch that moved before Setup |
 | `exit` | the process that ran the loop exits, once the view or the console has closed |
 
 The data is in environment variables. Each is set on every call, empty where it
@@ -2061,12 +2075,13 @@ remote](#without-a-remote)).
 
 A branch run's description is `description.md` in the run directory: the text a
 pull request's body would hold. It is written at Publish, by a fix's correction,
-and as decisions are added. Each write replaces the file by rename, and a write
-that would change nothing is skipped. It is not escaped for GitHub, because a
-worker reads the file as it is (`writeDescription`'s comment), and the view
-shows a placeholder as it was written (`forGitHub`'s comment in `body.go`). The
-view does lay it out as Markdown, in a branch publish event's detail, as the
-section on the detail says.
+and as decisions are added; a review run of a branch writes it at Setup, from
+`issue.md`'s body, and as decisions are added, never from a fix. Each write
+replaces the file by rename, and a write that would change nothing is skipped.
+It is not escaped for GitHub, because a worker reads the file as it is
+(`writeDescription`'s comment), and the view shows a placeholder as it was
+written (`forGitHub`'s comment in `body.go`). The view does lay it out as
+Markdown, in a branch publish event's detail, as the section on the detail says.
 
 Each comment kingpin would post goes to `rounds/<n>/comments/<kind>.md`. Its
 marker is how a resumed loop finds it. A comment file is written whole:
@@ -2099,13 +2114,16 @@ A branch run never calls `gh`.
 In a branch run, no prompt names `gh` or says the run has a pull request. The
 fixed part of every worker's prompt says there is none and forbids opening one,
 and still forbids every outward action. The reviewer's prompt names the branch
-and the base, and quotes the title from the lead's `done` and `description.md`
-under `## The description`; the merge commit carries that title. The lead's fix
-offers the description's correction and quotes the description as it stands. A
-`pr` run's prompts are unchanged, except that `done: no title` replaces
-`done: no PR title` in every run, because `internal/status` does not know how a
-run publishes. A local run's fixed part is its own (see [Without a
-remote](#without-a-remote)).
+and the base, and quotes the title and `description.md` under
+`## The description`; the merge commit carries that title. In a ship run the
+title is the lead's `done`; in a review run of a branch it is `run.json`'s
+`title` (`State.Headline`). A ship run's fix offers the description's correction
+and quotes the description as it stands; a review run of a branch has no `done`,
+so its fix offers no correction, and kingpin sends one back, though its first
+fix prompt's branch facts quote the title and description. A `pr` run's prompts
+are unchanged, except that `done: no title` replaces `done: no PR title` in
+every run, because `internal/status` does not know how a run publishes. A local
+run's fixed part is its own (see [Without a remote](#without-a-remote)).
 
 kingpin chooses the way when it creates the run, from origin. It is on GitHub
 when either form of origin's URL, `git config --get remote.origin.url` or
@@ -2130,12 +2148,12 @@ run is refused, naming `--publish`; with `--publish pr` it is not refused, becau
 kingpin takes the person's word and makes a pr run. Any other origin gives a
 branch run, and no origin gives a `local` run. With no gh on `PATH`, an origin
 on a host other than `github.com`
-still gives a branch run, but its reason, the refusal of `--publish pr` and the
-refusal of `kingpin review` say that gh was not there to ask about the host, and
-name `gh auth login --hostname <host>`, where `<host>` is origin's host as
-resolved above; an origin with no host reads as not on GitHub.
+still gives a branch run, but its reason, the refusal of `--publish pr` and a
+review's refusal of a PR-like argument say that gh was not there to ask about
+the host, and name `gh auth login --hostname <host>`, where `<host>` is origin's
+host as resolved above; an origin with no host reads as not on GitHub.
 
-`--publish pr|branch|local` on `ship` chooses instead. `--publish branch` calls gh for
+`--publish pr|branch|local` on `ship` and `review` chooses instead. `--publish branch` calls gh for
 nothing; `--publish pr` with an origin not on GitHub is a usage error naming
 origin's URL. An origin on `github.com` with no gh on `PATH` is refused, naming
 both ways out: install and sign in with gh, or use `--publish branch`. `resume`
@@ -2149,9 +2167,9 @@ it creates a branch run, and refuses with git's version and git's error when it
 fails: merge-tree's `--write-tree` came in git 2.38 per git's release notes, not
 measured here, and a HEAD that names no commit fails the same probe (git 2.56.1
 on 2026-12-17 printed `merge-tree: HEAD - not something we can merge`, exit 1).
-`kingpin review` is refused when origin is not on GitHub; when
-gh fails to answer, the error names `gh auth status --hostname <host>`. The
-banner says which way the run publishes, and why.
+`kingpin review` takes a branch on origin here, and when gh fails to answer
+it stops with ship's error, which names `--publish`. The banner says which way
+the run publishes, and why.
 
 kingpin records and shows origin's URL with its credentials removed: all of an
 http(s) URL's userinfo, which can be a token on its own, and another scheme's
@@ -2179,7 +2197,7 @@ why as `base_why`: `--base chose it`, or `the branch checked out in <path>`. The
 banner says `keeps the branch in this repository, with no remote: <why>`, and
 names the branch with ` (local)`.
 
-`kingpin review` with no origin is refused: it takes a pull request on GitHub.
+`kingpin review` with no origin takes a local branch.
 
 In a local run, kingpin's own git calls and the prompts name the base in full,
 as `refs/heads/<base>`: the diff (`git diff refs/heads/<base>...HEAD`),
@@ -2243,12 +2261,15 @@ drives it.
 
 At the end, at a cancel and in `kingpin prune`, kingpin removes a local run's
 worktree when it has nothing uncommitted. It never deletes the branch, and asks
-origin nothing: the note is `removed the worktree <path>; the branch <branch>
-holds the work, and stays`. A worktree with uncommitted changes stays, with the
-changes named. The cancel note, and prune's note for an ended run, give
+origin nothing. For a ship run the note is `removed the worktree <path>; the
+branch <branch> holds the work, and stays`; for a review run it is
+`removed the worktree <path>; the branch <branch> was there before the run, so
+it stays`. A worktree with uncommitted changes stays, with the changes named. A
+ship run's cancel note, and prune's note for an ended ship run, give
 `git branch -D <branch>`, with `git worktree remove --force <path>` first while
-the worktree stays. A merged run gets no note. `kingpin prune` deletes the run's
-directory, and with it the description and the comments. The branch stays.
+the worktree stays; a review run gets no cancel or prune note. A merged run gets
+no note. `kingpin prune` deletes the run's directory, and with it the description
+and the comments. The branch stays.
 
 A person reopens a run that ended ready from its branch in this repository (see
 [Reopening a run after a ready verdict](#reopening-a-run-after-a-ready-verdict)),
@@ -2342,18 +2363,53 @@ bounded by `--checks-wait` from the end of the settle wait, and kingpin's by
 their own timeouts. The step logs one summary over both kinds, such as
 `checks on abc1234: 2 pass, 1 fail (failing: local/lint)`.
 
-### Reviewing an existing PR: `kingpin review <pr>`
+### Reviewing an existing PR or branch: `kingpin review <pr|branch>`
 
-`kingpin review <pr>` takes an existing PR through steps 5 to 8 of the loop: checks,
-review and fix, until a stop condition. It is how work done another way gets the
-same review loop, for example a PR that a person wrote, or one whose run has ended.
-A run that only stopped, at `--max-rounds` for one, needs no new run:
-`kingpin resume --max-rounds <n>` goes on with the lead session that did the work,
-as ship_issue.py's own resume command does.
+`kingpin review` takes an existing PR, or a branch in a run with no pull request,
+through steps 5 to 8 of the loop: checks, review and fix, until a stop condition.
+It is how work done another way gets the same review loop, for example a PR that
+a person wrote, or one whose run has ended. A run that only stopped, at
+`--max-rounds` for one, needs no new run: `kingpin resume --max-rounds <n>` goes
+on with the lead session that did the work, as ship_issue.py's own resume
+command does.
 
-- Set up makes a worktree on the PR's branch. Git allows a branch in only one
-  worktree, so when the branch is checked out somewhere else, kingpin names that
-  directory and stops.
+Review picks how its run publishes by ship's own rule: a PR run when origin is
+on GitHub, a `branch` run when origin is not on GitHub or `--publish branch` is
+given, and a `local` run with no origin or `--publish local`. In a PR run the
+argument is a PR number or URL; another argument is a usage error that names
+`--publish branch` and `--publish local`, as is `--base` or `--file` on a PR
+run. In a branch or local run the argument is a branch's name, and a branch
+named `123` is a branch.
+
+- The branch must exist: in a local run, in this repository; in a branch run, on
+  origin. An argument that looks like a PR number or URL says that there are no
+  pull requests here, giving the way's reason; another name says the branch is
+  missing.
+- The branch must not be checked out in a worktree, which git allows in only
+  one. kingpin checks this before it chooses the base, because a local run's
+  default base is the branch checked out in the primary checkout, which would be
+  that same branch.
+- The base is `--base`, or origin's HEAD in a branch run (refused with no HEAD,
+  naming `--base`), or the branch checked out in the primary checkout in a local
+  run (refused on a detached HEAD, naming `--base`). The branch must have commits
+  past the base: a local run counts `refs/heads/<base>..refs/heads/<branch>`
+  with no fetch, and a branch run fetches the base and branch first and counts
+  `refs/remotes/origin/<base>..refs/remotes/origin/<branch>`.
+- In a branch run, a local branch of the same name, when there is one, must be
+  at origin's head, because Set up makes the worktree on it. kingpin refuses
+  otherwise, before the run exists, naming `git fetch origin <branch>:<branch>`
+  for a local branch that is behind and `git push origin <branch>` for one whose
+  commits origin lacks.
+- The description is `--file`, whose first line is the title and whose rest is
+  the body, or the branch's non-merge commits, oldest first, as
+  `### <sha10> <subject>` with each body under it, under the branch's name as
+  title. The run's ID is `<repo>-review-<slug>-<YYYYMMDD-HHMMSS>`, where `<slug>`
+  is the branch's name made branch-safe (`kingpin/x` gives `kingpin-x`), and its
+  worktree `../<repo>-review-<slug>`.
+- In a branch or local run the branch stays at the run's end and after `:merge`.
+- Set up makes a worktree on the PR's branch, or the branch under review. Git
+  allows a branch in only one worktree, so when the branch is checked out
+  somewhere else, kingpin names that directory and stops.
 - There is no Clarify or Implement step, and no requirement map. The reviewer's
   intent pass reads the issues that the PR closes, if any, and the PR body.
 - The lead is a fresh session that picks the PR up, as ship_issue.py's `--pr`
@@ -2364,6 +2420,16 @@ as ship_issue.py's own resume command does.
   So a fix cannot correct the description here, as it can in a run that opened its
   PR: kingpin sends such a correction back, and a finding about the description is
   for a person.
+- A review run of a branch, in a run with no pull request, keeps what the branch
+  is for in `issue.md`: the title line, then the body. It records the title in
+  `run.json`'s `title`, and the branch's head at creation as `pushed`. Setup
+  ends the run, not ready, when the worktree's HEAD differs from that head,
+  because a resume could not get past it. The end removes a clean worktree, as
+  any end does. The reason names the `kingpin review <branch>` command that
+  starts a new run on the branch as it is now; a later `kingpin resume` on the
+  run names the same command. Setup writes
+  `description.md` from the body, with the `## Decisions` section, and logs its
+  path. Decisions rewrite it. A fix never does, since the run has no `done`.
 
 ### The review contract
 
@@ -2803,7 +2869,7 @@ diff as before.
 
 The review after a reopen does not read the rest of the PR again. In the
 evidence below, those reviews raised 8 med findings on such lines. A person who
-wants a fresh whole review runs `kingpin review <pr>`. A finding on older code
+wants a fresh whole review runs `kingpin review <pr>`, or `kingpin review <branch>` in a run with no PR. A finding on older code
 that does not rank high does not block, whatever its kind, unless it re-lists an
 earlier finding; a finding that re-lists one a person dismissed does not block
 at all (see [a dismissal's re-list](#settling-a-fix-that-pushes-nothing)). Lines
@@ -2873,7 +2939,7 @@ So a fix corrects the description in its status:
   of it back; a `"description": true` beside a summary and a map that change
   nothing, or on a failing check, which no description fixes; and any of the three
   in `kingpin review`, where the description is a person's (see
-  [Reviewing an existing PR](#reviewing-an-existing-pr-kingpin-review-pr)).
+  [Reviewing an existing PR or branch](#reviewing-an-existing-pr-or-branch-kingpin-review-prbranch)).
 - **kingpin writes the whole description again** from the run's state, as Publish
   does. What a person changed in it by hand since Publish is lost; GitHub keeps
   the description's history.

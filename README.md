@@ -111,14 +111,16 @@ kingpin ship                     # write the issue in $EDITOR
 kingpin ship --file issue.md --publish branch  # push the branch, no PR
 kingpin ship --file issue.md --publish local   # push nothing; the branch holds the work
 kingpin review 456               # run review/fix rounds on an existing PR
+kingpin review kingpin/x         # or on a branch, where runs open no PR
 ```
 
 `--publish pr`, `--publish branch` or `--publish local` chooses how a new run
 publishes. Without it, kingpin opens a PR when origin is on GitHub, pushes only
 the branch when origin is elsewhere, and pushes nothing when the repository has
 no origin. A `local` run's base is `--base`, or the branch checked out in the
-primary checkout, and a detached HEAD there needs `--base`. A run with no pull
-request takes only a local issue.
+primary checkout, and a detached HEAD there needs `--base`. A `ship` run with
+no pull request takes only a local issue, and `kingpin review` takes a branch
+there.
 
 A ready verdict exits `0`; any stop or other end exits `1`.
 
@@ -190,7 +192,8 @@ kingpin cancel                       # abandon a run
 `kingpin status --run <code>` shows the PR URL, or, for a run with no PR, that it
 publishes the branch to origin, or for a run with no remote that it has none,
 naming the branch `<branch> (local)` and, once written, the path of
-`description.md`. Its `checks` row names the base branch's `.kingpin.yaml`
+`description.md`. A branch review run also shows its title on a `title` row. Its
+`checks` row names the base branch's `.kingpin.yaml`
 checks and the ref and base commit the last checks step read the file at, or
 says the base has none.
 
@@ -202,7 +205,8 @@ finding blocks when any line it names is on that change; one whose every line is
 older code does not block unless it ranks high or re-lists an earlier finding,
 and a finding that re-lists one a person dismissed does not block at all. A
 fix's Paths pass covers the change too. A person who wants the whole PR
-reviewed again runs `kingpin review <pr>`.
+reviewed again runs `kingpin review <pr>`, or `kingpin review <branch>` in a run
+with no PR.
 
 A fix that makes no commit either runs its rejected checks again or stops for a
 person: a check fix that pushed nothing asks GitHub to run the failed jobs again
@@ -214,10 +218,11 @@ to `max_check_fixes`. A fix of findings that rejects them stops the run, and
   terminal) keeps the worktree and branch for `kingpin resume`. `kingpin cancel`
   removes the worktree and a `ship` run's local branch unless uncommitted or
   unpushed work exists (and reports what it kept). Origin's branch and the PR
-  stay, and kingpin prints the `gh pr close` command; a run with no PR prints
-  `git push origin --delete <branch>` instead. A run with no remote keeps its
-  branch, which holds the work, removes only a clean worktree, and prints
-  `git branch -D <branch>`.
+  stay, and kingpin prints the `gh pr close` command; a `ship` run with no PR
+  prints `git push origin --delete <branch>` instead. A `ship` run with no remote
+  keeps its branch, which holds the work, removes only a clean worktree, and
+  prints `git branch -D <branch>`. A review run of a branch keeps its branch and
+  prints no delete command.
 - **Cleanup:** Runs live in `~/.local/state/kingpin/runs/`. A run with no PR
   keeps its description in `description.md` and each round's comments under
   `rounds/<n>/comments/` in its run directory. Run `kingpin prune --older-than 2w`

@@ -334,6 +334,8 @@ func (l *Loop) runFacts(role string) string {
 	switch {
 	case st.Kind == run.KindReview && st.PR != nil:
 		fmt.Fprintf(&b, "- Pull request: %s\n", st.PR.URL)
+	case st.Kind == run.KindReview:
+		fmt.Fprintf(&b, "- Branch under review: %s, written before this run.\n", st.Branch)
 	case st.Issue != nil && st.Issue.Local:
 		if st.NoPR() {
 			fmt.Fprintf(&b, "- Issue: %q, written for this run and never filed.\n", st.Issue.Title)
@@ -375,8 +377,13 @@ func (l *Loop) fixedPart(role string) string {
 			"turn while it runs.\n\n")
 		b.WriteString(l.runFacts(role) + "\n\n")
 		if l.st.Kind == run.KindReview {
-			fmt.Fprintf(&b, "You did not write this pull request. Before you change anything, read its\n"+
-				"description (`gh pr view %d`) and its whole diff (`git diff %s...HEAD`).\n\n", l.st.PR.Number, l.baseRef())
+			if l.st.NoPR() {
+				fmt.Fprintf(&b, "You did not write this branch. Before you change anything, read what it is\n"+
+					"for, below, and its whole diff (`git diff %s...HEAD`).\n\n%s\n\n", l.baseRef(), l.branchPurpose())
+			} else {
+				fmt.Fprintf(&b, "You did not write this pull request. Before you change anything, read its\n"+
+					"description (`gh pr view %d`) and its whole diff (`git diff %s...HEAD`).\n\n", l.st.PR.Number, l.baseRef())
+			}
 		}
 		b.WriteString(l.whatKingpinDoes() + "\n\n")
 		b.WriteString("## How every turn ends\n\n" +
@@ -413,6 +420,21 @@ func (l *Loop) fixedPart(role string) string {
 		b.WriteString(strings.TrimSpace(l.set.Sidekick))
 	}
 	return b.String()
+}
+
+// branchPurpose is what a review run of a branch is for, as the lead's
+// first prompt quotes it: the run's title, then description.md, which Setup
+// wrote.
+func (l *Loop) branchPurpose() string {
+	desc := "(no description)"
+	text, err := l.Dir.ReadFile(run.DescriptionFile)
+	switch {
+	case err != nil:
+		desc = "(description.md is missing from the run directory)"
+	case strings.TrimSpace(string(text)) != "":
+		desc = review.Quote(string(text))
+	}
+	return "Title: " + l.st.Title + "\n\n" + desc
 }
 
 // allowed names the statuses a lead's turn may end with in a step. In

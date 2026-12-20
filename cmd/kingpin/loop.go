@@ -177,13 +177,16 @@ func cmdReview(ctx context.Context, args []string) int {
 	var lf limitFlags
 	rf.add(fs)
 	lf.add(fs)
-	worktree := fs.String("worktree", "", "The worktree (default ../<repo>-pr<n>)")
+	publish := fs.String("publish", "", publishUsage)
+	base := fs.String("base", "", "A branch's base (default: origin's HEAD, or the checked-out one)")
+	file := fs.String("file", "", "What a branch is for; - reads standard input (default: its commits)")
+	worktree := fs.String("worktree", "", "The worktree (default ../<repo>-pr<n> or ../<repo>-review-<slug>)")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return parsed(err)
 	}
 	if len(pos) != 1 {
-		return usageError("review", "give one PR, by number or URL")
+		return usageError("review", "give one PR, by number or URL, or one branch")
 	}
 	cfg, err := profile.Load(profile.ConfigPath())
 	if err != nil {
@@ -201,52 +204,62 @@ func cmdReview(ctx context.Context, args []string) int {
 	if err != nil {
 		return errf("review", "%v", err)
 	}
-	configured, effective, err := readOrigin(ctx, primary)
+	w, err := shipWay(ctx, primary, *publish)
 	if err != nil {
-		if errors.Is(err, errNoOrigin) {
-			return errf("review", "this repository has no origin: kingpin review takes a pull request on GitHub, and finds it through origin; a review of a branch with no pull request is not built yet")
+		var ue usageErr
+		if errors.As(err, &ue) {
+			return usageError("review", "%s", ue.msg)
 		}
 		return errf("review", "%v", err)
 	}
-	on, err := onGitHub(ctx, configured, effective)
-	if err != nil {
-		var hostErr ghHostErr
-		host := ""
-		if errors.As(err, &hostErr) {
-			host = hostErr.host
+	if w.publish == run.PublishPR {
+		if !prLike(pos[0]) {
+			return usageError("review", "%q is not a pull request's number or URL, and a run here reviews a pull request (%s): --publish branch reviews origin's branch %s, and --publish local the local one", pos[0], w.why, pos[0])
 		}
-		return errf("review", "%v; kingpin review takes a pull request on GitHub, so it needs gh's answer: gh auth status --hostname %s shows it", err, host)
-	}
-	if !on {
-		if host := unaskedHost(ctx, configured, effective); host != "" {
-			return errf("review", "kingpin review reads the pull request through gh, and gh is not on PATH to ask whether origin's host, %s, is a GitHub host: install gh and sign in with gh auth login --hostname %s", host, host)
+		if setFlags(fs)["base"] || setFlags(fs)["file"] {
+			return usageError("review", "--base and --file are for a branch: a pull request has its own base and description")
 		}
-		return errf("review", "kingpin review takes a pull request, and origin (%s) is not on GitHub, so there is none to review; a review of a branch with no pull request is not built yet", configured)
+		gh, err := github.New(ctx, primary)
+		if err != nil {
+			return errf("review", "%v", err)
+		}
+		n, err := github.ParseIssueRef(pos[0], gh.Slug)
+		if err != nil {
+			return errf("review", "%v", err)
+		}
+		pr, err := gh.PR(ctx, n)
+		if err != nil {
+			return errf("review", "%v", err)
+		}
+		if !strings.EqualFold(pr.State, "open") {
+			return errf("review", "%s is %s", pr.URL, strings.ToLower(pr.State))
+		}
+		versions, err := harnesses(ctx, bindings, nil)
+		if err != nil {
+			return errf("review", "%v", err)
+		}
+		dir, err := flow.CreateReview(ctx, flow.ReviewInput{
+			Root: run.Root(), Primary: primary, Slug: gh.Slug, PR: pr,
+			Bindings: bindings, Prompts: prompts, Limits: limits, Unattended: lf.unattended,
+			Worktree: *worktree, Harnesses: versions, Now: time.Now(),
+		})
+		if err != nil {
+			return errf("review", "%v", err)
+		}
+		lock, err := dir.Lock()
+		if err != nil {
+			return errf("review", "%v", err)
+		}
+		return drive(dir, lock, gh, *plain, cfg.Notify)
 	}
-	gh, err := github.New(ctx, primary)
+	in, err := reviewBranch(ctx, primary, w, pos[0], *base, *file, bindings, prompts, limits, lf.unattended, *worktree)
 	if err != nil {
 		return errf("review", "%v", err)
 	}
-	n, err := github.ParseIssueRef(pos[0], gh.Slug)
-	if err != nil {
+	if in.Harnesses, err = harnesses(ctx, bindings, nil); err != nil {
 		return errf("review", "%v", err)
 	}
-	pr, err := gh.PR(ctx, n)
-	if err != nil {
-		return errf("review", "%v", err)
-	}
-	if !strings.EqualFold(pr.State, "open") {
-		return errf("review", "%s is %s", pr.URL, strings.ToLower(pr.State))
-	}
-	versions, err := harnesses(ctx, bindings, nil)
-	if err != nil {
-		return errf("review", "%v", err)
-	}
-	dir, err := flow.CreateReview(ctx, flow.ReviewInput{
-		Root: run.Root(), Primary: primary, Slug: gh.Slug, PR: pr,
-		Bindings: bindings, Prompts: prompts, Limits: limits, Unattended: lf.unattended,
-		Worktree: *worktree, Harnesses: versions, Now: time.Now(),
-	})
+	dir, err := flow.CreateBranchReview(ctx, in)
 	if err != nil {
 		return errf("review", "%v", err)
 	}
@@ -254,7 +267,7 @@ func cmdReview(ctx context.Context, args []string) int {
 	if err != nil {
 		return errf("review", "%v", err)
 	}
-	return drive(dir, lock, gh, *plain, cfg.Notify)
+	return drive(dir, lock, nil, *plain, cfg.Notify)
 }
 
 func cmdResume(ctx context.Context, args []string) int {
@@ -299,20 +312,7 @@ func cmdResume(ctx context.Context, args []string) int {
 	}
 	if st.Status == run.Ended && !reopen {
 		lock.Release()
-		hint := ""
-		switch {
-		case st.Merged != nil:
-			// Its reason says it is merged: nothing goes on with it.
-		case st.Ready:
-			who := "the PR"
-			if st.NoPR() {
-				who = "the branch"
-			}
-			hint = fmt.Sprintf("; kingpin resume --run %s --fix <findings|none> --message <what to do> reopens it, "+
-				"for its lead to fix findings of its last review, do what you ask, or merge %s in when %s conflicts with it", st.Handle(), st.Base, who)
-		case st.PR != nil:
-			hint = fmt.Sprintf("; kingpin review %d starts a new run on its PR", st.PR.Number)
-		}
+		hint := endedHint(st)
 		return errf("resume", "run %s has ended (%s)%s", st.Handle(), st.Reason, hint)
 	}
 	if reopen {
@@ -379,6 +379,32 @@ func cmdResume(ctx context.Context, args []string) int {
 		notifyArgv = cfg.Notify
 	}
 	return drive(dir, lock, gh, *plain, notifyArgv)
+}
+
+// endedHint is what kingpin resume adds when a run has ended and no reopen
+// was asked for: how to reopen a ready run, or how to review again what a
+// run that ended not ready worked on: a canceled run, or a review run of a
+// branch that moved before Setup. A merged run gets none, and neither does a run
+// with nothing to review: a pr run that opened no PR, or a run with no PR
+// that published nothing.
+func endedHint(st *run.State) string {
+	switch {
+	case st.Merged != nil:
+		// Its reason says it is merged: nothing goes on with it.
+		return ""
+	case st.Ready:
+		who := "the PR"
+		if st.NoPR() {
+			who = "the branch"
+		}
+		return fmt.Sprintf("; kingpin resume --run %s --fix <findings|none> --message <what to do> reopens it, "+
+			"for its lead to fix findings of its last review, do what you ask, or merge %s in when %s conflicts with it", st.Handle(), st.Base, who)
+	case st.PR != nil:
+		return "; " + flow.ReviewCommand(st) + " starts a new run on its PR"
+	case st.NoPR() && st.Pushed != "":
+		return "; " + flow.ReviewCommand(st) + " starts a new run on its branch"
+	}
+	return ""
 }
 
 // runLimits applies the flags to the configured limits.
@@ -873,6 +899,8 @@ func banner(st *run.State) string {
 		what = st.Issue.URL
 	case st.PR != nil:
 		what = st.PR.URL
+	case st.Title != "":
+		what = st.Title
 	}
 	fmt.Fprintf(&b, "run %s: %s\n", st.Handle(), what)
 	if st.PublishWhy != "" {

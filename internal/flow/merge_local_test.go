@@ -169,7 +169,7 @@ func TestMergeALocalRunRefuses(t *testing.T) {
 			mod: func(_ *testing.T, w *world, _ *run.State) {
 				w.repo.branchAt = movedBranch
 			},
-			wantErr: fmt.Sprintf("the branch %s is at %s, and round 2's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then git branch -f %s %s puts it back",
+			wantErr: fmt.Sprintf("the branch %s is at %s, and round 2's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then git branch -f %s %s puts it back, or kingpin review kingpin/1-do-x --base main starts a new run on the branch as it is now",
 				branch, short(movedBranch), short(reviewed), branch, reviewed),
 		},
 		{
@@ -180,7 +180,7 @@ func TestMergeALocalRunRefuses(t *testing.T) {
 				w.repo.worktrees = []git.Worktree{{Path: "/x/r", Branch: "main"}, {Path: w.wt, Branch: "kingpin/1-do-x"}}
 				w.repo.mu.Unlock()
 			},
-			wantErr: fmt.Sprintf("the branch %s is at %s, and round 2's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then git -C <wt> reset --keep %s puts it back",
+			wantErr: fmt.Sprintf("the branch %s is at %s, and round 2's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then git -C <wt> reset --keep %s puts it back, or kingpin review kingpin/1-do-x --base main starts a new run on the branch as it is now",
 				branch, short(movedBranch), short(reviewed), reviewed),
 		},
 		{
@@ -191,7 +191,7 @@ func TestMergeALocalRunRefuses(t *testing.T) {
 				w.repo.worktrees = []git.Worktree{{Path: "/x/r", Branch: "kingpin/1-do-x"}}
 				w.repo.mu.Unlock()
 			},
-			wantErr: fmt.Sprintf("the branch %s is at %s, and round 2's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then git -C /x/r reset --keep %s puts it back",
+			wantErr: fmt.Sprintf("the branch %s is at %s, and round 2's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then git -C /x/r reset --keep %s puts it back, or kingpin review kingpin/1-do-x --base main starts a new run on the branch as it is now",
 				branch, short(movedBranch), short(reviewed), reviewed),
 		},
 		{
@@ -205,7 +205,7 @@ func TestMergeALocalRunRefuses(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			wantErr: fmt.Sprintf("the branch %s is at %s, and round 2's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then git branch -f %s %s puts it back",
+			wantErr: fmt.Sprintf("the branch %s is at %s, and round 2's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then git branch -f %s %s puts it back, or kingpin review kingpin/1-do-x --base main starts a new run on the branch as it is now",
 				branch, short(movedBranch), short(reviewed), branch, reviewed),
 		},
 		{
@@ -216,7 +216,7 @@ func TestMergeALocalRunRefuses(t *testing.T) {
 				w.repo.worktreesErr = errors.New("worktrees boom")
 				w.repo.mu.Unlock()
 			},
-			wantErr: fmt.Sprintf("the branch %s is at %s, and round 2's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then git branch -f %s %s puts it back",
+			wantErr: fmt.Sprintf("the branch %s is at %s, and round 2's review read %s: kingpin merges only the code a review found ready. Keep what differs on a branch of its own, then git branch -f %s %s puts it back, or kingpin review kingpin/1-do-x --base main starts a new run on the branch as it is now",
 				branch, short(movedBranch), short(reviewed), branch, reviewed),
 		},
 		{
@@ -423,8 +423,7 @@ func TestMergeALocalRunRefuses(t *testing.T) {
 }
 
 // A local merge deletes the branch of a ship run only: a review run works on
-// a branch it did not make. Every local run is a ship run today, since kingpin
-// review refuses a repository with no origin, so this state is made by hand to
+// a branch it did not make. This test makes the local review run by hand, to
 // pin the guard.
 func TestMergeALocalReviewKindRunKeepsTheBranch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -461,6 +460,45 @@ func TestMergeALocalReviewKindRunKeepsTheBranch(t *testing.T) {
 		}
 		checkOriginCallsUnchanged(t, w, before, "merging a review kind local run")
 	})
+}
+
+// A local merge of a review run of a branch carries the branch's title in
+// its commit message, and keeps the branch.
+func TestMergeALocalReviewRunCommitTitle(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		title string
+		tail  string
+	}{
+		{"titled", "Make X", "\n\nMake X"},
+		{"untitled", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				d, st := readyLocalRun(t, w)
+				st.Kind, st.Done, st.Title = run.KindReview, nil, c.title
+				if err := d.Save(st); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := Merge(t.Context(), d, st, w.deps()); err != nil {
+					t.Fatal(err)
+				}
+				w.repo.mu.Lock()
+				trees := slices.Clone(w.repo.commitTrees)
+				w.repo.mu.Unlock()
+				if len(trees) != 1 {
+					t.Fatalf("%d CommitTree calls, want 1", len(trees))
+				}
+				if want := fmt.Sprintf("Merge branch '%s' into main%s", st.Branch, c.tail); trees[0].msg != want {
+					t.Errorf("CommitTree message = %q, want %q", trees[0].msg, want)
+				}
+				if w.repo.branchDeleted() {
+					t.Error("the branch was deleted")
+				}
+			})
+		})
+	}
 }
 
 // A local merge commit's message has no body when the run records no done

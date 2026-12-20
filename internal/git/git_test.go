@@ -170,6 +170,70 @@ func TestWorktreeBranchAndPush(t *testing.T) {
 	}
 }
 
+func TestAhead(t *testing.T) {
+	ctx := context.Background()
+	primary := origin(t)
+	r := Repo{Dir: primary}
+	if err := r.Fetch(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	run(t, primary, "checkout", "--quiet", "-b", "topic")
+	if n, err := r.Ahead(ctx, "origin/main", "HEAD"); err != nil || n != 0 {
+		t.Errorf("Ahead at the base = %d, %v; want 0, nil", n, err)
+	}
+	commit(t, primary, "b.txt", "one")
+	commit(t, primary, "c.txt", "two")
+	if n, err := r.Ahead(ctx, "origin/main", "HEAD"); err != nil || n != 2 {
+		t.Errorf("Ahead after two commits = %d, %v; want 2, nil", n, err)
+	}
+	if n, err := r.Ahead(ctx, "nope", "HEAD"); err == nil {
+		t.Errorf("Ahead with a bad base = %d, nil; want an error", n)
+	}
+}
+
+func TestMessages(t *testing.T) {
+	ctx := context.Background()
+	primary := origin(t)
+	r := Repo{Dir: primary}
+	base := run(t, primary, "rev-parse", "HEAD")
+
+	t.Setenv("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+	t.Setenv("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+	run(t, primary, "checkout", "--quiet", "-b", "one")
+	if err := os.WriteFile(filepath.Join(primary, "b.txt"), []byte("b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run(t, primary, "add", "b.txt")
+	run(t, primary, "commit", "--quiet", "-m", "feat: one", "-m", "Why one.", "-m", "Second paragraph.")
+	c1 := run(t, primary, "rev-parse", "HEAD")
+
+	t.Setenv("GIT_AUTHOR_DATE", "2026-01-01T00:00:01Z")
+	t.Setenv("GIT_COMMITTER_DATE", "2026-01-01T00:00:01Z")
+	run(t, primary, "checkout", "--quiet", "main")
+	run(t, primary, "checkout", "--quiet", "-b", "two")
+	c2 := commit(t, primary, "c.txt", "feat: two")
+	run(t, primary, "checkout", "--quiet", "one")
+	run(t, primary, "merge", "--quiet", "--no-ff", "-m", "merge two", "two")
+
+	msgs, err := r.Messages(ctx, base, "one")
+	want := []Message{
+		{SHA: c1, Subject: "feat: one", Body: "Why one.\n\nSecond paragraph."},
+		{SHA: c2, Subject: "feat: two", Body: ""},
+	}
+	if err != nil || !reflect.DeepEqual(msgs, want) {
+		t.Errorf("Messages = %+v, %v; want %+v", msgs, err, want)
+	}
+	if len(msgs) > 1 && strings.HasPrefix(msgs[1].SHA, "\n") {
+		t.Errorf("the second SHA has a leading newline: %q", msgs[1].SHA)
+	}
+	if msgs, err := r.Messages(ctx, base, base); err != nil || msgs != nil {
+		t.Errorf("Messages of an empty range = %+v, %v; want nil, nil", msgs, err)
+	}
+	if msgs, err := r.Messages(ctx, "nope", "HEAD"); err == nil {
+		t.Errorf("Messages with a bad from = %+v, nil; want an error", msgs)
+	}
+}
+
 // DeleteBranch deletes a branch only at the commit the caller checked, and
 // never one that a worktree has checked out.
 func TestDeleteBranch(t *testing.T) {

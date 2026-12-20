@@ -3,6 +3,7 @@ package flow
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -135,6 +136,27 @@ func TestMergeRefuses(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A merge refused because the PR moved names the command that reviews it as
+// it is now.
+func TestMergeAMovedPRNamesItsReviewCommand(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		d, st := readyRun(t, w)
+		w.repo.commit("fix: by hand")
+		if err := w.repo.Push(t.Context(), w.repo.branch); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Merge(t.Context(), d, st, w.deps())
+		if err == nil {
+			t.Fatal("Merge succeeded")
+		}
+		want := fmt.Sprintf("kingpin review %d starts a new run on the PR as it is now", w.gh.prs[0].Number)
+		if !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("error %q; want suffix %q", err, want)
+		}
+	})
 }
 
 // What the run records is what GitHub did, which is not always what gh

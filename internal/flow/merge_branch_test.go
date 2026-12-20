@@ -38,6 +38,46 @@ func readyBranchRun(t *testing.T, w *world) (*run.Dir, *run.State) {
 	return d, st
 }
 
+// A branch merge of a review run of a branch carries the branch's title in
+// its commit message, and keeps the branch on origin.
+func TestMergeABranchReviewRunCommitTitle(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		title string
+		tail  string
+	}{
+		{"titled", "Make X", "\n\nMake X"},
+		{"untitled", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				d, st := readyBranchRun(t, w)
+				st.Kind, st.Done, st.Title = run.KindReview, nil, c.title
+				if err := d.Save(st); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := Merge(t.Context(), d, st, w.deps()); err != nil {
+					t.Fatal(err)
+				}
+				w.repo.mu.Lock()
+				trees := slices.Clone(w.repo.commitTrees)
+				deletes := slices.Clone(w.repo.deletes)
+				w.repo.mu.Unlock()
+				if len(trees) != 1 {
+					t.Fatalf("%d CommitTree calls, want 1", len(trees))
+				}
+				if want := fmt.Sprintf("Merge branch '%s' into main%s", st.Branch, c.tail); trees[0].msg != want {
+					t.Errorf("CommitTree message = %q, want %q", trees[0].msg, want)
+				}
+				if len(deletes) != 0 {
+					t.Errorf("DeleteRemoteBranch calls = %+v, want none", deletes)
+				}
+			})
+		})
+	}
+}
+
 // CanMerge refuses a branch run that has not ended, one that ended without
 // a ready verdict, and one that does not record the commit its review read.
 func TestCanMergeABranchRunRefuses(t *testing.T) {
@@ -258,7 +298,7 @@ func TestMergeABranchRunRefuses(t *testing.T) {
 			mod: func(w *world, st *run.State) {
 				w.repo.remote[st.Branch] = sha("branch moved on")
 			},
-			wantErr: `origin's kingpin/1-do-x is at ` + short(sha("branch moved on")) + `, and round 2's review read ` + short(sha("fix: round 1")) + `: kingpin merges only the code a review found ready. git push --force-with-lease=refs/heads/kingpin/1-do-x:` + sha("branch moved on") + ` origin ` + sha("fix: round 1") + `:refs/heads/kingpin/1-do-x puts it back`,
+			wantErr: `origin's kingpin/1-do-x is at ` + short(sha("branch moved on")) + `, and round 2's review read ` + short(sha("fix: round 1")) + `: kingpin merges only the code a review found ready. git push --force-with-lease=refs/heads/kingpin/1-do-x:` + sha("branch moved on") + ` origin ` + sha("fix: round 1") + `:refs/heads/kingpin/1-do-x puts it back, or kingpin review kingpin/1-do-x --base main starts a new run on the branch as it is now`,
 		},
 		{
 			name: "branch gone",

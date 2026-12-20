@@ -227,8 +227,10 @@ type PromptInput struct {
 	// base, and quotes Title and Description.
 	NoPR bool
 	Base string // the base branch's name, such as main
-	// Title is the title of the lead's done, which a pull request would have
-	// had and the merge commit carries.
+	// Title is the run's title (`run.State.Headline`): in a ship run, the lead's
+	// done's title, which a pull request would have had; in a review run of a
+	// branch, the first line of `--file` or the branch's name. The merge commit
+	// carries it.
 	Title string
 	// Description is the run's description.md.
 	Description string

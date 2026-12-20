@@ -204,7 +204,7 @@ func TestReopenABranchRunRefuses(t *testing.T) {
 			mod: func(_ *testing.T, w *world, _ *run.Dir, st *run.State, _ *Deps) {
 				w.repo.remote[st.Branch] = moved
 			},
-			wantErr: fmt.Sprintf("origin's %s is at %s, and round 2's review read %s: a fix starts from the code that review read. git push --force-with-lease=refs/heads/%s:%s origin %s:refs/heads/%s puts it back",
+			wantErr: fmt.Sprintf("origin's %s is at %s, and round 2's review read %s: a fix starts from the code that review read. git push --force-with-lease=refs/heads/%s:%s origin %s:refs/heads/%s puts it back, or kingpin review kingpin/1-do-x --base main starts a new run on the branch as it is now",
 				"kingpin/1-do-x", short(moved), short(sha("fix: round 1")), "kingpin/1-do-x", moved, sha("fix: round 1"), "kingpin/1-do-x"),
 		},
 		{
@@ -308,7 +308,7 @@ func TestReopenABranchRunRefuses(t *testing.T) {
 			},
 			contains: []string{
 				"A fix starts clean, from the commit that review read",
-				"move what differs out of the worktree, to a branch of its own or a stash, leave the worktree at " + short(sha("fix: round 1")) + " with nothing uncommitted, and reopen the run again",
+				"move what differs out of the worktree, to a branch of its own or a stash, leave the worktree at " + short(sha("fix: round 1")) + " with nothing uncommitted, and reopen the run again, or start a new run with kingpin review kingpin/1-do-x --base main",
 			},
 		},
 		{
@@ -320,7 +320,7 @@ func TestReopenABranchRunRefuses(t *testing.T) {
 			},
 			contains: []string{
 				" M a.go",
-				"move what differs out of the worktree, to a branch of its own or a stash, leave the worktree at " + short(sha("fix: round 1")) + " with nothing uncommitted, and reopen the run again",
+				"move what differs out of the worktree, to a branch of its own or a stash, leave the worktree at " + short(sha("fix: round 1")) + " with nothing uncommitted, and reopen the run again, or start a new run with kingpin review kingpin/1-do-x --base main",
 			},
 		},
 	}
@@ -350,9 +350,6 @@ func TestReopenABranchRunRefuses(t *testing.T) {
 					if !strings.Contains(err.Error(), want) {
 						t.Errorf("error %q lacks %q", err, want)
 					}
-				}
-				if c.name == "on another commit" && strings.Contains(err.Error(), "kingpin review") {
-					t.Errorf("branch worktree error names kingpin review: %q", err)
 				}
 				if (c.name == "on another commit" || c.name == "uncommitted changes") && strings.Contains(err.Error(), "push") {
 					t.Errorf("branch worktree error tells the person to push: %q", err)
