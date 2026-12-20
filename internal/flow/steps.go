@@ -408,7 +408,8 @@ func (l *Loop) setup(ctx context.Context) error {
 	if l.st.Kind == run.KindReview {
 		if l.st.Pushed != "" && head != l.st.Pushed {
 			if l.st.NoPR() {
-				return stopf("the worktree's HEAD %s is not %s, the head of %s as the run was created", short(head), short(l.st.Pushed), l.prURL())
+				return stopf("the worktree's HEAD %s is not %s, the head of %s as the run was created, so a resume stops here again: kingpin cancel --run %s ends this run, and then %s starts a new one on the branch as it is now",
+					short(head), short(l.st.Pushed), l.prURL(), l.st.Handle(), ReviewCommand(l.st))
 			}
 			return stopf("the worktree's HEAD %s is not the pull request's head %s", short(head), short(l.st.Pushed))
 		}

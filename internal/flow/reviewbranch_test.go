@@ -168,14 +168,14 @@ func TestABranchReviewStopsOnAMovedBranch(t *testing.T) {
 			name: "branch",
 			mod:  func(string) func(*run.State) { return branchReview(sha("other"), false) },
 			want: func(head, other string) string {
-				return fmt.Sprintf("the worktree's HEAD %s is not %s, the head of kingpin/x on origin as the run was created", short(head), short(other))
+				return fmt.Sprintf("the worktree's HEAD %s is not %s, the head of kingpin/x on origin as the run was created, so a resume stops here again: kingpin cancel --run r-1 ends this run, and then kingpin review kingpin/x --base main starts a new one on the branch as it is now", short(head), short(other))
 			},
 		},
 		{
 			name: "local",
 			mod:  func(string) func(*run.State) { return branchReview(sha("other"), true) },
 			want: func(head, other string) string {
-				return fmt.Sprintf("the worktree's HEAD %s is not %s, the head of kingpin/x (local) as the run was created", short(head), short(other))
+				return fmt.Sprintf("the worktree's HEAD %s is not %s, the head of kingpin/x (local) as the run was created, so a resume stops here again: kingpin cancel --run r-1 ends this run, and then kingpin review kingpin/x --base main starts a new one on the branch as it is now", short(head), short(other))
 			},
 		},
 		{
@@ -207,6 +207,13 @@ func TestABranchReviewStopsOnAMovedBranch(t *testing.T) {
 				}
 				if want := c.want(head, sha("other")); st.Reason != want {
 					t.Errorf("reason = %q; want %q", st.Reason, want)
+				}
+				if c.name != "pull request" {
+					for _, want := range []string{"kingpin cancel --run " + st.Handle(), ReviewCommand(st)} {
+						if !strings.Contains(st.Reason, want) {
+							t.Errorf("reason = %q; want it to contain %q", st.Reason, want)
+						}
+					}
 				}
 			})
 		})
