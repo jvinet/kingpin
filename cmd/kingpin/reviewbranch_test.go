@@ -979,3 +979,53 @@ func TestReviewABranchRecordsItsHeadBeforeSetup(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewALocalBranchThatMovedBeforeSetup(t *testing.T) {
+	e := newEnv(t)
+	sh(t, e.primary, "git", "remote", "remove", "origin")
+	makeBranch(t, e, "kingpin/x", reviewCommit{subject: "feat: x"})
+	t.Setenv("FAKE_GIT_FAIL", "worktree add")
+	fakeGitOnPath(t)
+	code, out := runReview(t, "kingpin/x")
+	if code == 0 {
+		t.Fatalf("review with worktree add failing: exit 0:\n%s", out)
+	}
+	_, st := onlyRun(t)
+	if st.Status != run.Stopped {
+		t.Fatalf("first run status = %q; want stopped: %s", st.Status, st.Reason)
+	}
+	handle := st.Handle()
+
+	t.Setenv("FAKE_GIT_FAIL", "no-such-git-call")
+	sh(t, e.primary, "git", "switch", "--quiet", "kingpin/x")
+	if err := os.WriteFile(filepath.Join(e.primary, "moved.txt"), []byte("moved\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sh(t, e.primary, "git", "add", "moved.txt")
+	sh(t, e.primary, "git", "commit", "--quiet", "-m", "feat: moved")
+	sh(t, e.primary, "git", "switch", "--quiet", "main")
+
+	code, out = kingpin(t, "resume", "--run", handle)
+	if code != 1 {
+		t.Fatalf("resume of the stopped review: exit %d:\n%s; want exit 1", code, out)
+	}
+	_, st = onlyRun(t)
+	if st.Status != run.Ended || st.Ready {
+		t.Fatalf("after resume: status %q, ready %v; want ended, not ready: %s", st.Status, st.Ready, st.Reason)
+	}
+	if want := "kingpin review kingpin/x --base main starts a new one on the branch as it is now"; !strings.Contains(st.Reason, want) {
+		t.Errorf("reason = %q; want it to contain %q", st.Reason, want)
+	}
+	if _, err := os.Stat(st.Worktree); !os.IsNotExist(err) {
+		t.Errorf("the ended run's worktree %s is still there: %v", st.Worktree, err)
+	}
+	if strings.Contains(out, "kingpin resume --run "+handle+" goes on") {
+		t.Errorf("resume output still says the run goes on:\n%s", out)
+	}
+	list := sh(t, e.primary, "git", "worktree", "list", "--porcelain")
+	for _, line := range strings.Split(list, "\n") {
+		if line == "branch refs/heads/kingpin/x" {
+			t.Errorf("the ended run left the branch kingpin/x checked out in a worktree:\n%s", list)
+		}
+	}
+}

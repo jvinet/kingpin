@@ -2420,9 +2420,11 @@ named `123` is a branch.
 - A review run of a branch, in a run with no pull request, keeps what the branch
   is for in `issue.md`: the title line, then the body. It records the title in
   `run.json`'s `title`, and the branch's head at creation as `pushed`. Setup
-  stops when the worktree's HEAD differs from that head, naming
-  `kingpin cancel --run <code>` and the `kingpin review <branch>` command that
-  starts a new run, because a resume would stop there again. Setup writes
+  ends the run, not ready, when the worktree's HEAD differs from that head,
+  because a resume could not get past it. The end removes a clean worktree, as
+  any end does. The reason names the `kingpin review <branch>` command that
+  starts a new run on the branch as it is now; a later `kingpin resume` on the
+  run names the same command. Setup writes
   `description.md` from the body, with the `## Decisions` section, and logs its
   path. Decisions rewrite it. A fix never does, since the run has no `done`.
 
