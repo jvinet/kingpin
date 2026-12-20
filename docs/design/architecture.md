@@ -811,7 +811,10 @@ On SIGHUP or SIGTERM, the loop stops the running turn before it exits, so a clos
 terminal leaves no worker running. A loop that is killed outright cannot do that,
 and the next loop stops the worker it left, as above.
 
-A run ends in two ways: on a ready verdict, and on `kingpin cancel`. kingpin then
+A run ends in three ways: on a ready verdict; on `kingpin cancel`; and, not
+ready, at Setup of a review run of a branch whose branch moved after the run was
+created, since no resume could get past that (see [Reviewing an existing PR or
+branch](#reviewing-an-existing-pr-or-branch-kingpin-review-prbranch)). kingpin then
 removes the worktree, unless something in it is uncommitted or unpushed, in which
 case it leaves the worktree and says why. Unpushed counts the commits that are not
 on origin's branch, or, before the branch's first push, those past origin's base
@@ -1684,7 +1687,7 @@ the run's state changes, with one word appended:
 | `questions` | the lead's questions wait on a person, and again when a resumed loop shows them |
 | `paused` | a person stopped a turn, which waits for them |
 | `stopped` | the loop stopped before the run ended: a limit, a failure, a person who left |
-| `ended` | the run ended: ready to merge, or canceled |
+| `ended` | the run ended: ready to merge, canceled, or a review run of a branch that moved before Setup |
 | `exit` | the process that ran the loop exits, once the view or the console has closed |
 
 The data is in environment variables. Each is set on every call, empty where it

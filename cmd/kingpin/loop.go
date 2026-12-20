@@ -383,7 +383,8 @@ func cmdResume(ctx context.Context, args []string) int {
 
 // endedHint is what kingpin resume adds when a run has ended and no reopen
 // was asked for: how to reopen a ready run, or how to review again what a
-// canceled run worked on. A merged run gets none, and neither does a run
+// run that ended not ready worked on: a canceled run, or a review run of a
+// branch that moved before Setup. A merged run gets none, and neither does a run
 // with nothing to review: a pr run that opened no PR, or a run with no PR
 // that published nothing.
 func endedHint(st *run.State) string {

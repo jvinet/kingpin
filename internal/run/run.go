@@ -49,7 +49,7 @@ const (
 	Running = "running" // a loop is working on it (or was, until it died)
 	Waiting = "waiting" // waiting for a person's answers
 	Stopped = "stopped" // a stop condition: `kingpin resume` goes on
-	Ended   = "ended"   // a ready verdict or a cancel; only `kingpin resume --fix` reopens one, after a ready verdict
+	Ended   = "ended"   // a ready verdict, a cancel, or a branch review run's branch that moved before Setup; only `kingpin resume --fix` reopens one, after a ready verdict
 )
 
 // Issue is the issue a run works on.

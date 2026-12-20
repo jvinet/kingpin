@@ -360,7 +360,8 @@ func ReviewCommand(st *run.State) string {
 	return strings.Join(append(w, "--base", st.Base), " ")
 }
 
-// End ends the run: a ready verdict or a cancel.
+// End ends the run: a ready verdict, a cancel, or, not ready, a review run of a
+// branch whose branch moved before Setup.
 type End struct {
 	Reason string
 	Ready  bool
