@@ -1202,8 +1202,10 @@ make the merge commit itself and push it to origin's base. It checks, in order:
 
 The merge commit's parents are the fetched base commit first and the reviewed
 commit second, never a ref name; its message is `Merge branch '<branch>' into
-<base>`, then a blank line and the lead's `done` title when there is one; its
-author and committer are the ones git uses in the repository. It is signed when
+<base>`, then a blank line and the run's title when there is one: the lead's
+`done` title in a ship run, or `run.json`'s `title` in a review run of a branch
+(the first line of `--file`, or the branch's name); its author and committer are
+the ones git uses in the repository. It is signed when
 `commit.gpgSign` is true, as `git merge` would sign it: `git commit-tree`
 ignores only `commit.gpgSign`, though with `-S` it signs with the configured
 key and format, and kingpin passes `-S` when `commit.gpgSign` is true; a
@@ -1219,9 +1221,10 @@ gets the merge; the local base branch is untouched.
 A kill after the merge commit is made but before the push leaves the run
 unmerged, and the next `:merge` makes the merge commit again. A kill after the
 push lands on the already-merged path: the run records the merge with no method
-or commit, and says to delete the branch if it is still on origin; that
-cut-short deletion is not retried. A kill after the deletion records the same
-already-merged state with no hint. `CanMerge` and `CanReopen` refuse a merged
+or commit, and for a ship run says to delete the branch if it is still on
+origin; that cut-short deletion is not retried. A kill after the deletion
+records the same already-merged state with no hint. `CanMerge` and `CanReopen`
+refuse a merged
 branch run from `run.json`'s `merged` alone, without git or gh. In `kingpin
 watch`, `:merge` opens the commands that merge the branch by hand in the primary
 checkout, with the reviewed commit, and records nothing.
@@ -1250,8 +1253,9 @@ nothing but fails while a worktree uses the base, as one does during a rebase or
 a bisect, when `git worktree list` shows it detached; then
 `git update-ref refs/heads/<base> <merge> <old tip>`, which refuses when the base
 moved since kingpin read it. A refusal moves no branch, and `:merge` again merges
-onto the base as it is then. kingpin then deletes the run's branch at the
-reviewed commit; a failure is a warning, and its hint gives
+onto the base as it is then. kingpin then deletes a ship run's branch at the
+reviewed commit, and a review run's branch stays; a failure is a warning, and
+its hint gives
 `git branch -D <branch>`. While a worktree has the branch checked out, the hint
 gives `git worktree remove --force <path> && git branch -D <branch>` instead,
 and says that this also deletes every file there that is not committed; when
@@ -2400,9 +2404,9 @@ named `123` is a branch.
   is the branch's name made branch-safe (`kingpin/x` gives `kingpin-x`), and its
   worktree `../<repo>-review-<slug>`.
 - In a branch or local run the branch stays at the run's end and after `:merge`.
-- Set up makes a worktree on the PR's branch. Git allows a branch in only one
-  worktree, so when the branch is checked out somewhere else, kingpin names that
-  directory and stops.
+- Set up makes a worktree on the PR's branch, or the branch under review. Git
+  allows a branch in only one worktree, so when the branch is checked out
+  somewhere else, kingpin names that directory and stops.
 - There is no Clarify or Implement step, and no requirement map. The reviewer's
   intent pass reads the issues that the PR closes, if any, and the PR body.
 - The lead is a fresh session that picks the PR up, as ship_issue.py's `--pr`

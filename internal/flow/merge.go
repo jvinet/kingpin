@@ -149,7 +149,7 @@ func BaseCheckout(ctx context.Context, st *run.State, d Deps) (string, error) {
 // branch is still at the reviewed commit, merges with merge-tree and
 // commit-tree, then moves the base in the worktree that has it checked out
 // with merge --ff-only, or with branch -f and update-ref when no worktree has
-// it, and deletes the run's branch. A refusal moves no branch.
+// it, and deletes a ship run's branch. A refusal moves no branch.
 func (l *Loop) mergeLocal(ctx context.Context) (string, error) {
 	st := l.st
 	rc := ReviewCommand(st)

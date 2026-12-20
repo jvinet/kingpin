@@ -337,8 +337,11 @@ func freeNames(ctx context.Context, primary, branch, worktree, wantBranch, wantW
 // MakeWorktree creates the run's worktree as a sibling of the primary
 // checkout, or checks the one an earlier loop made, and returns its HEAD. A
 // ship run's branch starts at origin's base branch, or at the local base branch
-// for a local run, with no fetch; a review run's worktree is on the PR's
-// branch, which git allows in one worktree only.
+// for a local run, with no fetch. A review run's worktree is on the PR's
+// branch, or on the branch under review in a run with no PR: in a branch run, a
+// local branch of that name made from origin's branch, or checked against it
+// when one exists; in a local run, the local branch. Git allows either branch
+// in one worktree only.
 func MakeWorktree(ctx context.Context, st *run.State) (string, error) {
 	return makeWorktree(ctx, st, st.Kind == run.KindReview)
 }
