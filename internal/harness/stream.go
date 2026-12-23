@@ -27,19 +27,16 @@ var shellKeys = map[string]bool{"command": true, "cmd": true}
 // line, and the argument whole, with its language, when the line cuts it
 // short.
 func toolCall(tool string, args map[string]any) Event {
-	e := Event{Time: time.Now(), Kind: KindToolCall, Tool: tool}
 	for _, k := range argKeys {
 		if v, ok := args[k].(string); ok && v != "" {
-			e.Text = clip(oneLine(v), maxToolText)
-			if e.Text != v {
-				e.Input = clip(v, maxToolInput)
-			}
+			lang := ""
 			if shellKeys[k] {
-				e.Lang = "bash"
+				lang = "bash"
 			}
-			return e
+			return argCall(tool, v, lang)
 		}
 	}
+	e := Event{Time: time.Now(), Kind: KindToolCall, Tool: tool}
 	if len(args) == 0 {
 		return e
 	}
@@ -52,17 +49,23 @@ func toolCall(tool string, args map[string]any) Event {
 	return e
 }
 
+// argCall is the event of a tool call that one argument tells: v, written in
+// lang when it is code.
+func argCall(tool, v, lang string) Event {
+	e := Event{Time: time.Now(), Kind: KindToolCall, Tool: tool, Text: clip(oneLine(v), maxToolText), Lang: lang}
+	if e.Text != v {
+		e.Input = clip(v, maxToolInput)
+	}
+	return e
+}
+
 // toolCallString is toolCall, for arguments that arrive as a JSON string.
 func toolCallString(tool, raw string) Event {
 	var args map[string]any
 	if json.Unmarshal([]byte(raw), &args) == nil {
 		return toolCall(tool, args)
 	}
-	e := Event{Time: time.Now(), Kind: KindToolCall, Tool: tool, Text: clip(oneLine(raw), maxToolText)}
-	if e.Text != raw {
-		e.Input = clip(raw, maxToolInput)
-	}
-	return e
+	return argCall(tool, raw, "")
 }
 
 // summarizeOutput renders a tool's output as its first non-empty line and a
