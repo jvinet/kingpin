@@ -196,9 +196,9 @@ adapter that treated them as the same would be wrong. All of this was measured o
 
 - **An effort is ignored.** `maki -p` takes `--effort` and `--thinking`, sends the same
   request as without them, and says nothing. So kingpin refuses a maki profile that
-  sets an effort: a person would believe that it applied. The thinking level can be
-  set for every maki session, headless ones included, with `always_thinking` in
-  `~/.config/maki/init.lua`.
+  sets an effort, in `effort` or in `args`: a person would believe that it applied. The
+  thinking level can be set for every maki session, headless ones included, with
+  `always_thinking` in `~/.config/maki/init.lua`.
 - **A model names its provider**, as in `opencode/deepseek-v4.1-flash`, and kingpin
   refuses one that does not. A profile with no model runs on the one that was last
   picked in maki's own interface, so it can change between two runs.

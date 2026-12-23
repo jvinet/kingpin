@@ -27,8 +27,14 @@ func (makiAdapter) choosesID() bool { return true }
 func (makiAdapter) validate(p Profile) error {
 	// `maki -p` takes --effort and --thinking and ignores them, without a
 	// warning (measured, 0.8.2): the request it sends is the same.
+	const instead = "because maki -p ignores one: set the thinking level of every maki session with always_thinking in maki's init.lua"
 	if p.Effort != "" {
-		return fmt.Errorf("maki: a profile cannot set an effort (%q), because maki -p ignores one: set the thinking level of every maki session with always_thinking in maki's init.lua, and leave effort out", p.Effort)
+		return fmt.Errorf("maki: a profile cannot set an effort (%q), %s, and leave effort out", p.Effort, instead)
+	}
+	for _, a := range p.Args {
+		if flag, _, _ := strings.Cut(a, "="); flag == "--effort" || flag == "--thinking" {
+			return fmt.Errorf("maki: a profile's args cannot set an effort (%s), %s, and leave %s out", a, instead, flag)
+		}
 	}
 	if p.Model != "" && !strings.Contains(p.Model, "/") {
 		return fmt.Errorf("maki: model %q does not name its provider: write it as provider/model-id, as in opencode/deepseek-v4.1-flash", p.Model)

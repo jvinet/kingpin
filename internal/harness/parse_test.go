@@ -602,7 +602,10 @@ func TestValidate(t *testing.T) {
 		{Harness: Claude, Effort: "extreme"},
 		{Harness: Claude, Args: []string{"--bare"}},
 		{Harness: Pi, Effort: "ultra"},
-		{Harness: Maki, Effort: "high"},               // maki -p would ignore it
+		{Harness: Maki, Effort: "high"}, // maki -p would ignore it, and these
+		{Harness: Maki, Args: []string{"--effort", "high"}},
+		{Harness: Maki, Args: []string{"--verbose", "--effort=high"}},
+		{Harness: Maki, Args: []string{"--thinking", "high"}},
 		{Harness: Maki, Model: "deepseek-v4.1-flash"}, // no provider
 	}
 	for _, p := range bad {
@@ -615,7 +618,7 @@ func TestValidate(t *testing.T) {
 		{Harness: Pi, Model: "opencode/deepseek-v4-pro", Effort: "off"},
 		{Harness: Hax, Effort: "whatever-hax-takes"},
 		{Harness: Maki},
-		{Harness: Maki, Model: "opencode/deepseek-v4.1-flash"},
+		{Harness: Maki, Model: "opencode/deepseek-v4.1-flash", Args: []string{"--max-turns", "9"}},
 	}
 	for _, p := range good {
 		if err := Valid(p); err != nil {

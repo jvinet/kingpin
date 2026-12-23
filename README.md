@@ -261,7 +261,7 @@ flags:
   `always_thinking` in `~/.config/maki/init.lua`, for all of its sessions.
 - `args`: extra flags passed unchanged after kingpin's own (e.g.
   `args: [--provider=opencode-zen]` for `hax`). A `claude` profile cannot pass
-  `--bare`.
+  `--bare`, nor a `maki` profile `--effort` or `--thinking`.
 
 `pi`, `hax`, and `maki` workers run the commands their model asks for without
 asking you. The deny rules in `maki`'s `permissions.toml` still apply. A `maki`
