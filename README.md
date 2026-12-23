@@ -264,7 +264,9 @@ flags:
   `--bare`.
 
 `pi`, `hax`, and `maki` workers run the commands their model asks for without
-asking you. The deny rules in `maki`'s `permissions.toml` still apply.
+asking you. The deny rules in `maki`'s `permissions.toml` still apply. A `maki`
+worker works without `maki`'s `memory` tool, so that no role reads another's
+notes.
 
 ### Roles
 

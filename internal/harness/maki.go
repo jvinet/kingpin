@@ -43,7 +43,13 @@ func (makiAdapter) args(p Profile, mode turnMode, id, _ string) []string {
 	// --trust loads the project's .maki directory. maki keeps its trust
 	// decisions by path, and a run's worktree has a new one, so without the
 	// flag the project's MCP servers and plugins would be left out.
-	argv := []string{"-p", "--output-format", "stream-json", "--yolo", "--trust"}
+	//
+	// --disallowed-tools memory: maki keeps the notes of its memory tool by
+	// directory, and names them to every new session there. A run's roles share
+	// the run's worktree, so a reviewer would be offered what the lead, the
+	// sidekick or an earlier round's reviewer wrote. A --disallowed-tools among
+	// the profile's args adds to this one.
+	argv := []string{"-p", "--output-format", "stream-json", "--yolo", "--trust", "--disallowed-tools", "memory"}
 	if mode == modeResume {
 		argv = append(argv, "--resume", id)
 	} else {

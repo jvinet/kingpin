@@ -556,7 +556,7 @@ func TestArgs(t *testing.T) {
 		t.Errorf("hax resume: %s", got)
 	}
 	mp := Profile{Harness: Maki, Model: "opencode/deepseek-v4.1-flash", Args: []string{"--max-turns", "9"}}
-	const makiEvery = "-p --output-format stream-json --yolo --trust "
+	const makiEvery = "-p --output-format stream-json --yolo --trust --disallowed-tools memory "
 	if got := strings.Join(makiAdapter{}.args(mp, modeCreate, "ID", "t"), " "); got != makiEvery+"--session-id ID --model opencode/deepseek-v4.1-flash --max-turns 9" {
 		t.Errorf("maki create: %s", got)
 	}

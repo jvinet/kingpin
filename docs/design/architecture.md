@@ -296,6 +296,13 @@ part of it works against a run:
   runs as each turn starts, a reviewer's too, as a project's Claude Code hooks do
   under claude. maki also offers its model the skills in `.claude/skills` and
   `~/.claude/skills` (its docs), which the fixed part of the prompt covers.
+- **maki's memory is left out.** maki tells its model to save what it learns with a
+  `memory` tool, keeps the notes by directory, and names their tags to every new
+  session there (measured). A run's roles share the run's worktree, so a reviewer in a
+  fresh session would be offered what the lead, the sidekick and earlier reviewers
+  wrote, and would no longer be independent of them. The adapter passes
+  `--disallowed-tools memory`, which takes away the tool, for subagents and scripts
+  too, and the tags (measured). In a takeover a person's maki has it.
 
 ## Concepts
 
