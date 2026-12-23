@@ -2,7 +2,7 @@
 
 Documentation for kingpin, which runs a coding workflow in which any model can
 fill any role: a lead, an optional sidekick and a reviewer, each a profile in
-claude, pi or hax.
+claude, pi, hax or maki.
 
 ## How the docs are organized
 

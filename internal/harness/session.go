@@ -43,6 +43,13 @@ type parser interface {
 	finish(exit int, stderr string) (Result, error)
 }
 
+// ender is a parser that can end a turn that would not end by itself. The
+// channel is closed when it does: the harness is then stopped, and finish says
+// why the turn did not finish.
+type ender interface {
+	ended() <-chan struct{}
+}
+
 type session struct {
 	spec Spec
 	a    adapter
@@ -87,8 +94,8 @@ func (s *session) mode() turnMode {
 	case s.a.choosesID():
 		// Not established: a turn under this ID may never have run, or may have
 		// been stopped before the harness saved anything. pi's --session-id opens
-		// the session when it exists and creates it otherwise; claude refuses it
-		// when the session exists, and Turn then resumes instead.
+		// the session when it exists and creates it otherwise; claude and maki
+		// refuse it when the session exists, and Turn then resumes instead.
 		return modeCreate
 	case s.id != "":
 		return modeResume
@@ -103,8 +110,8 @@ func (s *session) Turn(ctx context.Context, prompt string, tio TurnIO) (Result, 
 	if err != nil && ctx.Err() == nil && !s.Established() {
 		switch {
 		case mode == modeCreate && errors.Is(err, errSessionExists):
-			// claude: an earlier turn under this ID was stopped after claude had
-			// saved the session.
+			// claude and maki: an earlier turn under this ID was stopped after the
+			// harness had saved the session.
 			res, err = s.run(ctx, modeResume, prompt, tio)
 		case mode == modeResume && !s.a.choosesID() && errors.Is(err, ErrSessionNotFound):
 			// hax: the ID came from a turn that was stopped before hax saved the
@@ -162,9 +169,15 @@ func (s *session) run(ctx context.Context, mode turnMode, prompt string, tio Tur
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 
+	var ended <-chan struct{}
+	if e, ok := p.(ender); ok {
+		ended = e.ended()
+	}
 	stopped := false
 	select {
 	case <-done: //nolint:errcheck // the exit status is read from cmd.ProcessState
+	case <-ended:
+		Stop(cmd.Process, done, s.spec.StopGrace)
 	case <-ctx.Done():
 		stopped = true
 		Stop(cmd.Process, done, s.spec.StopGrace)

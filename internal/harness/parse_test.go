@@ -52,6 +52,8 @@ func adapterFor(t *testing.T, h string) adapter {
 		return piAdapter{}
 	case Hax:
 		return haxAdapter{}
+	case Maki:
+		return makiAdapter{}
 	}
 	t.Fatalf("no adapter %q", h)
 	return nil
@@ -108,6 +110,8 @@ func TestRecordedStreamsFinish(t *testing.T) {
 		{Hax, "hax-0.7.0-turn", "printed `probe-ok`", "bash"},
 		{Hax, "hax-0.7.0-resume", "probe-ok", ""},
 		{Hax, "hax-0.7.0-mock", "You said: hello there", ""},
+		{Maki, "maki-0.8.2-turn", "returned `probe-ok`", "bash"},
+		{Maki, "maki-0.8.2-resume", "probe-ok", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.fixture, func(t *testing.T) {
@@ -162,6 +166,15 @@ func TestRecordedStreamsThatDidNotFinish(t *testing.T) {
 		{Pi, "pi-1.8.0-stopped", false, "before agent_settled"},
 		{Hax, "hax-0.7.0-unknown-session", true, ""},
 		{Hax, "hax-0.7.0-stopped", false, "outcome interrupted"},
+		{Maki, "maki-0.8.2-unknown-session", true, ""},
+		{Maki, "maki-0.8.2-stopped", false, `stopped on "cancelled"`}, //nolint:misspell // maki's word
+		{Maki, "maki-0.8.2-error-429", false, "result error: rate limited"},
+		{Maki, "maki-0.8.2-unknown-model", false, "result error: model 'opencode/kingpin-no-such-model' not found"},
+		{Maki, "maki-0.8.2-max-tokens", false, "output token limit"},
+		{Maki, "maki-0.8.2-dropped", false, "a maki plugin refused the prompt: That message holds an AWS key."},
+		{Maki, "maki-0.8.2-killed", false, "no result record"},
+		{Maki, "maki-0.8.2-session-locked", false, "no result record"},
+		{Maki, "maki-0.8.2-bad-plugin", false, "no result record"},
 	}
 	for _, c := range cases {
 		t.Run(c.fixture, func(t *testing.T) {
@@ -182,6 +195,9 @@ func TestRecordedStreamsThatDidNotFinish(t *testing.T) {
 			if !strings.Contains(te.Reason, c.reason) {
 				t.Errorf("reason %q does not contain %q", te.Reason, c.reason)
 			}
+			if _, meta := loadFixture(t, c.fixture); te.Exit != meta.Exit {
+				t.Errorf("the error says exit %d, the harness exited %d", te.Exit, meta.Exit)
+			}
 			if !hasEvent(events, KindError, "", c.reason) {
 				t.Errorf("no error event naming the reason: %v", events)
 			}
@@ -192,21 +208,36 @@ func TestRecordedStreamsThatDidNotFinish(t *testing.T) {
 	}
 }
 
-// pi exits 0 on a provider error: the exit status must not decide.
-func TestPiExitZeroOnModelErrorIsAFailure(t *testing.T) {
-	_, meta := loadFixture(t, "pi-1.8.0-error-429")
-	if meta.Exit != 0 {
-		t.Fatalf("fixture exit %d; it records pi exiting 0 on a 429", meta.Exit)
-	}
-	if _, _, _, err := replay(t, Pi, "pi-1.8.0-error-429"); err == nil {
-		t.Fatal("a 429 with exit 0 was read as a finished turn")
+// pi and maki exit 0 when the model call fails, and maki when the reply was
+// cut off: the exit status must not decide.
+func TestExitZeroOnAFailedModelCallIsAFailure(t *testing.T) {
+	for _, c := range []struct{ harness, fixture string }{
+		{Pi, "pi-1.8.0-error-429"},
+		{Maki, "maki-0.8.2-error-429"},
+		{Maki, "maki-0.8.2-unknown-model"},
+		{Maki, "maki-0.8.2-max-tokens"},
+		{Maki, "maki-0.8.2-dropped"},
+	} {
+		t.Run(c.fixture, func(t *testing.T) {
+			_, meta := loadFixture(t, c.fixture)
+			if meta.Exit != 0 {
+				t.Fatalf("fixture exit %d; it records %s exiting 0", meta.Exit, c.harness)
+			}
+			if _, _, _, err := replay(t, c.harness, c.fixture); err == nil {
+				t.Fatal("a failed turn with exit 0 was read as a finished one")
+			}
+		})
 	}
 }
 
-func TestClaudeSessionInUse(t *testing.T) {
-	_, _, _, err := replay(t, Claude, "claude-2.1.337-session-in-use")
-	if !errors.Is(err, errSessionExists) {
-		t.Fatalf("want errSessionExists, got %v", err)
+func TestSessionInUse(t *testing.T) {
+	for _, c := range []struct{ harness, fixture string }{
+		{Claude, "claude-2.1.337-session-in-use"},
+		{Maki, "maki-0.8.2-session-in-use"},
+	} {
+		if _, _, _, err := replay(t, c.harness, c.fixture); !errors.Is(err, errSessionExists) {
+			t.Errorf("%s: want errSessionExists, got %v", c.harness, err)
+		}
 	}
 }
 
@@ -423,10 +454,10 @@ func TestClaudeTurnCost(t *testing.T) {
 	}
 }
 
-// pi and hax report a resumed turn's own cost, so the turn's cost does not
+// pi, hax and maki report a resumed turn's own cost, so the turn's cost does not
 // depend on what came before, and the session's adds it to that.
 func TestPerTurnCostsAddToTheSession(t *testing.T) {
-	for _, c := range []struct{ harness, fixture string }{{Pi, "pi-1.8.0-resume"}, {Hax, "hax-0.7.0-resume"}} {
+	for _, c := range []struct{ harness, fixture string }{{Pi, "pi-1.8.0-resume"}, {Hax, "hax-0.7.0-resume"}, {Maki, "maki-0.8.2-resume"}} {
 		t.Run(c.fixture, func(t *testing.T) {
 			alone, _, _, err := replay(t, c.harness, c.fixture)
 			if err != nil {
@@ -456,7 +487,7 @@ func TestHaxReportsSessionIDFromFirstRecord(t *testing.T) {
 	}
 }
 
-var fixtureName = regexp.MustCompile(`^(claude|pi|hax)-(\d+\.\d+\.\d+)-[a-z0-9-]+\.jsonl$`)
+var fixtureName = regexp.MustCompile(`^(claude|pi|hax|maki)-(\d+\.\d+\.\d+)-[a-z0-9-]+\.jsonl$`)
 
 // RecordedVersions and the fixtures stay in step: every listed version has
 // recorded streams, and every fixture's version is listed.
@@ -492,11 +523,54 @@ func TestRecordedVersionsMatchFixtures(t *testing.T) {
 	}
 }
 
+// Names is what an inline profile, harness:model, is read by, and what an error
+// lists: it holds every harness that has an adapter, and no other.
+func TestNamesListsEveryHarness(t *testing.T) {
+	for _, h := range Names {
+		if err := Valid(Profile{Harness: h}); err != nil {
+			t.Errorf("Names lists %q: %v", h, err)
+		}
+	}
+	for h := range RecordedVersions {
+		if !slices.Contains(Names, h) {
+			t.Errorf("Names does not list %q, which has recorded streams", h)
+		}
+	}
+}
+
+// A turn is missing from a maki session when maki was killed at once or never
+// started it. A turn that ended, however it did, was saved.
+func TestUnsaved(t *testing.T) {
+	for _, c := range []struct {
+		harness, fixture string
+		want             bool
+	}{
+		{Maki, "maki-0.8.2-killed", true},
+		{Maki, "maki-0.8.2-session-locked", true},
+		{Maki, "maki-0.8.2-bad-plugin", true},
+		{Maki, "maki-0.8.2-stopped", false},
+		{Maki, "maki-0.8.2-error-429", false},
+		{Maki, "maki-0.8.2-turn", false},
+		{Claude, "claude-2.1.337-stopped", false}, // it has no result record either
+		{Pi, "pi-1.8.0-stopped", false},
+		{Hax, "hax-0.7.0-stopped", false},
+	} {
+		stream, err := os.ReadFile(filepath.Join("testdata", c.fixture+".jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := Unsaved(c.harness, stream); got != c.want {
+			t.Errorf("%s: unsaved %v, want %v", c.fixture, got, c.want)
+		}
+	}
+}
+
 func TestParseVersion(t *testing.T) {
 	for in, want := range map[string]string{
 		"2.1.337 (Claude Code)\n":  "2.1.337",
 		"1.8.0\n":                  "1.8.0",
 		"hax v0.7.0-8-g059d3ab+\n": "0.7.0",
+		"maki 0.8.2\n":             "0.8.2",
 		"no version here":          "",
 	} {
 		if got := parseVersion(in); got != want {
@@ -529,6 +603,18 @@ func TestArgs(t *testing.T) {
 	if got := strings.Join(haxAdapter{}.args(hp, modeResume, "ID", ""), " "); !strings.Contains(got, "--resume=ID") {
 		t.Errorf("hax resume: %s", got)
 	}
+	mp := Profile{Harness: Maki, Model: "opencode/deepseek-v4.1-flash", Args: []string{"--max-turns", "9"}}
+	const makiEvery = "-p --output-format stream-json --yolo --trust --disallowed-tools memory "
+	if got := strings.Join(makiAdapter{}.args(mp, modeCreate, "ID", "t"), " "); got != makiEvery+"--session-id ID --model opencode/deepseek-v4.1-flash --max-turns 9" {
+		t.Errorf("maki create: %s", got)
+	}
+	if got := strings.Join(makiAdapter{}.args(mp, modeResume, "ID", "t"), " "); got != makiEvery+"--resume ID --model opencode/deepseek-v4.1-flash --max-turns 9" {
+		t.Errorf("maki resume: %s", got)
+	}
+	// A takeover: a person is there, so maki asks them.
+	if got := strings.Join(makiAdapter{}.resumeArgs(mp, "ID"), " "); got != "--resume ID --model opencode/deepseek-v4.1-flash" {
+		t.Errorf("maki in its own interface: %s", got)
+	}
 }
 
 func TestValidate(t *testing.T) {
@@ -537,6 +623,11 @@ func TestValidate(t *testing.T) {
 		{Harness: Claude, Effort: "extreme"},
 		{Harness: Claude, Args: []string{"--bare"}},
 		{Harness: Pi, Effort: "ultra"},
+		{Harness: Maki, Effort: "high"}, // maki -p would ignore it, and these
+		{Harness: Maki, Args: []string{"--effort", "high"}},
+		{Harness: Maki, Args: []string{"--verbose", "--effort=high"}},
+		{Harness: Maki, Args: []string{"--thinking", "high"}},
+		{Harness: Maki, Model: "deepseek-v4.1-flash"}, // no provider
 	}
 	for _, p := range bad {
 		if Valid(p) == nil {
@@ -547,6 +638,8 @@ func TestValidate(t *testing.T) {
 		{Harness: Claude, Model: "opus", Effort: "max"},
 		{Harness: Pi, Model: "opencode/deepseek-v4-pro", Effort: "off"},
 		{Harness: Hax, Effort: "whatever-hax-takes"},
+		{Harness: Maki},
+		{Harness: Maki, Model: "opencode/deepseek-v4.1-flash", Args: []string{"--max-turns", "9"}},
 	}
 	for _, p := range good {
 		if err := Valid(p); err != nil {

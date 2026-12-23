@@ -8,7 +8,7 @@ INSTALL_DIR ?= $(HOME)/.local/bin
 # The profiles `make conformance` checks, each harness:model[:effort], and the
 # flags a harness's profiles need. These are the cheapest models that have
 # passed the suite. A hax model ID does not name its provider.
-KINGPIN_CONFORMANCE          ?= claude:haiku pi:opencode/deepseek-v4.1-flash hax:deepseek-v4.1-flash
+KINGPIN_CONFORMANCE          ?= claude:haiku pi:opencode/deepseek-v4.1-flash hax:deepseek-v4.1-flash maki:opencode/deepseek-v4.1-flash
 KINGPIN_CONFORMANCE_ARGS_HAX ?= --provider=opencode-zen
 export KINGPIN_CONFORMANCE KINGPIN_CONFORMANCE_ARGS_HAX
 

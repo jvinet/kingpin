@@ -11,13 +11,14 @@ import (
 
 // RecordedVersions lists, per harness, the versions whose streams are recorded
 // as fixtures under testdata/, named <harness>-<version>-<case>.jsonl. A test
-// keeps this list and the fixtures in step. Three JSON stream formats are
-// versioned independently, so a run warns when it uses a version that has no
+// keeps this list and the fixtures in step. Each harness versions its JSON
+// stream on its own, so a run warns when it uses a version that has no
 // fixture: its stream has not been checked against the parser.
 var RecordedVersions = map[string][]string{
 	Claude: {"2.1.337"},
 	Pi:     {"1.8.0"},
 	Hax:    {"0.7.0"},
+	Maki:   {"0.8.2"},
 }
 
 var versionRE = regexp.MustCompile(`v?(\d+\.\d+\.\d+)`)
@@ -36,8 +37,8 @@ func Version(ctx context.Context, binary string) (string, error) {
 }
 
 // parseVersion finds the first x.y.z in a --version line: "2.1.337 (Claude
-// Code)", "1.8.0", or hax's "hax v0.7.0-8-g059d3ab+", a local build eight
-// commits past 0.7.0.
+// Code)", "1.8.0", "maki 0.8.2", or hax's "hax v0.7.0-8-g059d3ab+", a local
+// build eight commits past 0.7.0.
 func parseVersion(out string) string {
 	m := versionRE.FindStringSubmatch(out)
 	if m == nil {

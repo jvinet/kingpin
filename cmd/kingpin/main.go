@@ -1,6 +1,6 @@
 // Command kingpin runs a coding workflow in which any model can fill any
 // role: a lead, an optional sidekick and a reviewer, each a profile in claude,
-// pi or hax. See docs/design/architecture.md.
+// pi, hax or maki. See docs/design/architecture.md.
 package main
 
 import (

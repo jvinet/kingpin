@@ -1,0 +1,4 @@
+{
+ "exit": 1,
+ "stderr": "\n\u001b[1;31m✖ --session-id names a session that already exists: 1301e82f-46a7-46f8-abdc-c086b515dcb6\npass -r/--resume to continue it, or --fork-session to copy it\u001b[0m\n\n"
+}

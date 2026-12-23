@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1449,6 +1450,8 @@ type world struct {
 	// SessionCostUSD that each of its sessions was opened with, one per turn.
 	turnCost float64
 	spent    map[string][]float64
+	// stream is what every turn writes to its harness's stream.
+	stream string
 }
 
 type crashPanic struct{ point string }
@@ -1719,6 +1722,9 @@ func (s *fakeSession) ResumeArgs() []string {
 func (s *fakeSession) Turn(ctx context.Context, prompt string, tio harness.TurnIO) (harness.Result, error) {
 	if tio.Started != nil {
 		tio.Started(harness.Proc{})
+	}
+	if tio.Stream != nil {
+		_, _ = io.WriteString(tio.Stream, s.w.stream)
 	}
 	s.w.mu.Lock()
 	s.w.prompts[s.role] = append(s.w.prompts[s.role], prompt)

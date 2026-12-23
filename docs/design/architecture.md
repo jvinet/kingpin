@@ -5,7 +5,8 @@ steps 1 to 3. Proposed 2026-12-03; revised 2026-12-04, and again that day after 
 review that checked it against the harnesses and simplified the design
 ([Deferred](#deferred) lists what was cut and why). The full-screen view replaced
 the line console on a terminal on 2026-12-07
-([The full-screen view](#the-full-screen-view)).
+([The full-screen view](#the-full-screen-view)). The maki adapter was added on
+2026-12-23 ([maki, added since](#maki-added-since)).
 **Scope:** All of kingpin: how roles bind to models, how harnesses are run, how a
 lead delegates to a sidekick, and the issue → PR → review → fix loop, whether the
 issue is on GitHub or written locally, and the same loop for an existing PR.
@@ -32,8 +33,8 @@ valid runs. Each run chooses its bindings; nothing in the design assumes which m
 is stronger.
 
 kingpin is an orchestrator, not an agent loop. It runs existing coding agents
-(Claude Code, pi and hax in v1) as headless workers, and adds what none of them
-provides:
+(Claude Code, pi and hax in v1, and maki since) as headless workers, and adds what
+none of them provides:
 
 1. role bindings across harnesses and providers;
 2. delegation from a lead in one harness to a sidekick in another;
@@ -81,8 +82,9 @@ Non-goals for v1:
 The sources in this section were read on 2026-12-03 and again on 2026-12-04, and
 each item names its source. Where an item says measured, it was measured on
 2026-12-04 on the dev VM, with claude 2.1.337, pi 1.8.0, hax 0.7.0 (a local build,
-`v0.7.0-8-g059d3ab+`) and opencode 2.4.3. Terms and harness flags change; re-check
-before relying on them.
+`v0.7.0-8-g059d3ab+`) and opencode 2.4.3. What it says of maki 0.8.2 was read and
+measured on 2026-12-23. Terms and harness flags change; re-check before relying on
+them.
 
 ### Claude-plan models run only in the unmodified `claude` binary
 
@@ -120,19 +122,20 @@ eligible Responses API requests
 
 ### What each harness offers headless
 
-From each binary's `--help`, pi's bundled docs and hax's man pages:
+From each binary's `--help`, pi's bundled docs, hax's man pages and
+[maki's site](https://maki.sh/docs/headless/):
 
-| | claude 2.1.337 | pi 1.8.0 | hax 0.7.0 |
-|---|---|---|---|
-| One turn, no TTY | `-p` | `-p` | `-p` |
-| Event stream | `--output-format stream-json --verbose` | `--mode json` | `--json` |
-| First turn of a session | `--session-id <uuid>` | `--session-id <id>` | no flag: the ID is in the `session` record that opens the stream |
-| Later turns | `--resume <id>` | `--session <id>` | `--resume=<id>` |
-| Model | `--model`, `--effort` | `--model provider/id[:thinking]` | `--provider`, `--model`, `--effort`, `--preset` |
-| How a finished turn's stream ends | a `result` record with a `subtype` | an `agent_settled` record, after a `turn_end` whose message has a `stopReason` | a `result` record with an `outcome` |
-| Where a session can be resumed | any directory (measured) | only the directory it was made in (measured) | sessions are stored per directory (hax-sessions(5)) |
-| Approval prompts | none with `--permission-mode auto --permission-prompts none` | none for tool calls | none |
-| Repository instructions it loads | `CLAUDE.md` | `AGENTS.md` and `CLAUDE.md` | `AGENTS.md` |
+| | claude 2.1.337 | pi 1.8.0 | hax 0.7.0 | maki 0.8.2 |
+|---|---|---|---|---|
+| One turn, no TTY | `-p` | `-p` | `-p` | `-p` |
+| Event stream | `--output-format stream-json --verbose` | `--mode json` | `--json` | `--output-format stream-json` |
+| First turn of a session | `--session-id <uuid>` | `--session-id <id>` | no flag: the ID is in the `session` record that opens the stream | `--session-id <uuid>` |
+| Later turns | `--resume <id>` | `--session <id>` | `--resume=<id>` | `--resume <id>` |
+| Model | `--model`, `--effort` | `--model provider/id[:thinking]` | `--provider`, `--model`, `--effort`, `--preset` | `--model provider/id`; it ignores `--effort` (measured) |
+| How a finished turn's stream ends | a `result` record with a `subtype` | an `agent_settled` record, after a `turn_end` whose message has a `stopReason` | a `result` record with an `outcome` | a `result` record whose `stop_reason` is `end_turn` |
+| Where a session can be resumed | any directory (measured) | only the directory it was made in (measured) | sessions are stored per directory (hax-sessions(5)) | any directory (measured) |
+| Approval prompts | none with `--permission-mode auto --permission-prompts none` | none for tool calls | none | none with `--yolo` |
+| Repository instructions it loads | `CLAUDE.md` | `AGENTS.md` and `CLAUDE.md` | `AGENTS.md` | `AGENTS.md`, or `CLAUDE.md` when there is none |
 
 Each adapter runs one process per turn, as ship_issue.py does. Three notes on the
 table:
@@ -144,9 +147,9 @@ table:
   with `--session-id` and resumes it with `--session`, as ship_issue.py does.
 - **pi and hax keep a session with its working directory.** Run from another
   directory, `pi --session <id>` asks whether to fork the session, and with no
-  terminal it exits 0 having done nothing (measured). claude resumed a session from
-  another directory (measured). So a run's worktree keeps its path for as long as
-  its sessions are needed ([open decision 2](#open-decisions)).
+  terminal it exits 0 having done nothing (measured). claude and maki resumed a
+  session from another directory (measured). So a run's worktree keeps its path for
+  as long as its sessions are needed ([open decision 2](#open-decisions)).
 - **An exit status does not say how a turn ended.** See
   [Stopping a turn](#stopping-a-turn).
 
@@ -177,6 +180,79 @@ while its shell command ran exited with status 143 in 0.1 s and left nothing beh
 without it, `opencode run` connects to a background service that kingpin did not
 start (opencode 2.4.3's help). Untried: opening such a session in opencode's own
 interface, which taking over needs.
+
+### maki, added since
+
+[maki](https://maki.sh) was added on 2026-12-23. It is a single binary, whose
+headless turns peaked at 90 MB of resident memory (measured, 3 turns). It reaches
+other providers' models with their own keys and sign-ins, and Anthropic's with an API
+key or through Bedrock: `maki auth login anthropic` asks for a key, not for a plan's
+sign-in. kingpin does not check how a maki or a pi is signed in, so that
+[a Claude plan's models](#claude-plan-models-run-only-in-the-unmodified-claude-binary)
+run only in `claude` rests on the person who writes the profile.
+
+Its flags and its stream are modeled on Claude Code's, but the two differ where an
+adapter that treated them as the same would be wrong. All of this was measured on
+0.8.2, some of it with a local server in the model's place:
+
+- **An effort is ignored.** `maki -p` takes `--effort` and `--thinking`, sends the same
+  request as without them, and says nothing. So kingpin refuses a maki profile that
+  sets an effort, in `effort` or in `args`: a person would believe that it applied. The
+  thinking level can be set for every maki session, headless ones included, with
+  `always_thinking` in `~/.config/maki/init.lua`.
+- **A model names its provider**, as in `opencode/deepseek-v4.1-flash`, and kingpin
+  refuses one that does not. A profile with no model runs on the one that maki used
+  last, so it can change between two runs. When there is none, maki takes the
+  `default_model` of its own config, and then any model it has a key for (its help).
+- **The `result` record's text is not the reply.** It runs the model's messages
+  together, with nothing between them: what it said before each tool call too, and even
+  the half of a message that was lost with its connection and sent again. So the adapter
+  builds the reply from the `assistant` records: what the model wrote after its last
+  tool call. When the output limit cuts a message off, maki asks for the rest, which
+  comes in a record of its own, and the adapter joins the two. A reply that has its
+  status is finished. When a plugin's stop hook then keeps the turn going, which the
+  stream does not say, what the model writes next is a new reply.
+- **A compaction's summary looks like a message of the model's.** When a session fills
+  80% of the model's window (by default), maki has the model sum it up and goes on from
+  the summary, at the start of a turn or in the middle of one. The summary is an
+  `assistant` record that nothing marks, with `--include-partial-messages` and in
+  maki's mode for the Claude Code SDK too. Joined to the reply, it would reach the
+  sidekick inside a brief, or the pull request inside a review, with a valid status at
+  its end. Only the result's `num_turns` tells: it does not count a summary, nor the
+  first try at one that came back empty or cut off, for which maki asks again. So the
+  adapter knows how many of the messages are summaries, but not which.
+  - A summary calls no tool, and the model writes after it. When every message like that
+    is a summary, the reply is what the model wrote last. That is so in nearly every
+    turn: such a message is otherwise one that was cut off, or one that a stop hook or
+    a background task followed.
+  - When the turn has one of those too, the adapter cannot tell the summary from, say,
+    the first half of the reply. It returns an empty reply, and the loop, which
+    finds no status in it, has the model write the reply again, whole. The last message
+    alone would not do: it can be the second half of a brief, with a valid status.
+
+  In both cases a notice says that maki compacted the session, because the log shows the
+  summary among the role's own words. The size of the requests does not tell where a
+  summary is: when a first prompt alone fills the window, the request for the summary is
+  the smaller one. `MAKI_DISABLE_AUTOCOMPACT=1` turns compaction off, but a session that
+  outgrows the window then fails, where it would have gone on.
+- **Success does not mean finished.** maki asks for the rest of a message 3 times. When
+  it is still cut off then, maki gives up, and its `result` record says `success`, with a
+  `stop_reason` of `max_tokens`. A failed model call is a `result` record that says
+  `error`, with the error as its text, and an exit status of 0.
+- **A failed model call is tried again without limit** when the server or the
+  connection failed: 878 requests in 60 s against a server that always answered 500,
+  with the wait between them set to 40 ms at most. By default the wait grows to at
+  most a minute, so a turn would hang for as long as its provider is down, in a run
+  that still says it is running. The adapter logs each retry as a notice, with the
+  error, and when a turn has done nothing else for 10 minutes, some 28 tries at the
+  default waits, it has kingpin stop maki, which saves the turn. The turn then fails
+  with the error, as it does under the other harnesses, and the run stops and says so.
+  Any message or tool result starts the 10 minutes again. maki itself gives up on a
+  rate limit that names no time to wait, after 5 tries (its docs).
+
+Taking over works as it does in the others (measured, in the full-screen view): maki's
+own interface opened a session that only headless turns had written, and answered from
+them, and the next headless turn acted on what a person had decided there.
 
 ### Harness-specific configuration does not travel
 
@@ -215,9 +291,31 @@ part of it works against a run:
     session. So a claude worker's scratch files do not last from one turn to the
     next, as is already true of ship_issue.py's turns. The fixed part of the prompt
     says so: what a later turn needs goes in the reply or in the worktree.
-- **pi and hax run no Claude Code hooks**, so `pretooluse-aws-guard.sh` and the
-  other guards do not cover those workers, and neither harness asks before it runs
+- **pi, hax and maki run no Claude Code hooks**, so `pretooluse-aws-guard.sh` and the
+  other guards do not cover those workers, and none of the three asks before it runs
   a command (see [Permissions](#permissions)).
+- **maki loads the project's `.maki` directory:** its plugins, its MCP servers, its
+  allow rules and its `.env`. maki leaves these out until a person has said to trust
+  the checkout, and a linked worktree counts as a checkout of its own (its docs), so
+  in a run they would not load. The adapter therefore passes `--trust`, which
+  records nothing, as it passes pi's `--approve`. Code that the branch has there then
+  runs as each turn starts, a reviewer's too, as a project's Claude Code hooks do
+  under claude, and `kingpin review` can be given another person's branch. The
+  alternative is maki's trust policy, a `trust = { paths = {…} }` in the person's own
+  `~/.config/maki/init.lua`, which loads `.maki` in the folders it names, without the
+  flag and headless too (measured). With it a person would decide per folder, but
+  whoever has none would have the project's configuration left out, with no more than
+  a line in the turn's `stderr.log`. A `.maki/init.lua` that does not load fails
+  every maki turn under `--trust`, with its error in the run's stop.
+- **maki's skills:** it offers its model the ones in `.claude/skills` and
+  `~/.claude/skills` (its docs), which the fixed part of the prompt covers.
+- **maki's memory is left out.** maki tells its model to save what it learns with a
+  `memory` tool, keeps the notes by directory, and names their tags to every new
+  session there (measured). A run's roles share the run's worktree, so a reviewer in a
+  fresh session would be offered what the lead, the sidekick and earlier reviewers
+  wrote, and would no longer be independent of them. The adapter passes
+  `--disallowed-tools memory`, which takes away the tool, for subagents and scripts
+  too, and the tags (measured). In a takeover a person's maki has it.
 
 ## Concepts
 
@@ -279,7 +377,7 @@ turn at a time. [Processes](#processes) lists every process, and
 ```
 cmd/kingpin         ship | review | resume | status | watch | steer | answer | cancel
 internal/profile    profiles, role bindings, prompt sets
-internal/harness    Open(profile) → Session; adapters: claude, pi, hax; stopping a turn
+internal/harness    Open(profile) → Session; adapters: claude, pi, hax, maki; stopping a turn
 internal/run        the run directory: run state, session IDs, events, turns, rounds, the inbox, the lock
 internal/status     the status that ends every reply: parsing and validation
 internal/review     the review contract, ported from ship_issue.py; the lead gets its passes too
@@ -309,7 +407,7 @@ loop through the run directory.
 
 ```go
 type Profile struct {
-	Harness string   // claude | pi | hax
+	Harness string   // claude | pi | hax | maki
 	Model   string   // in the harness's own syntax: "opus", "opencode/deepseek-v4-pro"
 	Effort  string
 	Args    []string // extra harness flags, passed through unchanged
@@ -340,7 +438,7 @@ type Session interface {
 }
 
 type Result struct {
-	Text           string  // the final assistant message; the status is the JSON block that ends it
+	Text           string  // the final assistant message; the status is the JSON block that ends it; empty when the stream does not say what it is
 	Usage          Usage   // what this turn cost: the turn's own figures, never the session's
 	SessionCostUSD float64 // what the session has cost so far, this turn included
 }
@@ -361,7 +459,7 @@ type Event struct {
 	Text      string
 	Tool      string
 	Input     string // a tool call's argument whole, when Text cuts it short; a denied call's too
-	Lang      string // the language that argument is in: bash for a shell command
+	Lang      string // the language that argument is in: bash for a shell command, python for a script
 	Usage     *Usage
 }
 ```
@@ -387,8 +485,8 @@ output came to 200 to 550 KB a run, two to four times the size of the event log,
 and the turn's stream in `turns/<n>/` has all of it.
 
 A usage event and a Result carry the turn's own cost, so `run.json` adds them up
-per role. pi and hax report a turn's cost, but claude's `total_cost_usd` is what the
-session has cost over every `--resume`. On 2026-12-08 a lead on claude
+per role. pi, hax and maki report a turn's cost, but claude's `total_cost_usd` is what
+the session has cost over every `--resume`. On 2026-12-08 a lead on claude
 2.1.339 reported $9.48, $29.26 and $30.73 for its three turns, and `run.json` added
 them up to $69.47 for a session that had cost $30.73. So `sessions.json` keeps each
 session's figure as of its last finished turn, the next turn's Spec carries it back,
@@ -438,8 +536,8 @@ no lock of their own. Every other kingpin process reads them, and writes only to
 message.
 
 kingpin fixes a session's ID before its first turn where the harness allows it
-(claude's and pi's `--session-id`), so resuming them never depends on parsing the
-harness's output. ship_issue.py does the same for claude and pi. hax has no such
+(claude's, pi's and maki's `--session-id`), so resuming them never depends on parsing
+the harness's output. ship_issue.py does the same for claude and pi. hax has no such
 flag, so its adapter records the ID from the `session` record that opens hax's
 `--json` stream (hax-sessions(5)), which comes before any of the turn's work.
 
@@ -718,13 +816,13 @@ was running `python3 -c "import time; time.sleep(N)"` from its shell tool when t
 signal arrived, and the signal went to the harness's process group, which held only
 the harness. Each cell is from one or two runs.
 
-| | claude 2.1.337 | pi 1.8.0 | hax 0.7.0 |
-|---|---|---|---|
-| Its shell command runs in | a session of its own | a session of its own | a session of its own |
-| SIGTERM | exits 143 in 1.2 s; command killed; no `result` record | exits 143 in 0.1 s; command killed; the session file ends with an `aborted` message | writes a `result` record with outcome `interrupted`, exits 130 at once; command killed |
-| SIGINT | writes a `result` record with subtype `error_during_execution`, exits **0** in about 1.2 s; command killed | dies of the signal at once; **the command keeps running** | not tried; hax(1) documents it like SIGTERM |
-| SIGKILL | **the command keeps running** | not tried | not tried |
-| The next turn has the conversation | after each of the three | after SIGTERM and after SIGINT | after SIGTERM |
+| | claude 2.1.337 | pi 1.8.0 | hax 0.7.0 | maki 0.8.2 |
+|---|---|---|---|---|
+| Its shell command runs in | a session of its own | a session of its own | a session of its own | a session of its own |
+| SIGTERM | exits 143 in 1.2 s; command killed; no `result` record | exits 143 in 0.1 s; command killed; the session file ends with an `aborted` message | writes a `result` record with outcome `interrupted`, exits 130 at once; command killed | writes a `result` record with `stop_reason` `cancelled`, exits 143 in 0.1 s; command killed, a subagent's too |
+| SIGINT | writes a `result` record with subtype `error_during_execution`, exits **0** in about 1.2 s; command killed | dies of the signal at once; **the command keeps running** | not tried; hax(1) documents it like SIGTERM | like SIGTERM, but exits 130 |
+| SIGKILL | **the command keeps running** | not tried | not tried | **the command keeps running** |
+| The next turn has the conversation | after each of the three | after SIGTERM and after SIGINT | after SIGTERM | after SIGTERM and after SIGINT; after SIGKILL, without the killed turn |
 
 From that:
 
@@ -741,8 +839,9 @@ From that:
 - **The stream decides how a turn ended, never the exit status.** claude exits 0
   after SIGINT. pi exits 0 when the model call fails (measured: a provider's 429,
   which the stream shows as `stopReason: error` in its `turn_end` record), and when
-  it declines to resume a session from another directory. hax exits 130 after a stop
-  that saved its work. A turn finished only when its stream ends as the
+  it declines to resume a session from another directory. maki too exits 0 when the
+  model call fails, and when the output limit cut the reply off. hax exits 130 after a
+  stop that saved its work. A turn finished only when its stream ends as the
   [table](#what-each-harness-offers-headless) says a finished turn's does.
 - **Each harness starts in a process group of its own**, so a Ctrl-C typed at the
   terminal reaches kingpin and not the harness.
@@ -753,6 +852,15 @@ From that:
 A process that left the harness's process tree before the stop, such as a database
 that the agent started, is not found. The prompts tell agents to stop what they
 start.
+
+maki saves a turn to its session as the turn ends, also when it is stopped or its
+model call fails. A maki killed at once, by the kernel for want of memory or with the
+machine, saves nothing of it (measured with SIGKILL, and in its docs). What the turn
+did in the worktree is still there, but its prompt is gone from the session, with the
+answers or the findings that it carried. The same goes for a turn that maki never
+started, because another maki has the session open or a plugin does not load. Such a
+turn's stream has no `result` record, and the prompt that goes on from it repeats the
+lost one whole, as it does under every harness for a session with no finished turn.
 
 ### Restarting a run
 
@@ -1377,9 +1485,9 @@ Taking over:
 - `:takeover <role>` in the view, or `/takeover <role>` at the console, hands the
   terminal to that role's session. It stops the role's turn if one is running,
   runs the harness's own interface on the session (`claude --resume <id>`,
-  `pi --session <id>` or `hax --resume=<id>`) from the worktree, and when the
-  harness exits, gives the role a turn that asks for its status. Only the terminal
-  that runs the loop can be handed over, so `kingpin watch` has no takeover.
+  `pi --session <id>`, `hax --resume=<id>` or `maki --resume <id>`) from the worktree,
+  and when the harness exits, gives the role a turn that asks for its status. Only the
+  terminal that runs the loop can be handed over, so `kingpin watch` has no takeover.
 - `kingpin status` prints the same command, from `Session.ResumeArgs`, for use from
   another terminal. Use it only while that role has no turn running: two processes
   would otherwise write to one session. pi and hax need it run from the worktree
@@ -1670,8 +1778,8 @@ place the cursor.
 A person runs kingpin in a terminal, often a tmux window among others, and wants
 to see from the others when a run needs them. Pigeon, a tmux plugin, colors a
 window's tab by the state of the agent in it, from the agent's own hooks, but it
-cannot see a kingpin worker. A claude or pi worker fires its hooks into the pane,
-and Pigeon drops their events as a child agent's, because the worker's process
+cannot see a kingpin worker. A claude, pi or maki worker fires its hooks into the
+pane, and Pigeon drops their events as a child agent's, because the worker's process
 group is not the terminal's foreground group. A hax worker reports its state in
 its output, which goes to kingpin's pipe, not to the pane. And a worker's state is
 not the run's: between turns the run still works, waiting on checks or pushing,
@@ -3146,8 +3254,9 @@ Claude Code has its own question tool, AskUserQuestion. A `claude -p` session do
 not have it: ship_issue.py's docstring records claude 2.1.301 answering a call with
 "AskUserQuestion is disabled for this session", and it is not among the 27 tools
 that a `-p` session of 2.1.337 lists (measured). So the claude adapter needs no
-flag for it. Whether pi or hax has such a tool is unchecked. Every lead's prompt
-tells it to ask through its status.
+flag for it. maki leaves its own `question` tool out of a `-p` session (measured: no
+session's `init` record lists it). Whether pi or hax has such a tool is unchecked.
+Every lead's prompt tells it to ask through its status.
 
 A command that asks from inside a turn would also work in every harness. It is not
 used, for the reason that a delegation is not a command: a person answers in minutes
@@ -3184,9 +3293,16 @@ A headless worker must never wait on a permission prompt:
   ship_issue.py does.
 - **hax:** "hax has no per-command approval prompts and is not a security boundary"
   (hax(1)).
+- **maki:** `--yolo`. Without it, `maki -p` denies every call that no allow rule
+  covers, since nobody can answer, and that is every shell command (measured). With
+  it, only a deny rule refuses a call, one in `~/.config/maki/permissions.toml` or in
+  the project's `.maki/permissions.toml` (measured for the first, and its docs say
+  the same of both). The adapter logs each refusal as an error, with the rule and the
+  call, as claude's does.
 
-So a pi or hax worker runs whatever its model asks for, as the user, and no Claude
-Code hook guards it (see [What does reach a worker](#what-does-reach-a-worker)).
+So a pi, hax or maki worker runs whatever its model asks for, as the user, but for
+what a person's maki deny rules refuse, and no Claude Code hook guards it (see
+[What does reach a worker](#what-does-reach-a-worker)).
 
 ## Configuration
 
@@ -3364,8 +3480,9 @@ model in any role, and nothing that v1 builds rules one out.
 - **Usage during a turn.** The view's usage changes when a turn ends, and a turn can
   run for an hour: in one run on 2026-12-09, a lead turn ran 60 minutes and
   cost $25.91 of the run's $65.61. pi and hax report each model call's tokens and
-  cost as the call ends (pi's `message_end`, hax's `turn_usage`). claude reports no
-  cost before its result. Its `assistant` records carry each message's usage,
+  cost as the call ends (pi's `message_end`, hax's `turn_usage`). maki's `assistant`
+  records carry each message's tokens, and no cost. claude reports no cost before its
+  result. Its `assistant` records carry each message's usage,
   repeated in a record per content block: counted once per message ID, the input,
   cache-read and cache-write tokens of a 142-message turn matched its result
   exactly, but each message's `output_tokens` is its count when the message began
@@ -3418,7 +3535,7 @@ model in any role, and nothing that v1 builds rules one out.
    an end is done. See
    [Telling a terminal what a run is doing](#telling-a-terminal-what-a-run-is-doing).
 5. Headless permissions. On claude: what auto mode denies over a whole run, which
-   the logged denials will show. On pi and hax: whether a worker that nothing
+   the logged denials will show. On pi, hax and maki: whether a worker that nothing
    guards is acceptable, or needs a guard of kingpin's own or a sandbox.
 6. A native agent loop: only if a harness blocks a role. None does today.
 7. Whether the lead's `done` status should carry the counts the reviewer reports
@@ -3450,10 +3567,10 @@ model in any role, and nothing that v1 builds rules one out.
 - **A stop is abrupt.** It kills the command in flight, which can leave a commit or
   a rebase half done. The next prompt tells the agent to check, and nothing else
   does.
-- **pi and hax workers are unguarded**, and the Claude Code hooks that do guard a
-  claude worker can also misdirect it (see
+- **pi, hax and maki workers are unguarded**, and the Claude Code hooks that do guard
+  a claude worker can also misdirect it (see
   [What does reach a worker](#what-does-reach-a-worker)).
-- **Harness formats change.** Three JSON stream formats are versioned independently.
+- **Harness formats change.** Four JSON stream formats are versioned independently.
   The recorded-stream fixtures and the version warning catch a change, and the
   adapter is the only code to fix.
 - **Terms change.** If Anthropic's terms move, the claude adapter is the one place
@@ -3473,3 +3590,5 @@ model in any role, and nothing that v1 builds rules one out.
 - OpenAI, Sign in with ChatGPT for open-source apps:
   https://developers.openai.com/siwc/token-sharing-open-source
 - hax-mcp: https://github.com/OleksandrChekhovskyi/hax-mcp
+- maki, headless mode: https://maki.sh/docs/headless/
+- maki, folder trust: https://maki.sh/docs/folder-trust/
