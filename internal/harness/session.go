@@ -43,6 +43,13 @@ type parser interface {
 	finish(exit int, stderr string) (Result, error)
 }
 
+// ender is a parser that can end a turn that would not end by itself. The
+// channel is closed when it does: the harness is then stopped, and finish says
+// why the turn did not finish.
+type ender interface {
+	ended() <-chan struct{}
+}
+
 type session struct {
 	spec Spec
 	a    adapter
@@ -162,9 +169,15 @@ func (s *session) run(ctx context.Context, mode turnMode, prompt string, tio Tur
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 
+	var ended <-chan struct{}
+	if e, ok := p.(ender); ok {
+		ended = e.ended()
+	}
 	stopped := false
 	select {
 	case <-done: //nolint:errcheck // the exit status is read from cmd.ProcessState
+	case <-ended:
+		Stop(cmd.Process, done, s.spec.StopGrace)
 	case <-ctx.Done():
 		stopped = true
 		Stop(cmd.Process, done, s.spec.StopGrace)

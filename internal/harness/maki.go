@@ -70,7 +70,7 @@ func (makiAdapter) resumeArgs(p Profile, id string) []string {
 }
 
 func (makiAdapter) newParser(emit func(Event), _ func(string), spent float64) parser {
-	return &makiParser{emit: emitter(emit), calls: map[string]Event{}, spent: spent}
+	return &makiParser{emit: emitter(emit), calls: map[string]Event{}, spent: spent, now: time.Now, stop: make(chan struct{})}
 }
 
 // makiParser reads `maki -p --output-format stream-json`: an init record, the
@@ -89,7 +89,9 @@ func (makiAdapter) newParser(emit func(Event), _ func(string), spent float64) pa
 //     the result record says success, and only its stop_reason tells: a turn
 //     finished only on end_turn.
 //   - A failed model call is a result record of subtype error, whose text is
-//     the error, and an exit status of 0.
+//     the error, and an exit status of 0. But maki tries a call that the server
+//     or the connection failed again without limit, so the parser ends the turn
+//     when nothing else has happened for makiOutage.
 //   - A subagent's messages are in the stream, with the parent_tool_use_id of
 //     the call that started it.
 type makiParser struct {
@@ -101,6 +103,11 @@ type makiParser struct {
 	// spent is what the session had cost before the turn: a result's cost is
 	// the turn's own, subagents included.
 	spent float64
+
+	now     func() time.Time
+	failing time.Time     // when the model calls began to fail, with no other record since
+	outage  string        // why the parser ended the turn
+	stop    chan struct{} // closed when it does
 }
 
 // makiMessage is one of the model's messages, or a compaction's summary. A
@@ -110,6 +117,10 @@ type makiMessage struct {
 	called bool // it holds a tool call
 	woken  bool // a notice came before it
 }
+
+// makiOutage is how long a turn may consist of failed model calls alone before
+// the parser ends it. By then maki waits up to a minute between two tries.
+var makiOutage = 10 * time.Minute
 
 type makiResult struct {
 	Subtype      string      `json:"subtype"`
@@ -155,6 +166,9 @@ func (m *makiParser) line(b []byte) {
 	if json.Unmarshal(b, &rec) != nil {
 		return
 	}
+	if rec.Type == "assistant" || rec.Type == "user" {
+		m.failing = time.Time{}
+	}
 	switch rec.Type {
 	case "assistant":
 		var texts []string
@@ -186,10 +200,10 @@ func (m *makiParser) line(b []byte) {
 	case "system":
 		switch rec.Subtype {
 		case "api_retry":
-			// maki tries again without limit after a server or a connection
-			// error, so this line may be the only sign that a turn is stuck.
+			why := clip(oneLine(rec.Error), maxReason)
 			delay := (time.Duration(rec.RetryDelayMS) * time.Millisecond).Round(time.Second / 10)
-			m.emit.emit(KindNotice, "", fmt.Sprintf("a model call failed (%s): retry %d in %s", clip(oneLine(rec.Error), maxReason), rec.Attempt, delay))
+			m.emit.emit(KindNotice, "", fmt.Sprintf("a model call failed (%s): retry %d in %s", why, rec.Attempt, delay))
+			m.failed(why)
 		case "notice":
 			// With --background-timeout among the profile's args, a background
 			// task that ends after the model's turn wakes it, with a notice.
@@ -229,6 +243,25 @@ func (m *makiParser) toolResult(blk makiBlock) {
 		m.emit.emit(KindToolResult, call.Tool, summarizeOutput(text))
 	}
 }
+
+// failed ends the turn when, for makiOutage, all that the stream has said is
+// that model calls fail. The time runs from the first failure, and any message
+// or tool result, a subagent's too, starts it again: maki counts the tries of
+// each call, and does not say which call a record is about.
+func (m *makiParser) failed(why string) {
+	now := m.now()
+	switch {
+	case m.outage != "":
+	case m.failing.IsZero():
+		m.failing = now
+	case now.Sub(m.failing) >= makiOutage:
+		m.outage = fmt.Sprintf("model calls have only failed for %s (%s), and maki would try again without end", now.Sub(m.failing).Round(time.Second), why)
+		close(m.stop)
+	}
+}
+
+// ended is closed when the parser ends the turn (see session.run).
+func (m *makiParser) ended() <-chan struct{} { return m.stop }
 
 // reply builds the turn's reply from the model's messages. A message that
 // follows another goes on where the output limit cut that one off, so the two
@@ -288,6 +321,8 @@ func (m *makiParser) finish(exit int, stderr string) (Result, error) {
 			return Result{}, fmt.Errorf("maki: %w: %s", errSessionExists, clip(stderr, 300))
 		case strings.Contains(stderr, "✖ not found: "):
 			return Result{}, fmt.Errorf("maki: %w: %s", ErrSessionNotFound, clip(stderr, 300))
+		case m.outage != "":
+			return Result{}, m.fail(m.outage, exit, stderr)
 		}
 		return Result{}, m.fail("the stream has no result record", exit, stderr)
 	}
@@ -329,6 +364,8 @@ func (m *makiParser) unfinished(r *makiResult) string {
 			return "the stream has no assistant message"
 		}
 		return ""
+	case m.outage != "":
+		return m.outage
 	case r.StopReason == "max_tokens":
 		return "the model hit its output token limit"
 	case r.StopReason == "dropped":

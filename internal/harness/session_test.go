@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,6 +37,8 @@ func TestMain(m *testing.M) {
 // wait to be signaled.
 type fakeStep struct {
 	Fixture string `json:"fixture,omitempty"`
+	// Hold: replay the fixture up to its last record, and that one on SIGTERM.
+	Hold bool `json:"hold,omitempty"`
 	// Child: start a shell-command stand-in in a session of its own, as every
 	// harness does, write its PID to KINGPIN_FAKE_DIR/child, and wait.
 	Child bool `json:"child,omitempty"`
@@ -70,6 +73,14 @@ func fakeHarness(mode string) int {
 		var meta fixtureMeta
 		mb, _ := os.ReadFile(filepath.Join("testdata", step.Fixture+".meta.json"))
 		_ = json.Unmarshal(mb, &meta)
+		if step.Hold {
+			sigs := make(chan os.Signal, 1)
+			signal.Notify(sigs, syscall.SIGTERM)
+			last := bytes.LastIndexByte(bytes.TrimSuffix(data, []byte("\n")), '\n') + 1
+			_, _ = os.Stdout.Write(data[:last])
+			<-sigs
+			data = data[last:]
+		}
 		_, _ = os.Stdout.Write(data)
 		fmt.Fprint(os.Stderr, meta.Stderr)
 		return meta.Exit
@@ -329,6 +340,31 @@ func TestStopLeavesNoProcessBehind(t *testing.T) {
 				t.Errorf("a harness that ignores SIGTERM was killed after %v, before its grace", time.Since(t0))
 			}
 		})
+	}
+}
+
+// maki tries a failed model call again without limit. A turn that does nothing
+// else is stopped, with SIGTERM so that maki saves it, and fails with the calls'
+// error, not with the stop.
+func TestAnOutageEndsAMakiTurn(t *testing.T) {
+	was := makiOutage
+	makiOutage = 0 // the second failure in a row
+	t.Cleanup(func() { makiOutage = was })
+	newFake(t, fakeStep{Fixture: "maki-0.8.2-outage", Hold: true})
+	s := open(t, Profile{Harness: Maki}, "", false, nil)
+	// Only a turn that is not stopped runs until this.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, err := s.Turn(ctx, "p", TurnIO{})
+	var te *TurnError
+	if !errors.As(err, &te) {
+		t.Fatalf("Turn returned %v, want a *TurnError", err)
+	}
+	if !strings.Contains(te.Reason, "Server error (500)") || te.Exit != 143 {
+		t.Errorf("reason %q, exit %d; want the calls' error, and maki's exit after SIGTERM", te.Reason, te.Exit)
+	}
+	if s.Established() {
+		t.Error("a turn that did not finish established its session")
 	}
 }
 

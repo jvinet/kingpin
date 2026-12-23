@@ -240,9 +240,13 @@ adapter that treated them as the same would be wrong. All of this was measured o
 - **A failed model call is tried again without limit** when the server or the
   connection failed: 878 requests in 60 s against a server that always answered 500,
   with the wait between them set to 40 ms at most. By default the wait grows to at
-  most a minute, so a turn can hang for as long as its provider is down. The adapter
-  logs each retry as a notice, with the error, so that a person sees why nothing
-  happens, and can stop the turn.
+  most a minute, so a turn would hang for as long as its provider is down, in a run
+  that still says it is running. The adapter logs each retry as a notice, with the
+  error, and when a turn has done nothing else for 10 minutes, some 28 tries at the
+  default waits, it has kingpin stop maki, which saves the turn. The turn then fails
+  with the error, as it does under the other harnesses, and the run stops and says so.
+  Any message or tool result starts the 10 minutes again. maki itself gives up on a
+  rate limit that names no time to wait, after 5 tries (its docs).
 
 Taking over works as it does in the others (measured, in the full-screen view): maki's
 own interface opened a session that only headless turns had written, and answered from
