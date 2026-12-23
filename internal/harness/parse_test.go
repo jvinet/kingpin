@@ -172,6 +172,9 @@ func TestRecordedStreamsThatDidNotFinish(t *testing.T) {
 		{Maki, "maki-0.8.2-unknown-model", false, "result error: model 'opencode/kingpin-no-such-model' not found"},
 		{Maki, "maki-0.8.2-max-tokens", false, "output token limit"},
 		{Maki, "maki-0.8.2-dropped", false, "a maki plugin refused the prompt: That message holds an AWS key."},
+		{Maki, "maki-0.8.2-killed", false, "no result record"},
+		{Maki, "maki-0.8.2-session-locked", false, "no result record"},
+		{Maki, "maki-0.8.2-bad-plugin", false, "no result record"},
 	}
 	for _, c := range cases {
 		t.Run(c.fixture, func(t *testing.T) {
@@ -191,6 +194,9 @@ func TestRecordedStreamsThatDidNotFinish(t *testing.T) {
 			}
 			if !strings.Contains(te.Reason, c.reason) {
 				t.Errorf("reason %q does not contain %q", te.Reason, c.reason)
+			}
+			if _, meta := loadFixture(t, c.fixture); te.Exit != meta.Exit {
+				t.Errorf("the error says exit %d, the harness exited %d", te.Exit, meta.Exit)
 			}
 			if !hasEvent(events, KindError, "", c.reason) {
 				t.Errorf("no error event naming the reason: %v", events)
@@ -513,6 +519,21 @@ func TestRecordedVersionsMatchFixtures(t *testing.T) {
 			if !found[h][v] {
 				t.Errorf("RecordedVersions lists %s %s, which has no fixture", h, v)
 			}
+		}
+	}
+}
+
+// Names is what an inline profile, harness:model, is read by, and what an error
+// lists: it holds every harness that has an adapter, and no other.
+func TestNamesListsEveryHarness(t *testing.T) {
+	for _, h := range Names {
+		if err := Valid(Profile{Harness: h}); err != nil {
+			t.Errorf("Names lists %q: %v", h, err)
+		}
+	}
+	for h := range RecordedVersions {
+		if !slices.Contains(Names, h) {
+			t.Errorf("Names does not list %q, which has recorded streams", h)
 		}
 	}
 }

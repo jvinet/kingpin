@@ -111,6 +111,26 @@ func TestMakiReplyAmongSummaries(t *testing.T) {
 	}
 }
 
+// A turn finished only when each of the result's three fields says so.
+func TestMakiResultThatIsNoSuccess(t *testing.T) {
+	lines, _ := loadFixture(t, "maki-0.8.2-resume")
+	for _, c := range [][2]string{
+		{`"is_error":false`, `"is_error":true`},
+		{`"subtype":"success"`, `"subtype":"error"`},
+		{`"stop_reason":"end_turn"`, `"stop_reason":null`},
+	} {
+		p := makiAdapter{}.newParser(func(Event) {}, nil, 0)
+		n := 0
+		for _, l := range lines {
+			n += strings.Count(string(l), c[0])
+			p.line([]byte(strings.Replace(string(l), c[0], c[1], 1)))
+		}
+		if _, err := p.finish(0, ""); n != 1 || err == nil {
+			t.Errorf("%s: read as a finished turn (%d replaced)", c[1], n)
+		}
+	}
+}
+
 // A woken model's reply that is cut off is joined too: the notice sets apart only
 // the first message after it.
 func TestMakiCutReplyAfterANotice(t *testing.T) {
@@ -127,6 +147,20 @@ func TestMakiCutReplyAfterANotice(t *testing.T) {
 	res, err := p.finish(0, "")
 	if want := "The first half, The background command printed background-done."; err != nil || !strings.HasPrefix(res.Text, want) {
 		t.Errorf("reply %q, %v; want it to begin with %q", res.Text, err, want)
+	}
+}
+
+// A text block of white space is no message.
+func TestMakiBlankText(t *testing.T) {
+	lines, _ := loadFixture(t, "maki-0.8.2-text-blocks")
+	var events []Event
+	p := makiAdapter{}.newParser(func(e Event) { events = append(events, e) }, nil, 0)
+	for _, l := range lines {
+		p.line([]byte(strings.Replace(string(l), `"text":"The work is done."`, `"text":" \n"`, 1)))
+	}
+	res, err := p.finish(0, "")
+	if got, want := kinds(events), []string{KindText, KindUsage, KindDone}; err != nil || !slices.Equal(got, want) || !strings.HasPrefix(res.Text, "```json") {
+		t.Errorf("events %v, want %v; reply %q, %v", got, want, res.Text, err)
 	}
 }
 
@@ -221,6 +255,14 @@ func TestMakiErrorsAreNotTakenForASession(t *testing.T) {
 	}
 }
 
+// A turn that maki did not start says what maki said.
+func TestMakiErrorHoldsItsStderr(t *testing.T) {
+	_, _, _, err := replay(t, Maki, "maki-0.8.2-session-locked")
+	if err == nil || !strings.Contains(err.Error(), "is open in another maki process") {
+		t.Errorf("error %v", err)
+	}
+}
+
 // A result that says success with no message before it is not a finished turn:
 // the stream is then not the one this parser knows.
 func TestMakiResultWithNoMessage(t *testing.T) {
@@ -246,6 +288,10 @@ func TestMakiUsage(t *testing.T) {
 	want := Usage{InputTokens: 5367, OutputTokens: 283, CacheReadTokens: 17664, CostUSD: 0.0008222736}
 	if res.Usage != want {
 		t.Errorf("usage %+v, want %+v", res.Usage, want)
+	}
+	// A turn that did not finish cost what it cost.
+	if res, _, _, err := replay(t, Maki, "maki-0.8.2-max-tokens"); err == nil || res.Usage.OutputTokens != 40 {
+		t.Errorf("a reply that was cut off: usage %+v, %v", res.Usage, err)
 	}
 }
 
@@ -311,6 +357,11 @@ func TestMakiScript(t *testing.T) {
 	if e.Kind != KindToolCall || e.Tool != "code_execution" || e.Lang != "python" ||
 		!strings.HasPrefix(e.Text, first+" lines = ") || !strings.HasPrefix(e.Input, first+"\nlines = ") {
 		t.Errorf("kind %q, tool %q, lang %q\ntext  %q\ninput %q", e.Kind, e.Tool, e.Lang, e.Text, e.Input)
+	}
+	// Another tool's code may be in any language.
+	other := makiCall(makiBlock{Name: "db__run", Input: map[string]any{"code": "select 1"}})
+	if other.Lang != "" || other.Text != `{"code":"select 1"}` {
+		t.Errorf("another tool's code: lang %q, text %q", other.Lang, other.Text)
 	}
 }
 

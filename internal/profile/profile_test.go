@@ -69,6 +69,16 @@ func TestLoadAndBind(t *testing.T) {
 	}
 }
 
+// An inline profile names any harness kingpin has.
+func TestResolveInline(t *testing.T) {
+	for _, h := range []string{"claude", "pi", "hax", "maki"} {
+		b, err := (&Config{}).Resolve(h + ":opencode/m")
+		if err != nil || b.Profile.Harness != h || b.Profile.Model != "opencode/m" {
+			t.Errorf("%s:opencode/m read as %+v, %v", h, b, err)
+		}
+	}
+}
+
 func TestLoadRejects(t *testing.T) {
 	for name, body := range map[string]string{
 		"unknown key":           "rolez:\n  lead: x\n",
