@@ -186,9 +186,10 @@ interface, which taking over needs.
 [maki](https://maki.sh) was added on 2026-12-23. It is a single binary, whose
 headless turns peaked at 90 MB of resident memory (measured, 3 turns). It reaches
 other providers' models with their own keys and sign-ins, and Anthropic's with an API
-key or through Bedrock. It has no sign-in for a Claude plan, so
-[those models](#claude-plan-models-run-only-in-the-unmodified-claude-binary) still
-run only in `claude`.
+key or through Bedrock: `maki auth login anthropic` asks for a key, not for a plan's
+sign-in. kingpin does not check how a maki or a pi is signed in, so that
+[a Claude plan's models](#claude-plan-models-run-only-in-the-unmodified-claude-binary)
+run only in `claude` rests on the person who writes the profile.
 
 Its flags and its stream are modeled on Claude Code's, but the two differ where an
 adapter that treated them as the same would be wrong. All of this was measured on
@@ -200,8 +201,9 @@ adapter that treated them as the same would be wrong. All of this was measured o
   thinking level can be set for every maki session, headless ones included, with
   `always_thinking` in `~/.config/maki/init.lua`.
 - **A model names its provider**, as in `opencode/deepseek-v4.1-flash`, and kingpin
-  refuses one that does not. A profile with no model runs on the one that was last
-  picked in maki's own interface, so it can change between two runs.
+  refuses one that does not. A profile with no model runs on the one that maki used
+  last, so it can change between two runs. When there is none, maki takes the
+  `default_model` of its own config, and then any model it has a key for (its help).
 - **The `result` record's text is not the reply.** It runs the model's messages
   together, with nothing between them: what it said before each tool call too, and even
   the half of a message that was lost with its connection and sent again. So the adapter
@@ -295,10 +297,17 @@ part of it works against a run:
 - **maki loads the project's `.maki` directory:** its plugins, its MCP servers, its
   allow rules and its `.env`. maki leaves these out until a person has said to trust
   the checkout, and a linked worktree counts as a checkout of its own (its docs), so
-  in a run they would never load. The adapter therefore passes `--trust`, which
+  in a run they would not load. The adapter therefore passes `--trust`, which
   records nothing, as it passes pi's `--approve`. Code that the branch has there then
   runs as each turn starts, a reviewer's too, as a project's Claude Code hooks do
-  under claude. maki also offers its model the skills in `.claude/skills` and
+  under claude, and `kingpin review` can be given another person's branch. The
+  alternative is maki's trust policy, a `trust = { paths = {…} }` in the person's own
+  `~/.config/maki/init.lua`, which loads `.maki` in the folders it names, without the
+  flag and headless too (measured). With it a person would decide per folder, but
+  whoever has none would have the project's configuration left out, with no more than
+  a line in the turn's `stderr.log`. A `.maki/init.lua` that does not load fails
+  every maki turn under `--trust`, with its error in the run's stop.
+- **maki's skills:** it offers its model the ones in `.claude/skills` and
   `~/.claude/skills` (its docs), which the fixed part of the prompt covers.
 - **maki's memory is left out.** maki tells its model to save what it learns with a
   `memory` tool, keeps the notes by directory, and names their tags to every new

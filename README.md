@@ -253,7 +253,7 @@ flags:
 - `harness`: `claude`, `pi`, `hax`, or `maki`. Required.
 - `model`: model ID in the harness's syntax (e.g. `opus` for `claude`,
   `opencode/deepseek-v4-pro` for `pi` or `maki`). Omit for the harness's default,
-  which for `maki` is the model last picked in its own interface.
+  which for `maki` is the model it used last.
 - `effort`: for `claude`, `low`, `medium`, `high`, `xhigh`, or `max`; for `pi`,
   its thinking level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or
   `max`); for `hax`, any level `hax` accepts. Omit for the harness's default. A
@@ -265,7 +265,8 @@ flags:
 
 `pi`, `hax`, and `maki` workers run the commands their model asks for without
 asking you. The deny rules in `maki`'s `permissions.toml` still apply. A `maki`
-worker works without `maki`'s `memory` tool, so that no role reads another's
+worker also loads the branch's `.maki` directory, whose plugins run as each turn
+starts, and works without `maki`'s `memory` tool, so that no role reads another's
 notes.
 
 ### Roles
