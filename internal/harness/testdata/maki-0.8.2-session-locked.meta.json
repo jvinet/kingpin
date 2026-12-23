@@ -1,0 +1,4 @@
+{
+ "exit": 1,
+ "stderr": "\n\u001b[1;31m✖ session EAurrJSJvX31iW2CAnMb5n is open in another maki process\n  --fork-session  work on a copy of it\n  or drop -c/-r to start a new session here\u001b[0m\n\n"
+}

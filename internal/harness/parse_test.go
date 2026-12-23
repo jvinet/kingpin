@@ -517,6 +517,33 @@ func TestRecordedVersionsMatchFixtures(t *testing.T) {
 	}
 }
 
+// A turn is missing from a maki session when maki was killed at once or never
+// started it. A turn that ended, however it did, was saved.
+func TestUnsaved(t *testing.T) {
+	for _, c := range []struct {
+		harness, fixture string
+		want             bool
+	}{
+		{Maki, "maki-0.8.2-killed", true},
+		{Maki, "maki-0.8.2-session-locked", true},
+		{Maki, "maki-0.8.2-bad-plugin", true},
+		{Maki, "maki-0.8.2-stopped", false},
+		{Maki, "maki-0.8.2-error-429", false},
+		{Maki, "maki-0.8.2-turn", false},
+		{Claude, "claude-2.1.337-stopped", false}, // it has no result record either
+		{Pi, "pi-1.8.0-stopped", false},
+		{Hax, "hax-0.7.0-stopped", false},
+	} {
+		stream, err := os.ReadFile(filepath.Join("testdata", c.fixture+".jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := Unsaved(c.harness, stream); got != c.want {
+			t.Errorf("%s: unsaved %v, want %v", c.fixture, got, c.want)
+		}
+	}
+}
+
 func TestParseVersion(t *testing.T) {
 	for in, want := range map[string]string{
 		"2.1.337 (Claude Code)\n":  "2.1.337",

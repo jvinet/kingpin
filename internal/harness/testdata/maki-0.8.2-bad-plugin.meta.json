@@ -1,0 +1,4 @@
+{
+ "exit": 1,
+ "stderr": "\n\u001b[1;31m✖ load init.lua files\u001b[0m\n\u001b[2m├─\u001b[0m \u001b[31mlua error in project/init.lua: runtime error: require 'team_rules': module not found\nstack traceback:\n\t[C]: in ?\n\t__mlua_async_poll:5: in function <__mlua_async_poll:3>\n\t[string \"project/init.lua\"]:1: in function <[string \"project/init.lua\"]:1>\n\u001b[0m\n\u001b[2m└─\u001b[0m \u001b[31mruntime error: require 'team_rules': module not found\nstack traceback:\n\t[C]: in ?\n\t__mlua_async_poll:5: in function <__mlua_async_poll:3>\n\t[string \"project/init.lua\"]:1: in function <[string \"project/init.lua\"]:1>\n\u001b[0m\n\n"
+}

@@ -847,9 +847,11 @@ start.
 maki saves a turn to its session as the turn ends, also when it is stopped or its
 model call fails. A maki killed at once, by the kernel for want of memory or with the
 machine, saves nothing of it (measured with SIGKILL, and in its docs). What the turn
-did in the worktree is still there, but its prompt is gone from the session. When a
-session has no finished turn, the next prompt repeats the lost one whole. Otherwise it
-says only what the turn was for, and the agent may have to be told the rest.
+did in the worktree is still there, but its prompt is gone from the session, with the
+answers or the findings that it carried. The same goes for a turn that maki never
+started, because another maki has the session open or a plugin does not load. Such a
+turn's stream has no `result` record, and the prompt that goes on from it repeats the
+lost one whole, as it does under every harness for a session with no finished turn.
 
 ### Restarting a run
 

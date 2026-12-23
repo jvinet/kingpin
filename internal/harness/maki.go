@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -381,4 +382,20 @@ func (m *makiParser) unfinished(r *makiResult) string {
 func (m *makiParser) fail(reason string, exit int, stderr string) error {
 	m.emit.emit(KindError, "", reason)
 	return &TurnError{Harness: Maki, Reason: reason, Exit: exit, Stderr: clip(stderr, 600)}
+}
+
+// makiSaved reports whether maki saved the turn whose stream this is to its
+// session. It saves a turn as the turn ends, however it ends, and then writes
+// the result record. A maki that was killed at once, or that never started the
+// turn, writes none.
+func makiSaved(stream []byte) bool {
+	for line := range bytes.Lines(stream) {
+		var rec struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(line, &rec) == nil && rec.Type == "result" {
+			return true
+		}
+	}
+	return false
 }

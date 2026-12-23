@@ -273,4 +273,12 @@ func Valid(p Profile) error {
 	return fmt.Errorf("unknown harness %q (want one of %v)", p.Harness, Names)
 }
 
+// Unsaved reports whether a turn that did not finish may be missing from its
+// session, by the turn's stream (TurnIO.Stream), so that the session's next
+// prompt has to repeat the turn's. Only maki is known to save a turn as it ends,
+// and not as it goes.
+func Unsaved(harness string, stream []byte) bool {
+	return harness == Maki && !makiSaved(stream)
+}
+
 func oneOf(v string, allowed []string) bool { return slices.Contains(allowed, v) }

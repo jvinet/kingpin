@@ -1002,6 +1002,54 @@ func TestSteerStopsTheRunningTurn(t *testing.T) {
 	})
 }
 
+// A stopped turn of a session that has finished turns is in the session, so its
+// prompt does not go again: except under maki, which saves a turn as it ends,
+// when the turn's stream shows no end.
+func TestALostTurnsPromptGoesAgain(t *testing.T) {
+	const saved = `{"type":"result","subtype":"error"}` + "\n"
+	for _, c := range []struct {
+		name, harness, stream string
+		again                 bool
+	}{
+		{"maki, killed", harness.Maki, `{"type":"system","subtype":"init"}` + "\n", true},
+		{"maki, never started", harness.Maki, "", true},
+		{"maki, saved", harness.Maki, saved, false},
+		{"claude, which writes no result when it is stopped", harness.Claude, "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.gh.checksFor = passing
+				w.stream = c.stream
+				turns := 0
+				w.agent.override = func(role, prompt string) (string, bool, bool) {
+					if role == profile.Lead {
+						turns++
+					}
+					return "", role == profile.Lead && turns == 2, role == profile.Lead && turns == 2
+				}
+				d := w.newRun(func(st *run.State) { st.Bindings.Lead.Profile.Harness = c.harness })
+				done := make(chan *run.State)
+				go func() { done <- mustLoop(t, w, d) }()
+				synctest.Wait()
+				if err := d.Post(run.Message{Kind: run.MsgSteer, To: profile.Lead, Text: "use the v2 API"}); err != nil {
+					t.Fatal(err)
+				}
+				if st := <-done; st.Status != run.Ended {
+					t.Fatalf("%s: %s", st.Status, st.Reason)
+				}
+				lost, next := w.prompts["lead"][1], w.prompts["lead"][2]
+				if !strings.HasPrefix(next, "## A message from a person\n\nuse the v2 API") {
+					t.Fatalf("the continued turn's prompt:\n%s", next)
+				}
+				if got := strings.HasSuffix(next, "\n\n"+lost); got != c.again {
+					t.Errorf("the stopped turn's prompt went again: %v, want %v\n%s", got, c.again, next)
+				}
+			})
+		})
+	}
+}
+
 // A message for a role with no turn running waits, and goes at the top of
 // that role's next prompt.
 func TestSteerWaitsForTheNextTurn(t *testing.T) {

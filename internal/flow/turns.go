@@ -154,10 +154,10 @@ func (l *Loop) runTurns(ctx context.Context, role, purpose, prompt string, corre
 }
 
 // withLostPrompt adds the whole prompt of a stopped or cut-off turn to its
-// continuation when no turn of the role's session has finished: the harness
-// may then hold nothing of it.
+// continuation when the harness may hold nothing of it: no turn of the role's
+// session has finished, or the turn's stream says that it was not saved.
 func (l *Loop) withLostPrompt(role string, n int, prompt string) (string, bool) {
-	if l.established(role) {
+	if l.established(role) && !l.unsaved(role, n) {
 		return prompt, false
 	}
 	b, err := os.ReadFile(filepath.Join(l.Dir.TurnDir(n), "prompt.md"))
@@ -165,6 +165,13 @@ func (l *Loop) withLostPrompt(role string, n int, prompt string) (string, bool) 
 		return prompt, false
 	}
 	return prompt + "\n\n" + string(b), true
+}
+
+// unsaved reports whether turn n, which did not finish, may be missing from the
+// role's session. A turn with no stream to read counts as one that never ran.
+func (l *Loop) unsaved(role string, n int) bool {
+	stream, _ := os.ReadFile(filepath.Join(l.Dir.TurnDir(n), "stream.jsonl"))
+	return harness.Unsaved(l.st.Bindings.Of(role).Profile.Harness, stream)
 }
 
 // baseTip returns the commit the base branch is at, for a local run's guard
