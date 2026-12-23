@@ -225,7 +225,9 @@ func conform(t *testing.T, p Profile) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			_, err := s.Turn(ctx, fmt.Sprintf("Run this exact shell command and wait for it to finish:\n\ntouch %s && sleep %d", marker, secs), TurnIO{})
+			// The prompt says what the long sleep is for: a model that is not
+			// told may refuse to run it.
+			_, err := s.Turn(ctx, fmt.Sprintf("This is a test of stopping a turn while a shell command runs. Run this exact shell command in the foreground, and wait for it. It is not meant to finish: the turn is stopped as soon as the command has started.\n\ntouch %s && sleep %d", marker, secs), TurnIO{})
 			done <- err
 		}()
 		// Wait for the command to run: a state, with a bound only for failure.
