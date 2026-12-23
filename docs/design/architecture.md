@@ -210,8 +210,31 @@ adapter that treated them as the same would be wrong. All of this was measured o
   comes in a record of its own, and the adapter joins the two. A reply that has its
   status is finished. When a plugin's stop hook then keeps the turn going, which the
   stream does not say, what the model writes next is a new reply.
-- **Success does not mean finished.** After 3 such continuations maki gives up on a
-  message that is still cut off, and its `result` record says `success`, with a
+- **A compaction's summary looks like a message of the model's.** When a session fills
+  80% of the model's window (by default), maki has the model sum it up and goes on from
+  the summary, at the start of a turn or in the middle of one. The summary is an
+  `assistant` record that nothing marks, with `--include-partial-messages` and in
+  maki's mode for the Claude Code SDK too. Joined to the reply, it would reach the
+  sidekick inside a brief, or the pull request inside a review, with a valid status at
+  its end. Only the result's `num_turns` tells: it does not count a summary, nor the
+  first try at one that came back empty or cut off, for which maki asks again. So the
+  adapter knows how many of the messages are summaries, but not which.
+  - A summary calls no tool, and the model writes after it. When every message like that
+    is a summary, the reply is what the model wrote last. That is so in nearly every
+    turn: such a message is otherwise one that was cut off, or one that a stop hook or
+    a background task followed.
+  - When the turn has one of those too, the adapter cannot tell the summary from, say,
+    the first half of the reply. It returns an empty reply, and the loop, which
+    finds no status in it, has the model write the reply again, whole. The last message
+    alone would not do: it can be the second half of a brief, with a valid status.
+
+  In both cases a notice says that maki compacted the session, because the log shows the
+  summary among the role's own words. The size of the requests does not tell where a
+  summary is: when a first prompt alone fills the window, the request for the summary is
+  the smaller one. `MAKI_DISABLE_AUTOCOMPACT=1` turns compaction off, but a session that
+  outgrows the window then fails, where it would have gone on.
+- **Success does not mean finished.** maki asks for the rest of a message 3 times. When
+  it is still cut off then, maki gives up, and its `result` record says `success`, with a
   `stop_reason` of `max_tokens`. A failed model call is a `result` record that says
   `error`, with the error as its text, and an exit status of 0.
 - **A failed model call is tried again without limit** when the server or the
@@ -395,7 +418,7 @@ type Session interface {
 }
 
 type Result struct {
-	Text           string  // the final assistant message; the status is the JSON block that ends it
+	Text           string  // the final assistant message; the status is the JSON block that ends it; empty when the stream does not say what it is
 	Usage          Usage   // what this turn cost: the turn's own figures, never the session's
 	SessionCostUSD float64 // what the session has cost so far, this turn included
 }

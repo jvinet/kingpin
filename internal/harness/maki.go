@@ -74,7 +74,10 @@ func (makiAdapter) newParser(emit func(Event), _ func(string), spent float64) pa
 //   - The result record's text is not the final message. It runs the model's
 //     messages together, with nothing between them, down to the half of one
 //     that was lost with its connection. So the parser builds the reply from
-//     the assistant records (wrote).
+//     the assistant records (reply).
+//   - When maki compacts the session, the summary is an assistant record like
+//     any other, in the result's text too. Only the result's num_turns tells:
+//     it does not count a summary.
 //   - A reply that reaches the output limit goes on in a new assistant record,
 //     up to max_continuation_turns times. When it is still cut off after that,
 //     the result record says success, and only its stop_reason tells: a turn
@@ -87,18 +90,26 @@ type makiParser struct {
 	emit   emitter
 	calls  map[string]Event // tool_use id -> the call's event
 	result *makiResult
-	reply  string // see wrote
-	fresh  bool   // what the model writes next is another reply
-	spoke  bool   // the model has sent a message
+	said   []makiMessage
+	woken  bool // a notice came after the last message
 	// spent is what the session had cost before the turn: a result's cost is
 	// the turn's own, subagents included.
 	spent float64
+}
+
+// makiMessage is one of the model's messages, or a compaction's summary. A
+// subagent's are left out.
+type makiMessage struct {
+	text   string
+	called bool // it holds a tool call
+	woken  bool // a notice came before it
 }
 
 type makiResult struct {
 	Subtype      string      `json:"subtype"`
 	IsError      bool        `json:"is_error"`
 	Result       string      `json:"result"`
+	NumTurns     int         `json:"num_turns"`   // the model's messages, without the summaries
 	StopReason   string      `json:"stop_reason"` // null after an error
 	TotalCostUSD float64     `json:"total_cost_usd"`
 	Usage        claudeUsage `json:"usage"` // the same fields as claude's
@@ -157,7 +168,8 @@ func (m *makiParser) line(b []byte) {
 			}
 		}
 		if rec.Parent == "" {
-			m.wrote(strings.Join(texts, "\n"), called)
+			m.said = append(m.said, makiMessage{text: strings.Join(texts, "\n"), called: called, woken: m.woken})
+			m.woken = false
 		}
 	case "user":
 		for _, blk := range rec.Message.Content {
@@ -175,7 +187,7 @@ func (m *makiParser) line(b []byte) {
 		case "notice":
 			// With --background-timeout among the profile's args, a background
 			// task that ends after the model's turn wakes it, with a notice.
-			m.fresh = true
+			m.woken = true
 			m.emit.emit(KindNotice, "", clip(oneLine(rec.Text), maxReason))
 		}
 	case "result":
@@ -212,9 +224,9 @@ func (m *makiParser) toolResult(blk makiBlock) {
 	}
 }
 
-// wrote takes the text of one of the model's messages into the reply. A message
-// that follows another goes on where the output limit cut that one off, so the
-// two are joined as they came, but not:
+// reply builds the turn's reply from the model's messages. A message that
+// follows another goes on where the output limit cut that one off, so the two
+// are joined as they came, but not:
 //
 //   - after a tool call. The text beside the call says what the model is about
 //     to do, and is in no reply;
@@ -223,21 +235,40 @@ func (m *makiParser) toolResult(blk makiBlock) {
 //     on, and no record says so.
 //
 // A model that writes nothing more leaves the reply as it is.
-func (m *makiParser) wrote(text string, called bool) {
-	m.spoke = true
-	switch {
-	case called:
-		m.fresh = true
-		return
-	case text == "":
-		return
-	case m.fresh:
-		m.reply = text
-	default:
-		m.reply += text
+//
+// A compaction's summary looks like a message that was cut off, so summaries,
+// how many of the messages are one, decides whether to join. A summary calls no
+// tool, and the model always writes after it. When every message that could be
+// a summary is one, the reply is what the model wrote last. When only some are,
+// the stream does not say which, and ok is false: a reply with a summary in it,
+// or without its first half, would still have a valid status.
+func (m *makiParser) reply(summaries int) (text string, ok bool) {
+	var parts []string // the reply's messages
+	others := 0        // the messages outside it that could be a summary
+	fresh := false     // what the model writes next is another reply
+	for _, s := range m.said {
+		fresh = fresh || s.woken || s.called
+		switch {
+		case s.called:
+			continue
+		case s.text == "":
+			others++
+			continue
+		case fresh:
+			others += len(parts)
+			parts = nil
+		}
+		parts = append(parts, s.text)
+		_, err := status.Parse(strings.Join(parts, ""))
+		fresh = err == nil
 	}
-	_, err := status.Parse(m.reply)
-	m.fresh = err == nil
+	switch last := len(parts) - 1; {
+	case summaries <= 0 || last < 1:
+		return strings.Join(parts, ""), true
+	case summaries >= others+last:
+		return parts[last], true
+	}
+	return "", false
 }
 
 func (m *makiParser) finish(exit int, stderr string) (Result, error) {
@@ -254,6 +285,19 @@ func (m *makiParser) finish(exit int, stderr string) (Result, error) {
 		}
 		return Result{}, m.fail("the stream has no result record", exit, stderr)
 	}
+	reason := m.unfinished(r)
+	var text string
+	if reason == "" {
+		var ok bool
+		summaries := len(m.said) - r.NumTurns
+		text, ok = m.reply(summaries)
+		switch {
+		case !ok:
+			m.emit.emit(KindNotice, "", "maki compacted the session during this reply, and its stream does not say which of the last texts is the summary: the reply is left empty, to be written again")
+		case summaries > 0:
+			m.emit.emit(KindNotice, "", "maki compacted the session during this turn: the summary is among the texts above, and is not part of the reply")
+		}
+	}
 	usage := Usage{
 		InputTokens:      r.Usage.InputTokens,
 		OutputTokens:     r.Usage.OutputTokens,
@@ -262,28 +306,33 @@ func (m *makiParser) finish(exit int, stderr string) (Result, error) {
 		CostUSD:          r.TotalCostUSD,
 	}
 	m.emit.usage(usage)
-	res := Result{Text: m.reply, Usage: usage, SessionCostUSD: m.spent + usage.CostUSD}
-	reason := ""
-	switch {
-	case r.StopReason == "max_tokens":
-		reason = "the model hit its output token limit"
-	case r.StopReason == "dropped":
-		reason = "a maki plugin refused the prompt: " + clip(r.Result, 400)
-	case r.StopReason != "" && r.StopReason != "end_turn":
-		reason = fmt.Sprintf("the turn stopped on %q", r.StopReason)
-	case r.IsError || r.Subtype != "success" || r.StopReason == "":
-		reason = "result " + r.Subtype
-		if r.Result != "" {
-			reason += ": " + clip(r.Result, 400)
-		}
-	case !m.spoke:
-		reason = "the stream has no assistant message"
-	}
+	res := Result{Text: text, Usage: usage, SessionCostUSD: m.spent + usage.CostUSD}
 	if reason != "" {
 		return res, m.fail(reason, exit, stderr)
 	}
 	m.emit.emit(KindDone, "", "")
 	return res, nil
+}
+
+// unfinished says why the turn did not finish, by its result record, or "" when
+// it did.
+func (m *makiParser) unfinished(r *makiResult) string {
+	switch {
+	case r.StopReason == "end_turn" && r.Subtype == "success" && !r.IsError:
+		if len(m.said) == 0 {
+			return "the stream has no assistant message"
+		}
+		return ""
+	case r.StopReason == "max_tokens":
+		return "the model hit its output token limit"
+	case r.StopReason == "dropped":
+		return "a maki plugin refused the prompt: " + clip(r.Result, 400)
+	case r.StopReason != "" && r.StopReason != "end_turn":
+		return fmt.Sprintf("the turn stopped on %q", r.StopReason)
+	case r.Result != "":
+		return "result " + r.Subtype + ": " + clip(r.Result, 400)
+	}
+	return "result " + r.Subtype
 }
 
 func (m *makiParser) fail(reason string, exit int, stderr string) error {

@@ -36,7 +36,8 @@ before changing anything.
   - maki: the closing `result` record says success, and its `stop_reason` is
     `end_turn` (a reply cut off at the output limit says success too). That
     record's text is not the reply: the parser builds it from the assistant
-    records.
+    records, some of which can be a compaction's summary. Only `num_turns`,
+    which does not count a summary, tells.
 - A stopped turn leaves no process behind. Each harness runs its shell commands
   in a session of its own, so a signal to the harness's process group does not
   reach them: `Stop` lists the descendants first, sends the harness SIGTERM,
@@ -52,12 +53,12 @@ before changing anything.
    in `<harness>-<version>-<case>.meta.json` (`{"exit": 0, "stderr": ""}`).
    Record at least the cases the current version has: a turn, a resume, a
    stopped turn and an unknown session, plus any case that version handles
-   differently. Keep the bytes as they came: pre-commit's whitespace hooks
-   skip `testdata/` on purpose. For a case that no provider gives on demand,
-   such as a rate limit or a reply cut off at the output limit, run the real
-   harness against a local server that answers in the model's place, as
-   `maki-0.8.2-cut-reply` was: an OpenAI-compatible one on 127.0.0.1, added as
-   a provider in the harness's own config.
+   differently, such as a session that is compacted. Keep the bytes as they
+   came: pre-commit's whitespace hooks skip `testdata/` on purpose. For a case
+   that no provider gives on demand, such as a rate limit or a reply cut off at
+   the output limit, run the real harness against a local server that answers in
+   the model's place, as `maki-0.8.2-cut-reply` was: an OpenAI-compatible one on
+   127.0.0.1, added as a provider in the harness's own config.
 2. Add the version to `RecordedVersions` in `version.go`.
    `TestRecordedVersionsMatchFixtures` fails until the list and the files agree.
 3. Run `go test ./internal/harness/`, then the conformance suite against the

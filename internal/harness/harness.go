@@ -109,8 +109,11 @@ type EventSink func(Event)
 
 // Result is a finished turn.
 type Result struct {
-	Text  string // the final assistant message; the status is the JSON block that ends it
-	Usage Usage  // what this turn cost
+	// Text is the final assistant message; the status is the JSON block that
+	// ends it. It is empty when the stream does not say what the reply is, and
+	// the caller, which finds no status, has it written again.
+	Text  string
+	Usage Usage // what this turn cost
 	// SessionCostUSD is what the session has cost so far, this turn included.
 	// The caller keeps it and passes it back as the next turn's
 	// Spec.SessionCostUSD.

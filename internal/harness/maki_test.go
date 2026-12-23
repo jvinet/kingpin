@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,7 +13,10 @@ import (
 // The result record's text runs the model's messages together, so the reply is
 // built from the assistant records.
 func TestMakiReply(t *testing.T) {
-	const done = "```json\n{\"status\": \"done\"}\n```"
+	const (
+		done  = "```json\n{\"status\": \"done\"}\n```"
+		brief = "Add the parser and its tests.\n\n```json\n{\"status\": \"delegate\", \"pieces\": [1]}\n```"
+	)
 	for _, c := range []struct{ name, fixture, want string }{
 		{"a reply cut at the output limit is whole, and what came before a tool call is left out", "maki-0.8.2-cut-reply", "It printedone.\n\n" + done},
 		{"so is a message that was cut before a tool call", "maki-0.8.2-cut-then-call", "It printed one.\n\n" + done},
@@ -21,6 +25,9 @@ func TestMakiReply(t *testing.T) {
 		{"a woken model that says nothing leaves its reply standing", "maki-0.8.2-wake-call-silence", "The command runs in the background.\n\n" + done},
 		{"a reply after a stop hook replaces the one before it", "maki-0.8.2-stop-hook", "Checked: all of it is done.\n\n" + done},
 		{"two blocks of one message are apart", "maki-0.8.2-text-blocks", "The work is done.\n" + done},
+		{"a compaction's summary is left out", "maki-0.8.2-compacted", brief},
+		{"so is one that maki asked for twice", "maki-0.8.2-compacted-retry", brief},
+		{"so is the second of two", "maki-0.8.2-compacted-twice", brief},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			res, _, _, err := replay(t, Maki, c.fixture)
@@ -30,10 +37,95 @@ func TestMakiReply(t *testing.T) {
 			if res.Text != c.want {
 				t.Errorf("reply %q\nwant  %q", res.Text, c.want)
 			}
-			if r, err := status.Parse(res.Text); err != nil || r.Name != "done" {
-				t.Errorf("the reply's status: %q, %v", r.Name, err)
+			if _, err := status.Parse(res.Text); err != nil {
+				t.Errorf("the reply's status: %v", err)
 			}
 		})
+	}
+}
+
+// A reply that was cut off after a compaction: the stream does not say whether
+// the first or the second of three texts is the summary. A guess could drop half
+// of a brief and keep a valid status, so there is no reply, and the loop has it
+// written again.
+func TestMakiCompactionBeforeACutReply(t *testing.T) {
+	res, events, _, err := replay(t, Maki, "maki-0.8.2-compacted-cut")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := status.Parse(res.Text); res.Text != "" || err == nil {
+		t.Errorf("reply %q, want none, which has no status (%v)", res.Text, err)
+	}
+	if !hasEvent(events, KindNotice, "", "does not say which") {
+		t.Errorf("no notice says why the reply is empty: %v", kinds(events))
+	}
+}
+
+// The log shows a summary as the role's own words, so a notice says that maki
+// compacted the session, and only then.
+func TestMakiSaysThatItCompacted(t *testing.T) {
+	names, err := filepath.Glob("testdata/maki-*.jsonl")
+	if err != nil || len(names) == 0 {
+		t.Fatalf("%d fixtures, %v", len(names), err)
+	}
+	for _, name := range names {
+		name = strings.TrimSuffix(filepath.Base(name), ".jsonl")
+		_, events, _, _ := replay(t, Maki, name)
+		if got, want := hasEvent(events, KindNotice, "", "compacted"), strings.Contains(name, "compacted"); got != want {
+			t.Errorf("%s: a notice of a compaction: %v, want %v", name, got, want)
+		}
+	}
+}
+
+// Which of the messages the reply is, by how many of them are summaries. "S" is
+// a summary, a call has a "!", and "" is a message with no text.
+func TestMakiReplyAmongSummaries(t *testing.T) {
+	const end = "end\n```json\n{\"status\": \"done\"}\n```"
+	for _, c := range []struct {
+		name      string
+		said      []string
+		summaries int
+		want      string // "" for none
+	}{
+		{"no summary: cut twice", []string{"a", "b", end}, 0, "ab" + end},
+		{"more messages counted than seen", []string{"a", end}, -1, "a" + end},
+		{"each text before the last is a summary", []string{"S", "S", end}, 2, end},
+		{"one of two is", []string{"a", "S", end}, 1, ""},
+		{"an empty first try at the summary", []string{"", "S", end}, 2, end},
+		{"an empty message that may be the summary", []string{"", "a", end}, 1, ""},
+		{"a text before a call that may be the summary", []string{"a", "look!", "b", end}, 1, ""},
+		{"it is, and so is the last but one", []string{"S", "look!", "S", end}, 2, end},
+		{"a call is no summary", []string{"look!", "S", end}, 1, end},
+		{"nothing to join: whatever the summary was", []string{"a", "S", "look!", end}, 1, end},
+		{"a reply before a stop hook may be the summary", []string{end, "a", end}, 1, ""},
+	} {
+		m := &makiParser{}
+		for _, s := range c.said {
+			text, called := strings.CutSuffix(s, "!")
+			m.said = append(m.said, makiMessage{text: text, called: called})
+		}
+		if got, ok := m.reply(c.summaries); got != c.want || ok != (c.want != "") {
+			t.Errorf("%s: reply %q, %v; want %q", c.name, got, ok, c.want)
+		}
+	}
+}
+
+// A woken model's reply that is cut off is joined too: the notice sets apart only
+// the first message after it.
+func TestMakiCutReplyAfterANotice(t *testing.T) {
+	lines, _ := loadFixture(t, "maki-0.8.2-background")
+	const reply = `"text":"The background command printed background-done.`
+	p := makiAdapter{}.newParser(func(Event) {}, nil, 0)
+	for _, l := range lines {
+		if s := string(l); strings.Contains(s, `"assistant"`) && strings.Contains(s, reply) {
+			first, _, _ := strings.Cut(s, reply)
+			p.line([]byte(first + `"text":"The first half, "}]}}`))
+		}
+		p.line([]byte(strings.Replace(string(l), `"num_turns":3`, `"num_turns":4`, 1)))
+	}
+	res, err := p.finish(0, "")
+	if want := "The first half, The background command printed background-done."; err != nil || !strings.HasPrefix(res.Text, want) {
+		t.Errorf("reply %q, %v; want it to begin with %q", res.Text, err, want)
 	}
 }
 
