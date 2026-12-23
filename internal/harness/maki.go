@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -149,6 +150,14 @@ type makiBlock struct {
 	Content   json.RawMessage `json:"content"`
 	IsError   bool            `json:"is_error"`
 }
+
+// What maki says when it does not start a turn: a line of its own on stderr. An
+// error of a plugin can hold the same words, so the line is matched whole. maki
+// writes an unknown session's ID in its own form, base58.
+var (
+	makiSessionExists  = regexp.MustCompile(`(?m)^✖ --session-id names a session that already exists: `)
+	makiUnknownSession = regexp.MustCompile(`(?m)^✖ not found: [1-9A-HJ-NP-Za-km-z]+$`)
+)
 
 // How a denied call's result opens, and the advice to the model that ends it.
 const (
@@ -320,13 +329,13 @@ func (m *makiParser) reply(summaries int) (text string, ok bool) {
 func (m *makiParser) finish(exit int, stderr string) (Result, error) {
 	// maki colors its errors whether or not a terminal reads them, and
 	// $NO_COLOR does not stop it.
-	stderr = ansi.Strip(stderr)
+	stderr = strings.TrimSpace(ansi.Strip(stderr))
 	r := m.result
 	if r == nil {
 		switch {
-		case strings.Contains(stderr, "names a session that already exists"):
+		case makiSessionExists.MatchString(stderr):
 			return Result{}, fmt.Errorf("maki: %w: %s", errSessionExists, clip(stderr, 300))
-		case strings.Contains(stderr, "✖ not found: "):
+		case makiUnknownSession.MatchString(stderr):
 			return Result{}, fmt.Errorf("maki: %w: %s", ErrSessionNotFound, clip(stderr, 300))
 		case m.outage != "":
 			return Result{}, m.fail(m.outage, exit, stderr)

@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -203,6 +204,20 @@ func TestMakiFinishesDespiteAnOutage(t *testing.T) {
 	}
 	if res, err := p.finish(0, ""); err != nil || !strings.Contains(res.Text, "probe-ok") {
 		t.Errorf("reply %q, %v", res.Text, err)
+	}
+}
+
+// What another error says is no lost session, and is not one that exists.
+func TestMakiErrorsAreNotTakenForASession(t *testing.T) {
+	for _, stderr := range []string{
+		"✖ load init.lua files\n└─ runtime error: ✖ not found: team_rules",
+		"✖ load init.lua files\n└─ ✖ --session-id names a session that already exists: x",
+		"✖ not found: the rules of the team",
+	} {
+		_, err := makiAdapter{}.newParser(func(Event) {}, nil, 0).finish(1, stderr)
+		if errors.Is(err, ErrSessionNotFound) || errors.Is(err, errSessionExists) {
+			t.Errorf("%q read as %v", stderr, err)
+		}
 	}
 }
 
