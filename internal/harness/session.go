@@ -87,8 +87,8 @@ func (s *session) mode() turnMode {
 	case s.a.choosesID():
 		// Not established: a turn under this ID may never have run, or may have
 		// been stopped before the harness saved anything. pi's --session-id opens
-		// the session when it exists and creates it otherwise; claude refuses it
-		// when the session exists, and Turn then resumes instead.
+		// the session when it exists and creates it otherwise; claude and maki
+		// refuse it when the session exists, and Turn then resumes instead.
 		return modeCreate
 	case s.id != "":
 		return modeResume
@@ -103,8 +103,8 @@ func (s *session) Turn(ctx context.Context, prompt string, tio TurnIO) (Result, 
 	if err != nil && ctx.Err() == nil && !s.Established() {
 		switch {
 		case mode == modeCreate && errors.Is(err, errSessionExists):
-			// claude: an earlier turn under this ID was stopped after claude had
-			// saved the session.
+			// claude and maki: an earlier turn under this ID was stopped after the
+			// harness had saved the session.
 			res, err = s.run(ctx, modeResume, prompt, tio)
 		case mode == modeResume && !s.a.choosesID() && errors.Is(err, ErrSessionNotFound):
 			// hax: the ID came from a turn that was stopped before hax saved the

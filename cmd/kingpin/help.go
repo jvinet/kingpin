@@ -18,8 +18,8 @@ const helpWidth = 80
 // intro opens kingpin's own help page.
 const intro = "kingpin runs a coding workflow in which any model can fill any role: a lead " +
 	"that plans and decides, an optional sidekick that does the work the lead " +
-	"delegates, and a reviewer. Each role is a profile: a harness (claude, pi or " +
-	"hax), a model and an effort."
+	"delegates, and a reviewer. Each role is a profile: a harness (claude, pi, hax " +
+	"or maki), a model and an effort."
 
 // page is a command's help page. The flags' descriptions come from the
 // command's own flag set, so a page cannot describe a flag the command does

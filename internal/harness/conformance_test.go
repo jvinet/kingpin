@@ -5,7 +5,7 @@
 // holds only while every adapter passes it. It spends model calls, so it is
 // behind a build tag:
 //
-//	KINGPIN_CONFORMANCE='claude:haiku pi:<provider/model> hax:<model>' \
+//	KINGPIN_CONFORMANCE='claude:haiku pi:<provider/model> hax:<model> maki:<provider/model>' \
 //	    go test -count=1 -tags conformance -run Conformance -v -timeout 30m ./internal/harness/
 //
 // or `make conformance`, which sets profiles that have passed. -count=1
@@ -261,8 +261,13 @@ func conform(t *testing.T, p Profile) {
 	t.Run("a failed model call is a failure, whatever the exit status", func(t *testing.T) {
 		bad := p
 		bad.Model = "kingpin-no-such-model"
-		if p.Harness == Pi {
+		switch p.Harness {
+		case Pi:
 			bad.Model = "kingpin/no-such-model"
+		case Maki:
+			// A provider that maki has, so that the turn starts.
+			provider, _, _ := strings.Cut(p.Model, "/")
+			bad.Model = provider + "/" + bad.Model
 		}
 		sess, err := Open(Spec{Profile: bad, Dir: workdir(t), Env: env})
 		if err != nil {

@@ -1,11 +1,12 @@
-// Package harness runs coding-agent harnesses (claude, pi and hax) as headless
-// workers, one process per turn, and normalizes their JSON event streams.
+// Package harness runs coding-agent harnesses (claude, pi, hax and maki) as
+// headless workers, one process per turn, and normalizes their JSON event
+// streams.
 //
 // It is the only code that knows a harness's flags and stream format. Each
 // adapter decides how a turn ended from the harness's stream, never from its
-// exit status: claude exits 0 after SIGINT, pi exits 0 when the model call
-// fails, and hax exits 130 after a stop that saved its work (see the design,
-// docs/design/architecture.md, "Stopping a turn").
+// exit status: claude exits 0 after SIGINT, pi and maki exit 0 when the model
+// call fails, and hax exits 130 after a stop that saved its work (see the
+// design, docs/design/architecture.md, "Stopping a turn").
 package harness
 
 import (
@@ -22,10 +23,11 @@ const (
 	Claude = "claude"
 	Pi     = "pi"
 	Hax    = "hax"
+	Maki   = "maki"
 )
 
-// Names lists the harnesses v1 supports.
-var Names = []string{Claude, Pi, Hax}
+// Names lists the harnesses kingpin supports.
+var Names = []string{Claude, Pi, Hax, Maki}
 
 // Profile is what a role is bound to: a harness, a model in that harness's own
 // syntax, an effort, and extra flags passed through unchanged.
@@ -94,7 +96,8 @@ type Event struct {
 	// Text cuts it short: Text puts it on one line and clips it. An error or
 	// a notice about a call that did not run carries it too. Lang is the
 	// language the argument is written in, for coloring it: "bash" for a
-	// shell command, and empty when it is not code.
+	// shell command, "python" for a script a tool runs itself, and empty when
+	// it is not code.
 	Input string `json:"input,omitempty"`
 	Lang  string `json:"lang,omitempty"`
 	Usage *Usage `json:"usage,omitempty"`
@@ -186,7 +189,8 @@ var (
 	// ErrSessionNotFound: the harness has no session with the ID, in this
 	// directory. A resume never silently starts an empty session instead.
 	ErrSessionNotFound = errors.New("the harness has no session with this ID in this directory")
-	// errSessionExists: claude refused --session-id for a session that exists.
+	// errSessionExists: claude or maki refused --session-id for a session that
+	// exists.
 	errSessionExists = errors.New("the session ID is already in use")
 )
 
@@ -227,6 +231,8 @@ func Open(spec Spec) (Session, error) {
 		a = piAdapter{}
 	case Hax:
 		a = haxAdapter{}
+	case Maki:
+		a = makiAdapter{}
 	default:
 		return nil, fmt.Errorf("harness: unknown harness %q (want one of %v)", spec.Profile.Harness, Names)
 	}
@@ -258,6 +264,8 @@ func Valid(p Profile) error {
 		return piAdapter{}.validate(p)
 	case Hax:
 		return haxAdapter{}.validate(p)
+	case Maki:
+		return makiAdapter{}.validate(p)
 	}
 	return fmt.Errorf("unknown harness %q (want one of %v)", p.Harness, Names)
 }

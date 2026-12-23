@@ -242,17 +242,21 @@ func TestTurnCostCountsFromTheSessionsLastTurn(t *testing.T) {
 	}
 }
 
-// A first claude turn stopped after claude saved the session leaves an ID that
-// --session-id refuses; the next turn resumes it instead.
-func TestClaudeCreateFallsBackToResume(t *testing.T) {
-	f := newFake(t, fakeStep{Fixture: "claude-2.1.337-session-in-use"}, fakeStep{Fixture: "claude-2.1.337-resume"})
-	s := open(t, Profile{Harness: Claude}, "11111111-2222-4333-8444-555555555555", false, nil)
-	if _, err := s.Turn(context.Background(), "p", TurnIO{}); err != nil {
-		t.Fatal(err)
-	}
-	calls := f.calls()
-	if len(calls) != 2 || !strings.Contains(strings.Join(calls[1].Args, " "), "--resume 11111111-2222-4333-8444-555555555555") {
-		t.Fatalf("calls %+v", calls)
+// A first claude or maki turn stopped after the harness saved the session leaves
+// an ID that --session-id refuses; the next turn resumes it instead.
+func TestCreateFallsBackToResume(t *testing.T) {
+	for harness, version := range map[string]string{Claude: "2.1.337", Maki: "0.8.2"} {
+		t.Run(harness, func(t *testing.T) {
+			f := newFake(t, fakeStep{Fixture: harness + "-" + version + "-session-in-use"}, fakeStep{Fixture: harness + "-" + version + "-resume"})
+			s := open(t, Profile{Harness: harness}, "11111111-2222-4333-8444-555555555555", false, nil)
+			if _, err := s.Turn(context.Background(), "p", TurnIO{}); err != nil {
+				t.Fatal(err)
+			}
+			calls := f.calls()
+			if len(calls) != 2 || !strings.Contains(strings.Join(calls[1].Args, " "), "--resume 11111111-2222-4333-8444-555555555555") {
+				t.Fatalf("calls %+v", calls)
+			}
+		})
 	}
 }
 

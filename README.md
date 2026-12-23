@@ -36,8 +36,8 @@ kingpin runs that loop for you — in code, not a prompt the model drifts off of
 
 ## How a run works
 
-A run binds up to three roles to profiles (`claude`, `pi`, or `hax` + model +
-effort):
+A run binds up to three roles to profiles (`claude`, `pi`, `hax`, or `maki` +
+model + effort):
 
 - **lead** — plans the work, asks you what it cannot decide, delegates briefs,
   verifies what comes back, and handles review fixes.
@@ -250,15 +250,21 @@ file fails to load).
 Each named profile under `profiles` defines a harness, model, effort, and extra
 flags:
 
-- `harness`: `claude`, `pi`, or `hax`. Required.
+- `harness`: `claude`, `pi`, `hax`, or `maki`. Required.
 - `model`: model ID in the harness's syntax (e.g. `opus` for `claude`,
-  `opencode/deepseek-v4-pro` for `pi`). Omit for the harness's default.
+  `opencode/deepseek-v4-pro` for `pi` or `maki`). Omit for the harness's default,
+  which for `maki` is the model last picked in its own interface.
 - `effort`: for `claude`, `low`, `medium`, `high`, `xhigh`, or `max`; for `pi`,
   its thinking level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or
-  `max`); for `hax`, any level `hax` accepts. Omit for the harness's default.
+  `max`); for `hax`, any level `hax` accepts. Omit for the harness's default. A
+  `maki` profile cannot set one, because a headless `maki` ignores it: set
+  `always_thinking` in `~/.config/maki/init.lua`, for all of its sessions.
 - `args`: extra flags passed unchanged after kingpin's own (e.g.
   `args: [--provider=opencode-zen]` for `hax`). A `claude` profile cannot pass
   `--bare`.
+
+`pi`, `hax`, and `maki` workers run the commands their model asks for without
+asking you. The deny rules in `maki`'s `permissions.toml` still apply.
 
 ### Roles
 

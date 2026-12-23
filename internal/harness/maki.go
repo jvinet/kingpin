@@ -1,0 +1,292 @@
+package harness
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/jvinet/kingpin/internal/status"
+)
+
+// makiAdapter runs `maki -p --output-format stream-json` (maki.sh). Its flags
+// and its stream are modeled on Claude Code's, but they do not mean the same
+// everywhere: see validate, args and makiParser.
+//
+// Like claude, maki refuses --session-id for a session that exists, and
+// --resume for one that does not (measured, 0.8.2). It resumes a session from
+// any directory.
+type makiAdapter struct{}
+
+func (makiAdapter) name() string    { return Maki }
+func (makiAdapter) choosesID() bool { return true }
+
+func (makiAdapter) validate(p Profile) error {
+	// `maki -p` takes --effort and --thinking and ignores them, without a
+	// warning (measured, 0.8.2): the request it sends is the same.
+	if p.Effort != "" {
+		return fmt.Errorf("maki: a profile cannot set an effort (%q), because maki -p ignores one: set the thinking level of every maki session with always_thinking in maki's init.lua, and leave effort out", p.Effort)
+	}
+	if p.Model != "" && !strings.Contains(p.Model, "/") {
+		return fmt.Errorf("maki: model %q does not name its provider: write it as provider/model-id, as in opencode/deepseek-v4.1-flash", p.Model)
+	}
+	return nil
+}
+
+func (makiAdapter) args(p Profile, mode turnMode, id, _ string) []string {
+	// --yolo: with nobody to ask, maki denies every call that it has no allow
+	// rule for, and it has none for a shell command. The deny rules in the
+	// person's and the project's permissions.toml still hold.
+	//
+	// --trust loads the project's .maki directory. maki keeps its trust
+	// decisions by path, and a run's worktree has a new one, so without the
+	// flag the project's MCP servers and plugins would be left out.
+	argv := []string{"-p", "--output-format", "stream-json", "--yolo", "--trust"}
+	if mode == modeResume {
+		argv = append(argv, "--resume", id)
+	} else {
+		argv = append(argv, "--session-id", id)
+	}
+	if p.Model != "" {
+		argv = append(argv, "--model", p.Model)
+	}
+	return append(argv, p.Args...)
+}
+
+func (makiAdapter) resumeArgs(p Profile, id string) []string {
+	argv := []string{"--resume", id}
+	if p.Model != "" {
+		argv = append(argv, "--model", p.Model)
+	}
+	return argv
+}
+
+func (makiAdapter) newParser(emit func(Event), _ func(string), spent float64) parser {
+	return &makiParser{emit: emitter(emit), calls: map[string]Event{}, spent: spent}
+}
+
+// makiParser reads `maki -p --output-format stream-json`: an init record, the
+// assistant and user messages, and one closing `result` record. Where it is not
+// Claude Code's stream (all measured, 0.8.2):
+//
+//   - The result record's text is not the final message. It runs the model's
+//     messages together, with nothing between them, down to the half of one
+//     that was lost with its connection. So the parser builds the reply from
+//     the assistant records (wrote).
+//   - A reply that reaches the output limit goes on in a new assistant record,
+//     up to max_continuation_turns times. When it is still cut off after that,
+//     the result record says success, and only its stop_reason tells: a turn
+//     finished only on end_turn.
+//   - A failed model call is a result record of subtype error, whose text is
+//     the error, and an exit status of 0.
+//   - A subagent's messages are in the stream, with the parent_tool_use_id of
+//     the call that started it.
+type makiParser struct {
+	emit   emitter
+	calls  map[string]Event // tool_use id -> the call's event
+	result *makiResult
+	reply  string // see wrote
+	fresh  bool   // what the model writes next is another reply
+	spoke  bool   // the model has sent a message
+	// spent is what the session had cost before the turn: a result's cost is
+	// the turn's own, subagents included.
+	spent float64
+}
+
+type makiResult struct {
+	Subtype      string      `json:"subtype"`
+	IsError      bool        `json:"is_error"`
+	Result       string      `json:"result"`
+	StopReason   string      `json:"stop_reason"` // null after an error
+	TotalCostUSD float64     `json:"total_cost_usd"`
+	Usage        claudeUsage `json:"usage"` // the same fields as claude's
+}
+
+type makiBlock struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Input     map[string]any  `json:"input"`
+	ToolUseID string          `json:"tool_use_id"`
+	Content   json.RawMessage `json:"content"`
+	IsError   bool            `json:"is_error"`
+}
+
+// How a denied call's result opens, and the advice to the model that ends it.
+const (
+	makiDenied     = "Permission denied for "
+	makiDenyAdvice = " Do not retry. Try a different approach or ask the user for guidance."
+)
+
+func (m *makiParser) line(b []byte) {
+	var rec struct {
+		Type    string `json:"type"`
+		Subtype string `json:"subtype"`
+		Parent  string `json:"parent_tool_use_id"`
+		Message struct {
+			Content []makiBlock `json:"content"`
+		} `json:"message"`
+		// A notice has a text, and an api_retry the other three.
+		Text         string `json:"text"`
+		Attempt      int    `json:"attempt"`
+		RetryDelayMS int64  `json:"retry_delay_ms"`
+		Error        string `json:"error"`
+	}
+	if json.Unmarshal(b, &rec) != nil {
+		return
+	}
+	switch rec.Type {
+	case "assistant":
+		var texts []string
+		called := false
+		for _, blk := range rec.Message.Content {
+			switch blk.Type {
+			case "text":
+				if strings.TrimSpace(blk.Text) != "" {
+					texts = append(texts, blk.Text)
+					m.emit.emit(KindText, "", blk.Text)
+				}
+			case "tool_use":
+				called = true
+				call := makiCall(blk)
+				m.calls[blk.ID] = call
+				m.emit(call)
+			}
+		}
+		if rec.Parent == "" {
+			m.wrote(strings.Join(texts, "\n"), called)
+		}
+	case "user":
+		for _, blk := range rec.Message.Content {
+			if blk.Type == "tool_result" {
+				m.toolResult(blk)
+			}
+		}
+	case "system":
+		switch rec.Subtype {
+		case "api_retry":
+			// maki tries again without limit after a server or a connection
+			// error, so this line may be the only sign that a turn is stuck.
+			delay := (time.Duration(rec.RetryDelayMS) * time.Millisecond).Round(time.Second / 10)
+			m.emit.emit(KindNotice, "", fmt.Sprintf("a model call failed (%s): retry %d in %s", clip(oneLine(rec.Error), maxReason), rec.Attempt, delay))
+		case "notice":
+			// With --background-timeout among the profile's args, a background
+			// task that ends after the model's turn wakes it, with a notice.
+			m.fresh = true
+			m.emit.emit(KindNotice, "", clip(oneLine(rec.Text), maxReason))
+		}
+	case "result":
+		var r makiResult
+		if json.Unmarshal(b, &r) == nil {
+			m.result = &r
+		}
+	}
+}
+
+// makiCall is a tool call's event. The argument of code_execution is a Python
+// script, which toolCall would show as JSON.
+func makiCall(blk makiBlock) Event {
+	if code, ok := blk.Input["code"].(string); ok && code != "" && blk.Name == "code_execution" {
+		return argCall(blk.Name, code, "python")
+	}
+	return toolCall(blk.Name, blk.Input)
+}
+
+// toolResult logs what a call came to. A call that maki refused is an error of
+// its own, with the reason, as it is under claude.
+func (m *makiParser) toolResult(blk makiBlock) {
+	call := m.calls[blk.ToolUseID]
+	text := contentText(blk.Content)
+	why, denied := strings.CutPrefix(text, makiDenied)
+	switch {
+	case blk.IsError && denied:
+		why = oneLine(strings.TrimSuffix(why, makiDenyAdvice))
+		m.emit(Event{Time: time.Now(), Kind: KindError, Tool: call.Tool, Text: "permission denied: " + clip(why, maxReason), Input: call.Input, Lang: call.Lang})
+	case blk.IsError:
+		m.emit.emit(KindToolResult, call.Tool, "error: "+summarizeOutput(text))
+	default:
+		m.emit.emit(KindToolResult, call.Tool, summarizeOutput(text))
+	}
+}
+
+// wrote takes the text of one of the model's messages into the reply. A message
+// that follows another goes on where the output limit cut that one off, so the
+// two are joined as they came, but not:
+//
+//   - after a tool call. The text beside the call says what the model is about
+//     to do, and is in no reply;
+//   - after a notice, which woke the model once it had ended its turn;
+//   - after a reply that has its status. A plugin's stop hook had the model go
+//     on, and no record says so.
+//
+// A model that writes nothing more leaves the reply as it is.
+func (m *makiParser) wrote(text string, called bool) {
+	m.spoke = true
+	switch {
+	case called:
+		m.fresh = true
+		return
+	case text == "":
+		return
+	case m.fresh:
+		m.reply = text
+	default:
+		m.reply += text
+	}
+	_, err := status.Parse(m.reply)
+	m.fresh = err == nil
+}
+
+func (m *makiParser) finish(exit int, stderr string) (Result, error) {
+	// maki colors its errors whether or not a terminal reads them, and
+	// $NO_COLOR does not stop it.
+	stderr = ansi.Strip(stderr)
+	r := m.result
+	if r == nil {
+		switch {
+		case strings.Contains(stderr, "names a session that already exists"):
+			return Result{}, fmt.Errorf("maki: %w: %s", errSessionExists, clip(stderr, 300))
+		case strings.Contains(stderr, "✖ not found: "):
+			return Result{}, fmt.Errorf("maki: %w: %s", ErrSessionNotFound, clip(stderr, 300))
+		}
+		return Result{}, m.fail("the stream has no result record", exit, stderr)
+	}
+	usage := Usage{
+		InputTokens:      r.Usage.InputTokens,
+		OutputTokens:     r.Usage.OutputTokens,
+		CacheReadTokens:  r.Usage.CacheReadInputTokens,
+		CacheWriteTokens: r.Usage.CacheCreationInputTokens,
+		CostUSD:          r.TotalCostUSD,
+	}
+	m.emit.usage(usage)
+	res := Result{Text: m.reply, Usage: usage, SessionCostUSD: m.spent + usage.CostUSD}
+	reason := ""
+	switch {
+	case r.StopReason == "max_tokens":
+		reason = "the model hit its output token limit"
+	case r.StopReason == "dropped":
+		reason = "a maki plugin refused the prompt: " + clip(r.Result, 400)
+	case r.StopReason != "" && r.StopReason != "end_turn":
+		reason = fmt.Sprintf("the turn stopped on %q", r.StopReason)
+	case r.IsError || r.Subtype != "success" || r.StopReason == "":
+		reason = "result " + r.Subtype
+		if r.Result != "" {
+			reason += ": " + clip(r.Result, 400)
+		}
+	case !m.spoke:
+		reason = "the stream has no assistant message"
+	}
+	if reason != "" {
+		return res, m.fail(reason, exit, stderr)
+	}
+	m.emit.emit(KindDone, "", "")
+	return res, nil
+}
+
+func (m *makiParser) fail(reason string, exit int, stderr string) error {
+	m.emit.emit(KindError, "", reason)
+	return &TurnError{Harness: Maki, Reason: reason, Exit: exit, Stderr: clip(stderr, 600)}
+}
