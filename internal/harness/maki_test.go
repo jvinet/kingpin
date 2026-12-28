@@ -62,6 +62,28 @@ func TestMakiCompactionBeforeACutReply(t *testing.T) {
 	}
 }
 
+// After the summary, the model can end its turn with an empty message, or one
+// that holds only its thinking. The summary, which can end in a status, is then
+// the last text, and it is not the reply.
+func TestMakiSummaryIsNoReply(t *testing.T) {
+	res, events, _, err := replay(t, Maki, "maki-0.8.2-compacted-silent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := status.Parse(events[2].Text); err != nil {
+		t.Fatalf("the fixture's summary has no valid status: %v", err)
+	}
+	if res.Text != "" || res.NoReply == "" {
+		t.Errorf("reply %q, no reply because %q", res.Text, res.NoReply)
+	}
+	// A turn with a reply has no reason to have none.
+	for _, name := range []string{"maki-0.8.2-turn", "maki-0.8.2-compacted"} {
+		if res, _, _, err := replay(t, Maki, name); err != nil || res.NoReply != "" {
+			t.Errorf("%s: no reply because %q, %v", name, res.NoReply, err)
+		}
+	}
+}
+
 // The log shows a summary as the role's own words, so a notice says that maki
 // compacted the session, and only then.
 func TestMakiSaysThatItCompacted(t *testing.T) {
@@ -99,6 +121,10 @@ func TestMakiReplyAmongSummaries(t *testing.T) {
 		{"a call is no summary", []string{"look!", "S", end}, 1, end},
 		{"nothing to join: whatever the summary was", []string{"a", "S", "look!", end}, 1, end},
 		{"a reply before a stop hook may be the summary", []string{end, "a", end}, 1, ""},
+		{"a summary, then a message with no text", []string{"look!", "S", ""}, 1, ""},
+		{"one with a status, then a cut message with nothing to follow", []string{end, "a", ""}, 1, ""},
+		{"a summary, a reply, and nothing more", []string{"S", "look!", end, ""}, 1, ""},
+		{"no summary: a reply, and nothing more", []string{"look!", end, ""}, 0, end},
 	} {
 		m := &makiParser{}
 		for _, s := range c.said {

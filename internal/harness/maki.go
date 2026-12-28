@@ -293,11 +293,17 @@ func (m *makiParser) ended() <-chan struct{} { return m.stop }
 //
 // A compaction's summary looks like a message that was cut off, so summaries,
 // how many of the messages are one, decides whether to join. A summary calls no
-// tool, and the model always writes after it. When every message that could be
-// a summary is one, the reply is what the model wrote last. When only some are,
-// the stream does not say which, and ok is false: a reply with a summary in it,
-// or without its first half, would still have a valid status.
+// tool, and a message of the model's always follows it. When every message that
+// could be a summary is one, the reply is what the model wrote last. ok is false
+// when the stream does not say what the reply is, because a summary, or a reply
+// with one in it or without its first half, can have a valid status:
+//
+//   - only some of those messages are summaries, and nothing says which;
+//   - the model's last message holds no text, so the last text can be a summary.
 func (m *makiParser) reply(summaries int) (text string, ok bool) {
+	if n := len(m.said); summaries > 0 && n > 0 && m.said[n-1].text == "" {
+		return "", false
+	}
 	var parts []string // the reply's messages
 	others := 0        // the messages outside it that could be a summary
 	fresh := false     // what the model writes next is another reply

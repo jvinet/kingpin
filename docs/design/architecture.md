@@ -221,16 +221,19 @@ adapter that treated them as the same would be wrong. All of this was measured o
   its end. Only the result's `num_turns` tells: it does not count a summary, nor the
   first try at one that came back empty or cut off, for which maki asks again. So the
   adapter knows how many of the messages are summaries, but not which.
-  - A summary calls no tool, and the model writes after it. When every message like that
-    is a summary, the reply is what the model wrote last. That is so in nearly every
-    turn: such a message is otherwise one that was cut off, or one that a stop hook or
-    a background task followed.
+  - A summary calls no tool, and a message of the model's follows it. When every message
+    like that is a summary, the reply is what the model wrote last. That is so in nearly
+    every turn: such a message is otherwise one that was cut off, or one that a stop hook
+    or a background task followed.
   - When the turn has one of those too, the adapter cannot tell the summary from, say,
     the first half of the reply. It returns no reply, and says why, and the loop has the
     model write the reply again, whole. The last message alone would not do: it can be
     the second half of a brief, with a valid status.
+  - The model's last message can be empty, or hold only its thinking, and maki then ends
+    the turn (measured). The last text can then be the summary, whose own last lines can
+    be a valid status, so here too the adapter returns no reply.
 
-  In both cases a notice says that maki compacted the session, because the log shows the
+  In each case a notice says that maki compacted the session, because the log shows the
   summary among the role's own words. The size of the requests does not tell where a
   summary is: when a first prompt alone fills the window, the request for the summary is
   the smaller one. `MAKI_DISABLE_AUTOCOMPACT=1` turns compaction off, but a session that
