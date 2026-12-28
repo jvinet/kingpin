@@ -1706,13 +1706,13 @@ shows that file's text as Markdown, and a branch publish event shows
 `description.md` the same way.
 
 Code is colored as Hangman colors it, by a port of its highlighter
-(`internal/highlight`): a shell command, from the syntax tree of `mvdan.cc/sh`, and
-a code block in bash, python or sql. Inside a shell command,
-the script that python, psql, sqlite3 or a shell is given in a here-document or after
-`-c` is colored in its own language, when it is fixed text: bash expands nothing in
-it, so what the source shows is what the program reads. Text that does not parse is
-not colored. In code, a tab goes to the next stop of 4; in Markdown's prose, as in
-the events pane, it is a space.
+(`internal/highlight`): a shell command, from the syntax tree of `mvdan.cc/sh`, the
+Python script that maki's `code_execution` tool runs, and a code block in bash, python
+or sql. Inside a shell command, the script that python, psql, sqlite3 or a shell is
+given in a here-document or after `-c` is colored in its own language, when it is fixed
+text: bash expands nothing in it, so what the source shows is what the program reads.
+Text that does not parse is not colored. In code, a tab goes to the next stop of 4; in
+Markdown's prose, as in the events pane, it is a space.
 
 **Queued messages.** A message waits in `inbox/` until a loop reads it: about once
 a second while a loop runs, except that one for a role whose turn is not the one
@@ -1874,8 +1874,8 @@ on the reason; and `ended` as done, on the reason unless the PR is ready to merg
 On `exit` it turns the pane off, unless the pane shows kingpin's done and nobody
 has looked at the window since: the console exits as soon as its run ends, and
 the red tab must outlast it. A takeover's session runs on kingpin's terminal in
-kingpin's own process group, so a Claude Code or pi session there reports its own
-states into the pane while it runs. Pigeon's hook takes about 10 ms when nothing
+kingpin's own process group, so a Claude Code, pi or maki session there reports its
+own states into the pane while it runs. Pigeon's hook takes about 10 ms when nothing
 changes and 20 ms for a change, measured on Linux.
 
 ### Prompts per pairing
@@ -3463,14 +3463,16 @@ and the pairings.
 Each of these was in an earlier draft or was considered. None is needed for any
 model in any role, and nothing that v1 builds rules one out.
 
-- **A message that does not stop the turn.** Each harness has a way: claude takes
+- **A message that does not stop the turn.** Each harness of v1 has a way: claude takes
   messages on `--input-format stream-json`, and one sent during tool calls arrives
   when they finish
   ([Agent SDK](https://code.claude.com/docs/en/agent-sdk/streaming-vs-single-mode));
   pi's `--mode rpc` has `steer`, "delivered after the current assistant turn
   finishes executing its tool calls", and `abort` (pi 1.8.0's
   `docs/rpc-commands.md`); hax pauses after its current step on `SIGUSR1`, and
-  resuming it with a prompt steers it (hax(1)). claude and pi would then run one
+  resuming it with a prompt steers it (hax(1)). maki has none that was found: with
+  `--input-format stream-json`, it kept a message sent during a tool call until the turn
+  had ended, and then answered it in a new turn (measured). claude and pi would run one
   process per session instead of one per turn, each with its own control protocol,
   and the wire format of claude's `interrupt` would have to come from the Agent
   SDK's source. A message that arrives as a claude turn ends starts a new turn (the
