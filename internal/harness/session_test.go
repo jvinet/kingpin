@@ -348,7 +348,7 @@ func TestStopLeavesNoProcessBehind(t *testing.T) {
 // error, not with the stop.
 func TestAnOutageEndsAMakiTurn(t *testing.T) {
 	was := makiOutage
-	makiOutage = 0 // the second failure in a row
+	makiOutage = 0 // the first failure
 	t.Cleanup(func() { makiOutage = was })
 	newFake(t, fakeStep{Fixture: "maki-0.8.2-outage", Hold: true})
 	s := open(t, Profile{Harness: Maki}, "", false, nil)

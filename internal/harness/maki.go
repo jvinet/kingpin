@@ -114,6 +114,7 @@ type makiParser struct {
 
 	now     func() time.Time
 	failing time.Time     // when the model calls began to fail, with no other record since
+	retry   time.Time     // when maki tries the last one that failed again
 	outage  string        // why the parser ended the turn
 	stop    chan struct{} // closed when it does
 }
@@ -127,8 +128,15 @@ type makiMessage struct {
 }
 
 // makiOutage is how long a turn may consist of failed model calls alone before
-// the parser ends it. By then maki waits up to a minute between two tries.
+// the parser ends it. By then maki waits up to a minute between two tries, or as
+// long as the server says, up to an hour.
 var makiOutage = 10 * time.Minute
+
+// makiStall is the longest that a call which gets no answer counts for. maki
+// gives a connection up when nothing has come over it for 2 minutes (by
+// default), and sets no limit to one that data comes over, so a call that ran
+// for longer was getting an answer.
+var makiStall = 3 * time.Minute
 
 type makiResult struct {
 	Subtype      string      `json:"subtype"`
@@ -222,9 +230,9 @@ func (m *makiParser) line(b []byte) {
 		switch rec.Subtype {
 		case "api_retry":
 			why := clip(oneLine(rec.Error), maxReason)
-			delay := (time.Duration(rec.RetryDelayMS) * time.Millisecond).Round(time.Second / 10)
-			m.emit.emit(KindNotice, "", fmt.Sprintf("a model call failed (%s): retry %d in %s", why, rec.Attempt, delay))
-			m.failed(why)
+			delay := time.Duration(rec.RetryDelayMS) * time.Millisecond
+			m.emit.emit(KindNotice, "", fmt.Sprintf("a model call failed (%s): retry %d in %s", why, rec.Attempt, delay.Round(time.Second/10)))
+			m.failed(why, delay)
 		case "notice":
 			// With --background-timeout among the profile's args, a background
 			// task that ends after the model's turn wakes it, with a notice.
@@ -265,20 +273,34 @@ func (m *makiParser) toolResult(blk makiBlock) {
 	}
 }
 
-// failed ends the turn when, for makiOutage, all that the stream has said is
-// that model calls fail. The time runs from the first failure, and any message
-// or tool result, a subagent's too, starts it again: maki counts the tries of
-// each call, and does not say which call a record is about.
-func (m *makiParser) failed(why string) {
-	now := m.now()
-	switch {
-	case m.outage != "":
-	case m.failing.IsZero():
-		m.failing = now
-	case now.Sub(m.failing) >= makiOutage:
-		m.outage = fmt.Sprintf("model calls have only failed for %s (%s), and maki would try again without end", now.Sub(m.failing).Round(time.Second), why)
-		close(m.stop)
+// failed ends the turn when, for makiOutage, the stream says only that model
+// calls fail. The wait that maki announces counts at once, because the stream is
+// silent until it is over: a server can name one of an hour.
+//
+// The time runs from the first failure, and any message or tool result, a
+// subagent's too, starts it again: maki counts the tries of each call, and does
+// not say which call a record is about. A call's own time counts up to makiStall:
+// a long message that is cut off is one failure, and not minutes of them.
+func (m *makiParser) failed(why string, wait time.Duration) {
+	if m.outage != "" {
+		return
 	}
+	now := m.now()
+	if m.failing.IsZero() {
+		m.failing = now
+	} else if ran := now.Sub(m.retry); ran > makiStall {
+		m.failing = m.failing.Add(ran - makiStall)
+	}
+	m.retry = now.Add(wait)
+	if m.retry.Sub(m.failing) < makiOutage {
+		return
+	}
+	what := fmt.Sprintf("a model call failed (%s)", why)
+	if d := now.Sub(m.failing).Round(time.Second); d > 0 {
+		what = fmt.Sprintf("model calls have only failed for %s (%s)", d, why)
+	}
+	m.outage = fmt.Sprintf("%s, so kingpin stopped maki, which was to try again in %s", what, wait.Round(time.Second))
+	close(m.stop)
 }
 
 // ended is closed when the parser ends the turn (see session.run).

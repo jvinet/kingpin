@@ -250,8 +250,17 @@ adapter that treated them as the same would be wrong. All of this was measured o
   error, and when a turn has done nothing else for 10 minutes, some 28 tries at the
   default waits, it has kingpin stop maki, which saves the turn. The turn then fails
   with the error, as it does under the other harnesses, and the run stops and says so.
-  Any message or tool result starts the 10 minutes again. maki itself gives up on a
-  rate limit that names no time to wait, after 5 tries (its docs).
+  Any message or tool result starts the 10 minutes again.
+  - **A wait counts as soon as maki announces it.** A server that is overloaded or
+    limits the rate can name the time to wait. maki waits that long, up to an hour, and
+    its stream is silent meanwhile (measured with a 429 and a 503). When the wait goes
+    past the 10 minutes, kingpin stops the turn at once, and the error says how long
+    maki was to wait. maki itself gives up on a rate limit that names no time, after 5
+    tries (its docs).
+  - **One call counts for 3 minutes at most.** maki gives up on a connection that
+    nothing has come over for 2 minutes (by default), and lets one that data comes over
+    run on (measured, with a shorter limit). So a call that failed after 11 minutes was
+    getting an answer: it is one message that was cut off, and maki asks for it again.
 - **A turn that was not saved can say `success`.** When maki cannot write its session,
   for example in a directory it may not write to, the `result` record and the exit
   status are those of any finished turn, and only a line on stderr says so (measured,

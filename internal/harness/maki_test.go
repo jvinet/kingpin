@@ -2,6 +2,7 @@ package harness
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -190,29 +191,30 @@ func TestMakiBlankText(t *testing.T) {
 	}
 }
 
-// makiFailing feeds a parser the retries of a recorded outage, each at its time
-// after the first, with a record of another fixture put in before one of them.
-func makiFailing(t *testing.T, at []time.Duration, before int, other string) (*makiParser, []bool) {
+// makiFailure is a model call that fails: when, after the first one, and how
+// long maki then waits.
+type makiFailure struct{ at, wait time.Duration }
+
+// makiFailing feeds a parser a recorded retry for each failure, with a record of
+// another fixture put in before one of them. It returns after which of them the
+// parser had ended the turn.
+func makiFailing(t *testing.T, failures []makiFailure, before int, other string) (*makiParser, []bool) {
 	t.Helper()
 	lines, _ := loadFixture(t, "maki-0.8.2-outage")
-	var retries [][]byte
-	for _, l := range lines {
-		if strings.Contains(string(l), `"api_retry"`) {
-			retries = append(retries, l)
-		}
-	}
-	if len(retries) != len(at) {
-		t.Fatalf("the fixture has %d retries, want %d", len(retries), len(at))
+	const wait = `"retry_delay_ms":10,`
+	i := slices.IndexFunc(lines, func(l []byte) bool { return strings.Contains(string(l), wait) })
+	if i < 0 {
+		t.Fatalf("the fixture has no retry with %s", wait)
 	}
 	start := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
 	p := makiAdapter{}.newParser(func(Event) {}, nil, 0).(*makiParser)
 	var ended []bool
-	for i, l := range retries {
-		if i == before {
+	for n, f := range failures {
+		if n == before {
 			p.line([]byte(other))
 		}
-		p.now = func() time.Time { return start.Add(at[i]) }
-		p.line(l)
+		p.now = func() time.Time { return start.Add(f.at) }
+		p.line([]byte(strings.Replace(string(lines[i]), wait, fmt.Sprintf(`"retry_delay_ms":%d,`, f.wait.Milliseconds()), 1)))
 		select {
 		case <-p.ended():
 			ended = append(ended, true)
@@ -225,7 +227,8 @@ func makiFailing(t *testing.T, at []time.Duration, before int, other string) (*m
 
 // The parser ends a turn when the model calls have only failed for makiOutage.
 func TestMakiOutage(t *testing.T) {
-	at := []time.Duration{0, 5 * time.Minute, makiOutage - time.Second, makiOutage}
+	const wait = time.Second
+	at := []makiFailure{{0, wait}, {3 * time.Minute, wait}, {6 * time.Minute, wait}, {9 * time.Minute, wait}, {makiOutage - wait - time.Millisecond, wait}, {makiOutage - wait, wait}}
 	lines, _ := loadFixture(t, "maki-0.8.2-subagent")
 	records := map[string]string{"none": ""}
 	for _, l := range lines {
@@ -242,22 +245,72 @@ func TestMakiOutage(t *testing.T) {
 	}
 	for name, other := range records {
 		_, ended := makiFailing(t, at, 2, other)
-		if want := []bool{false, false, false, other == ""}; !slices.Equal(ended, want) {
+		if want := []bool{false, false, false, false, false, other == ""}; !slices.Equal(ended, want) {
 			t.Errorf("%s between the failures: ended %v, want %v", name, ended, want)
 		}
 	}
 	// Killed after the grace period, maki writes no result.
 	p, _ := makiFailing(t, at, -1, "")
 	p.line([]byte(`{"type":"system","subtype":"api_retry","attempt":5}`)) // one more, on the way out
-	const want = "model calls have only failed for 10m0s (Server error (500)), and maki would try again without end"
+	const want = "model calls have only failed for 9m59s (Server error (500)), so kingpin stopped maki, which was to try again in 1s"
 	if _, err := p.finish(137, ""); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("error %v, want %q", err, want)
 	}
 }
 
+// A server can name the wait, up to an hour, and the stream says nothing until
+// it is over. The turn ends as soon as the wait goes past the limit, and the
+// error says how long it is.
+func TestMakiAnnouncedWait(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		failures []makiFailure
+		ended    []bool
+	}{
+		{"past the limit", []makiFailure{{0, makiOutage}}, []bool{true}},
+		{"short of it, and then past it", []makiFailure{{0, makiOutage - time.Second}, {makiOutage - time.Second, time.Second}}, []bool{false, true}},
+		{"past it, late", []makiFailure{{0, time.Second}, {time.Minute, 9 * time.Minute}}, []bool{false, true}},
+	} {
+		if _, ended := makiFailing(t, c.failures, -1, ""); !slices.Equal(ended, c.ended) {
+			t.Errorf("%s: ended %v, want %v", c.name, ended, c.ended)
+		}
+	}
+	_, _, _, err := replay(t, Maki, "maki-0.8.2-retry-after")
+	const want = "a model call failed (Rate limited), so kingpin stopped maki, which was to try again in 1h0m0s"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("error %v, want %q", err, want)
+	}
+}
+
+// maki gives up on a connection that nothing comes over, so a call that ran for
+// long was getting an answer. A message that is cut off after 11 minutes is one
+// failure, and does not end the turn. A provider that cuts off every one does.
+func TestMakiLongCallIsNoOutage(t *testing.T) {
+	const wait = 2 * time.Second
+	next := func(f makiFailure, ran time.Duration) makiFailure { return makiFailure{f.at + f.wait + ran, wait} }
+	blip := []makiFailure{{0, wait}, {time.Minute, wait}}
+	cut := next(blip[1], 11*time.Minute)
+	again := next(cut, 11*time.Minute)
+	if _, ended := makiFailing(t, append(blip, cut, again, next(again, 11*time.Minute)), -1, ""); !slices.Equal(ended, []bool{false, false, false, false, true}) {
+		t.Errorf("ended %v", ended)
+	}
+	// A call that gets no answer runs until maki gives it up, and counts whole.
+	silent := []makiFailure{{0, wait}}
+	for len(silent) < 4 {
+		silent = append(silent, next(silent[len(silent)-1], makiStall))
+	}
+	silent = append(silent, next(silent[3], time.Minute))
+	if _, ended := makiFailing(t, silent, -1, ""); !slices.Equal(ended, []bool{false, false, false, false, true}) {
+		t.Errorf("with no answer: ended %v at %v", ended, silent)
+	}
+}
+
 // A call that got through as kingpin stopped the turn finished it.
 func TestMakiFinishesDespiteAnOutage(t *testing.T) {
-	p, _ := makiFailing(t, []time.Duration{0, 0, 0, makiOutage}, -1, "")
+	p, ended := makiFailing(t, []makiFailure{{0, makiOutage}}, -1, "")
+	if !ended[0] {
+		t.Fatal("the parser did not end the turn")
+	}
 	lines, _ := loadFixture(t, "maki-0.8.2-turn")
 	for _, l := range lines {
 		p.line(l)

@@ -1,0 +1,3 @@
+{"type":"system","subtype":"init","cwd":"/work/repo","session_id":"56466603-65b1-4f19-8782-4154e5eae4a3","tools":["index","webfetch","websearch","bash","batch","grep","glob","skill","todo_write","read","write","edit","multiedit","edit_lines","task","code_execution","view_image","list"],"model":"stand-in"}
+{"type":"system","subtype":"api_retry","attempt":1,"retry_delay_ms":3600000,"error":"Rate limited","session_id":"56466603-65b1-4f19-8782-4154e5eae4a3"}
+{"type":"result","subtype":"error","is_error":true,"duration_ms":1360,"num_turns":0,"result":"","stop_reason":"cancelled","session_id":"56466603-65b1-4f19-8782-4154e5eae4a3","total_cost_usd":0.0,"usage":{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}
