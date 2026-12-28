@@ -68,10 +68,14 @@ func (l *Loop) exchange(ctx context.Context, ts turnSpec) (status.Reply, error) 
 			return status.Reply{}, err
 		}
 		r, perr := status.Parse(text)
+		unread := perr != nil && l.st.Turn.NoReply != ""
 		var problems []string
-		if perr != nil {
+		switch {
+		case unread:
+			problems = []string{l.st.Turn.NoReply}
+		case perr != nil:
 			problems = []string{perr.Error()}
-		} else {
+		default:
 			problems = ts.check(r)
 		}
 		if len(problems) == 0 {
@@ -90,6 +94,10 @@ func (l *Loop) exchange(ctx context.Context, ts turnSpec) (status.Reply, error) 
 		}
 		var prompt string
 		switch {
+		case unread && ts.shape != nil:
+			prompt = unreadPrompt(l.st.Turn.NoReply, ts.shape(""))
+		case unread:
+			prompt = unreadPrompt(l.st.Turn.NoReply, "")
 		case ts.retry != nil:
 			prompt = ts.retry(problems)
 		case ts.shape != nil:
@@ -261,7 +269,7 @@ func (l *Loop) runTurn(ctx context.Context, role, purpose, input string, correct
 		}
 		l.saveSession(role, sess.ID(), true, res.SessionCostUSD)
 		l.mu.Lock()
-		t.Finished = true
+		t.Finished, t.NoReply = true, res.NoReply
 		if l.st.Usage == nil {
 			l.st.Usage = map[string]harness.Usage{}
 		}

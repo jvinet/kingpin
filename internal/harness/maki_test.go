@@ -57,8 +57,8 @@ func TestMakiCompactionBeforeACutReply(t *testing.T) {
 	if _, err := status.Parse(res.Text); res.Text != "" || err == nil {
 		t.Errorf("reply %q, want none, which has no status (%v)", res.Text, err)
 	}
-	if !hasEvent(events, KindNotice, "", "does not say which") {
-		t.Errorf("no notice says why the reply is empty: %v", kinds(events))
+	if !hasEvent(events, KindNotice, "", "does not tell the reply from the summary") || res.NoReply == "" {
+		t.Errorf("nothing says why the reply is empty: %v, %q", kinds(events), res.NoReply)
 	}
 }
 

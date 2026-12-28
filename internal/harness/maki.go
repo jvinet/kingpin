@@ -343,14 +343,15 @@ func (m *makiParser) finish(exit int, stderr string) (Result, error) {
 		return Result{}, m.fail("the stream has no result record", exit, stderr)
 	}
 	reason := m.unfinished(r)
-	var text string
+	var text, noReply string
 	if reason == "" {
 		var ok bool
 		summaries := len(m.said) - r.NumTurns
 		text, ok = m.reply(summaries)
 		switch {
 		case !ok:
-			m.emit.emit(KindNotice, "", "maki compacted the session during this reply, and its stream does not say which of the last texts is the summary: the reply is left empty, to be written again")
+			noReply = "the session was compacted during this turn, and the harness does not say which text is the summary and which is the reply"
+			m.emit.emit(KindNotice, "", "maki compacted the session during this turn, and its stream does not tell the reply from the summary: the reply is left empty, to be written again")
 		case summaries > 0:
 			m.emit.emit(KindNotice, "", "maki compacted the session during this turn: the summary is among the texts above, and is not part of the reply")
 		}
@@ -363,7 +364,7 @@ func (m *makiParser) finish(exit int, stderr string) (Result, error) {
 		CostUSD:          r.TotalCostUSD,
 	}
 	m.emit.usage(usage)
-	res := Result{Text: text, Usage: usage, SessionCostUSD: m.spent + usage.CostUSD}
+	res := Result{Text: text, NoReply: noReply, Usage: usage, SessionCostUSD: m.spent + usage.CostUSD}
 	if reason != "" {
 		return res, m.fail(reason, exit, stderr)
 	}

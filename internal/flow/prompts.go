@@ -1233,6 +1233,22 @@ func correctionPrompt(problems []string, shape string) string {
 	return b.String()
 }
 
+// unreadPrompt asks for a reply again that the harness could not tell from the
+// rest of its stream, for the reason why. The reply may have been a good one, of
+// any status the step takes, or not have been written at all, so shape, the
+// status block that the role's turn ends with, is for its form alone.
+func unreadPrompt(why, shape string) string {
+	if shape != "" {
+		shape += "\n\n"
+	}
+	return "## kingpin could not read your reply\n\n- " + why + "\n\n" + shape +
+		"kingpin has neither the text nor the status of that reply. If you had finished it,\n" +
+		"write the whole of it again, with the status that it had, whichever that was: a\n" +
+		"brief goes with `delegate` again. If you had not, go on with your turn first. Do\n" +
+		"not redo work that is done. End with the status block as the last thing in your\n" +
+		"reply."
+}
+
 func uncommittedPrompt(porcelain, terminal string, local bool) string {
 	first := "kingpin pushes only commits, and the worktree has changes that are not\ncommitted:"
 	if local {

@@ -1115,6 +1115,87 @@ func TestCorrectionThenStop(t *testing.T) {
 	})
 }
 
+// A harness that cannot tell a turn's reply gives none, and says why. The role
+// is told that, and not that its reply lacked a status, and to write the reply
+// again with the status it had: a lead that had sent a brief is not to end the
+// step instead. A loop that is killed before it acts on such a turn does the
+// same once it is resumed.
+func TestAReplyThatTheHarnessCannotTell(t *testing.T) {
+	const why = "the session was compacted"
+	for _, killed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("killed=%v", killed), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.gh.checksFor = passing
+				w.agent.delegate = true
+				// kingpin asks for no brief, so the block that ends the step is
+				// one the lead could take for the status to send.
+				w.agent.work = []status.Piece{{Piece: "X in a.go", By: status.ByLead, Why: "a one-line change"}}
+				w.agent.findings = map[int][]review.Finding{1: {}}
+				lost := map[string]string{} // role -> its reply that was not read
+				w.unread = func(role, reply string) string {
+					if _, ok := lost[role]; ok || (role == profile.Lead && !strings.Contains(reply, `"delegate"`)) {
+						return ""
+					}
+					lost[role] = reply
+					if killed {
+						w.mu.Lock()
+						w.crashAt = len(w.points) + 1
+						w.mu.Unlock()
+					}
+					return why
+				}
+				w.agent.override = func(role, prompt string) (string, bool, bool) {
+					again := strings.Contains(prompt, "## kingpin could not read your reply")
+					return lost[role], false, again
+				}
+				d := w.newRun(withSidekick)
+				crashes := 0
+				for crashed := "first"; crashed != ""; {
+					var err error
+					if crashed, err = w.loop(t.Context(), d); err != nil {
+						t.Fatal(err)
+					}
+					if crashed != "" && crashed != "turn:finished" {
+						t.Fatalf("crashed at %q", crashed)
+					}
+					crashes += len(crashed) / len("turn:finished")
+				}
+				if want := map[bool]int{true: 3}[killed]; crashes != want {
+					t.Errorf("the loop was killed %d times, want %d", crashes, want)
+				}
+				if st, err := d.Load(); err != nil || st.Status != run.Ended || !st.Ready || st.Round != 1 {
+					t.Fatalf("%v, %+v", err, st)
+				}
+				shapes := map[string]string{profile.Lead: "\n\n`done` ends this step, with this status block:", profile.Sidekick: "\n\n" + reportShape, profile.Reviewer: ""}
+				for role, shape := range shapes {
+					var got []string
+					for _, p := range w.prompts[role] {
+						if strings.Contains(p, "## kingpin could not") {
+							got = append(got, p)
+						}
+					}
+					if len(got) != 1 {
+						t.Fatalf("%s: %d such prompts:\n%s", role, len(got), strings.Join(got, "\n====\n"))
+					}
+					if !strings.HasPrefix(got[0], "## kingpin could not read your reply\n\n- "+why+shape) ||
+						!strings.Contains(got[0], "with the status that it had, whichever that was: a\nbrief goes with `delegate` again.") {
+						t.Errorf("%s:\n%s", role, got[0])
+					}
+				}
+				if p := w.prompts[profile.Sidekick][0]; !strings.Contains(p, "Brief: implement X in a.go") {
+					t.Errorf("the sidekick did not get the brief:\n%s", p)
+				}
+				for _, e := range w.events {
+					if e.Kind == KindRejected && e.Text != why {
+						t.Errorf("rejected for %q, want %q", e.Text, why)
+					}
+				}
+			})
+		})
+	}
+}
+
 // --max-rounds stops after that round's review, without starting a fix that
 // no review would check, and the stop names the --max-rounds that goes on: a
 // plain resume reads the same review and stops again, and a resume with the

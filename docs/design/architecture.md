@@ -226,9 +226,9 @@ adapter that treated them as the same would be wrong. All of this was measured o
     turn: such a message is otherwise one that was cut off, or one that a stop hook or
     a background task followed.
   - When the turn has one of those too, the adapter cannot tell the summary from, say,
-    the first half of the reply. It returns an empty reply, and the loop, which
-    finds no status in it, has the model write the reply again, whole. The last message
-    alone would not do: it can be the second half of a brief, with a valid status.
+    the first half of the reply. It returns no reply, and says why, and the loop has the
+    model write the reply again, whole. The last message alone would not do: it can be
+    the second half of a brief, with a valid status.
 
   In both cases a notice says that maki compacted the session, because the log shows the
   summary among the role's own words. The size of the requests does not tell where a
@@ -674,6 +674,14 @@ said nothing of its brief. On 2026-12-09 one run's lead ended a brief of
 block, after "The brief above is unchanged" and a sentence on the piece it covered.
 Those 29 words were the brief the sidekick got. It wrote the docs that the sentence
 named, and the lead wrote the tests the brief had asked for itself.
+
+A turn can also finish with a reply that the harness cannot tell from the rest of its
+stream, as maki's can after a compaction ([maki, added since](#maki-added-since)). The
+role may have written a good reply, so it is not told that its status was wrong. It is
+told that kingpin has neither the text nor the status, and why, and to write the whole
+reply again with the status that it had: a lead that had sent a brief must not take
+the block that ends the step, which is shown for its form, for the one to send. This
+counts as the one more turn that a reply gets.
 
 One format serves every harness. claude's `--json-schema` is not used. Measured: it
 works on each turn of a resumed session, but the reply is then the JSON alone,

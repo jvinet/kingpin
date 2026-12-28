@@ -96,9 +96,10 @@ type Turn struct {
 	Proc     *harness.Proc `json:"proc,omitempty"`
 	Started  time.Time     `json:"started"`
 	Finished bool          `json:"finished,omitempty"`
-	Stopped  string        `json:"stopped,omitempty"` // why it was stopped, if it was
-	Message  string        `json:"message,omitempty"` // a person's message to continue it with
-	Error    string        `json:"error,omitempty"`   // why it failed, if it did
+	NoReply  string        `json:"no_reply,omitempty"` // why it finished with no reply, if the harness could not tell what the reply was
+	Stopped  string        `json:"stopped,omitempty"`  // why it was stopped, if it was
+	Message  string        `json:"message,omitempty"`  // a person's message to continue it with
+	Error    string        `json:"error,omitempty"`    // why it failed, if it did
 	// Correction: this turn corrects a reply whose status kingpin rejected. A
 	// correction's reply that is rejected again stops the run, with the
 	// problems in Rejected; a resume then grants one more correction.

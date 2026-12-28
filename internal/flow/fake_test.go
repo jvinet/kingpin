@@ -1452,6 +1452,9 @@ type world struct {
 	spent    map[string][]float64
 	// stream is what every turn writes to its harness's stream.
 	stream string
+	// unread, when set, is asked about each reply: with a reason, the harness
+	// cannot tell the reply, and the turn finishes with the reason instead.
+	unread func(role, reply string) string
 }
 
 type crashPanic struct{ point string }
@@ -1742,7 +1745,13 @@ func (s *fakeSession) Turn(ctx context.Context, prompt string, tio harness.TurnI
 	s.w.completed[s.role]++
 	cost := s.w.turnCost
 	s.w.mu.Unlock()
-	return harness.Result{Text: reply, Usage: harness.Usage{OutputTokens: 10, CostUSD: cost},
+	why := ""
+	if s.w.unread != nil {
+		if why = s.w.unread(s.role, reply); why != "" {
+			reply = ""
+		}
+	}
+	return harness.Result{Text: reply, NoReply: why, Usage: harness.Usage{OutputTokens: 10, CostUSD: cost},
 		SessionCostUSD: s.spec.SessionCostUSD + cost}, nil
 }
 
