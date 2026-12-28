@@ -252,6 +252,12 @@ adapter that treated them as the same would be wrong. All of this was measured o
   with the error, as it does under the other harnesses, and the run stops and says so.
   Any message or tool result starts the 10 minutes again. maki itself gives up on a
   rate limit that names no time to wait, after 5 tries (its docs).
+- **A turn that was not saved can say `success`.** When maki cannot write its session,
+  for example in a directory it may not write to, the `result` record and the exit
+  status are those of any finished turn, and only a line on stderr says so (measured,
+  and in its docs). The adapter reads that line and fails the turn. The role's next turn
+  would otherwise know nothing of this one, and after a session's first turn there would
+  be no session: maki would refuse to resume it, and so would every `kingpin resume`.
 
 Taking over works as it does in the others (measured, in the full-screen view): maki's
 own interface opened a session that only headless turns had written, and answered from
@@ -853,7 +859,9 @@ From that:
   it declines to resume a session from another directory. maki too exits 0 when the
   model call fails, and when the output limit cut the reply off. hax exits 130 after a
   stop that saved its work. A turn finished only when its stream ends as the
-  [table](#what-each-harness-offers-headless) says a finished turn's does.
+  [table](#what-each-harness-offers-headless) says a finished turn's does. Under maki,
+  stderr must not say, either, that the turn was not saved
+  ([maki, added since](#maki-added-since)).
 - **Each harness starts in a process group of its own**, so a Ctrl-C typed at the
   terminal reaches kingpin and not the harness.
 - **A stopped session is told so.** Its next prompt says that the turn was stopped,
@@ -870,8 +878,11 @@ machine, saves nothing of it (measured with SIGKILL, and in its docs). What the 
 did in the worktree is still there, but its prompt is gone from the session, with the
 answers or the findings that it carried. The same goes for a turn that maki never
 started, because another maki has the session open or a plugin does not load. Such a
-turn's stream has no `result` record, and the prompt that goes on from it repeats the
-lost one whole, as it does under every harness for a session with no finished turn.
+turn's stream has no `result` record. Two kinds of turn have one and are not saved
+either (measured): one whose prompt a plugin refused, whose `stop_reason` is `dropped`,
+and one that maki could not write, which it says on stderr. After each of these, the
+prompt that goes on from the turn repeats the lost one whole, as it does under every
+harness for a session with no finished turn.
 
 ### Restarting a run
 

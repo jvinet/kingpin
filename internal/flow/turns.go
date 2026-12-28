@@ -179,7 +179,8 @@ func (l *Loop) withLostPrompt(role string, n int, prompt string) (string, bool) 
 // role's session. A turn with no stream to read counts as one that never ran.
 func (l *Loop) unsaved(role string, n int) bool {
 	stream, _ := os.ReadFile(filepath.Join(l.Dir.TurnDir(n), "stream.jsonl"))
-	return harness.Unsaved(l.st.Bindings.Of(role).Profile.Harness, stream)
+	stderr, _ := os.ReadFile(filepath.Join(l.Dir.TurnDir(n), "stderr.log"))
+	return harness.Unsaved(l.st.Bindings.Of(role).Profile.Harness, stream, stderr)
 }
 
 // baseTip returns the commit the base branch is at, for a local run's guard

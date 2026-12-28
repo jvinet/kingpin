@@ -1450,8 +1450,8 @@ type world struct {
 	// SessionCostUSD that each of its sessions was opened with, one per turn.
 	turnCost float64
 	spent    map[string][]float64
-	// stream is what every turn writes to its harness's stream.
-	stream string
+	// stream and stderr are what every turn writes to its harness's.
+	stream, stderr string
 	// unread, when set, is asked about each reply: with a reason, the harness
 	// cannot tell the reply, and the turn finishes with the reason instead.
 	unread func(role, reply string) string
@@ -1728,6 +1728,9 @@ func (s *fakeSession) Turn(ctx context.Context, prompt string, tio harness.TurnI
 	}
 	if tio.Stream != nil {
 		_, _ = io.WriteString(tio.Stream, s.w.stream)
+	}
+	if tio.Stderr != nil {
+		_, _ = io.WriteString(tio.Stderr, s.w.stderr)
 	}
 	s.w.mu.Lock()
 	s.w.prompts[s.role] = append(s.w.prompts[s.role], prompt)

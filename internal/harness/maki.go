@@ -159,6 +159,11 @@ var (
 	makiUnknownSession = regexp.MustCompile(`(?m)^✖ not found: [1-9A-HJ-NP-Za-km-z]+$`)
 )
 
+// makiSaveFailed is what maki says on stderr when it could not write a turn to
+// its session, and all that it says: the result record and the exit status are
+// those of a turn that was saved.
+var makiSaveFailed = regexp.MustCompile(`(?m)^maki: failed to save session \S+: (.+)$`)
+
 // How a denied call's result opens, and the advice to the model that ends it.
 const (
 	makiDenied     = "Permission denied for "
@@ -349,6 +354,12 @@ func (m *makiParser) finish(exit int, stderr string) (Result, error) {
 		return Result{}, m.fail("the stream has no result record", exit, stderr)
 	}
 	reason := m.unfinished(r)
+	if failed := makiSaveFailed.FindStringSubmatch(stderr); reason == "" && failed != nil {
+		// The next turn would go on without this one, or, after a session's first
+		// turn, find no session, and so would every resume of the run.
+		reason = "maki could not save the turn to its session: " + clip(failed[1], 300)
+		stderr = strings.TrimSpace(makiSaveFailed.ReplaceAllString(stderr, ""))
+	}
 	var text, noReply string
 	if reason == "" {
 		var ok bool
@@ -406,17 +417,24 @@ func (m *makiParser) fail(reason string, exit int, stderr string) error {
 	return &TurnError{Harness: Maki, Reason: reason, Exit: exit, Stderr: clip(stderr, 600)}
 }
 
-// makiSaved reports whether maki saved the turn whose stream this is to its
-// session. It saves a turn as the turn ends, however it ends, and then writes
-// the result record. A maki that was killed at once, or that never started the
-// turn, writes none.
-func makiSaved(stream []byte) bool {
+// makiSaved reports whether maki saved the turn with this stdout and stderr to
+// its session. It saves a turn as the turn ends, also one that failed or was
+// stopped, and then writes the result record. It does not save:
+//
+//   - a turn that it was killed in, or never started: it writes no result;
+//   - a prompt that a plugin refused: the result says dropped;
+//   - a turn that it could not write, which only stderr says.
+func makiSaved(stream, stderr []byte) bool {
+	if makiSaveFailed.Match(stderr) {
+		return false
+	}
 	for line := range bytes.Lines(stream) {
 		var rec struct {
-			Type string `json:"type"`
+			Type       string `json:"type"`
+			StopReason string `json:"stop_reason"`
 		}
 		if json.Unmarshal(line, &rec) == nil && rec.Type == "result" {
-			return true
+			return rec.StopReason != "dropped"
 		}
 	}
 	return false

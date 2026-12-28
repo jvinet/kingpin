@@ -37,7 +37,8 @@ before changing anything.
     `end_turn` (a reply cut off at the output limit says success too). That
     record's text is not the reply: the parser builds it from the assistant
     records, some of which can be a compaction's summary. Only `num_turns`,
-    which does not count a summary, tells.
+    which does not count a summary, tells. And stderr must not say that maki
+    failed to save the session: the record says success then too.
 - A stopped turn leaves no process behind. Each harness runs its shell commands
   in a session of its own, so a signal to the harness's process group does not
   reach them: `Stop` lists the descendants first, sends the harness SIGTERM,

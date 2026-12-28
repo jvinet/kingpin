@@ -289,6 +289,37 @@ func TestMakiErrorHoldsItsStderr(t *testing.T) {
 	}
 }
 
+// maki says success, and exits 0, when it could not write the turn to its
+// session. The turn is no finished one: the session's next turn would go on
+// without it, or find no session at all.
+func TestMakiTurnThatWasNotSaved(t *testing.T) {
+	const want = "maki could not save the turn to its session: Permission denied (os error 13)"
+	res, events, _, err := replay(t, Maki, "maki-0.8.2-not-saved")
+	var te *TurnError
+	if !errors.As(err, &te) || te.Reason != want || te.Stderr != "" {
+		t.Errorf("error %v, want the reason %q, and not maki's lines again", err, want)
+	}
+	if hasEvent(events, KindDone, "", "") || !hasEvent(events, KindError, "", want) {
+		t.Errorf("events %v", kinds(events))
+	}
+	if res.Usage.OutputTokens != 40 {
+		t.Errorf("usage %+v: the turn cost what it cost", res.Usage)
+	}
+	// Another program's line that quotes maki's is not maki's.
+	lines, _ := loadFixture(t, "maki-0.8.2-turn")
+	p := makiAdapter{}.newParser(func(Event) {}, nil, 0)
+	for _, l := range lines {
+		p.line(l)
+	}
+	if _, err := p.finish(0, "a plugin's log: maki: failed to save session x: no"); err != nil {
+		t.Errorf("a quoted line: %v", err)
+	}
+	// What else went wrong comes first.
+	if _, _, _, err := replay(t, Maki, "maki-0.8.2-not-saved-stopped"); !errors.As(err, &te) || !strings.Contains(te.Reason, "stopped on") {
+		t.Errorf("a stopped turn: error %v", err)
+	}
+}
+
 // A result that says success with no message before it is not a finished turn:
 // the stream is then not the one this parser knows.
 func TestMakiResultWithNoMessage(t *testing.T) {

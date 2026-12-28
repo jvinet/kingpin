@@ -1004,23 +1004,24 @@ func TestSteerStopsTheRunningTurn(t *testing.T) {
 
 // A stopped turn of a session that has finished turns is in the session, so its
 // prompt does not go again: except under maki, which saves a turn as it ends,
-// when the turn's stream shows no end.
+// when the turn's stream shows no end, or its stderr that maki could not.
 func TestALostTurnsPromptGoesAgain(t *testing.T) {
 	const saved = `{"type":"result","subtype":"error"}` + "\n"
 	for _, c := range []struct {
-		name, harness, stream string
-		again                 bool
+		name, harness, stream, stderr string
+		again                         bool
 	}{
-		{"maki, killed", harness.Maki, `{"type":"system","subtype":"init"}` + "\n", true},
-		{"maki, never started", harness.Maki, "", true},
-		{"maki, saved", harness.Maki, saved, false},
-		{"claude, which writes no result when it is stopped", harness.Claude, "", false},
+		{"maki, killed", harness.Maki, `{"type":"system","subtype":"init"}` + "\n", "", true},
+		{"maki, never started", harness.Maki, "", "", true},
+		{"maki, saved", harness.Maki, saved, "maki: something else\n", false},
+		{"maki, which could not save it", harness.Maki, saved, "maki: failed to save session 75GGuTddFF81XuScDd7Mf7: Permission denied (os error 13)\n", true},
+		{"claude, which writes no result when it is stopped", harness.Claude, "", "", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				w := newWorld(t)
 				w.gh.checksFor = passing
-				w.stream = c.stream
+				w.stream, w.stderr = c.stream, c.stderr
 				turns := 0
 				w.agent.override = func(role, prompt string) (string, bool, bool) {
 					if role == profile.Lead {

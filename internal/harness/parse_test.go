@@ -538,8 +538,9 @@ func TestNamesListsEveryHarness(t *testing.T) {
 	}
 }
 
-// A turn is missing from a maki session when maki was killed at once or never
-// started it. A turn that ended, however it did, was saved.
+// A turn is missing from a maki session when maki was killed at once, never
+// started it, or could not write it, and when a plugin refused its prompt. Any
+// other turn that ended was saved, also one that failed or was stopped.
 func TestUnsaved(t *testing.T) {
 	for _, c := range []struct {
 		harness, fixture string
@@ -548,6 +549,9 @@ func TestUnsaved(t *testing.T) {
 		{Maki, "maki-0.8.2-killed", true},
 		{Maki, "maki-0.8.2-session-locked", true},
 		{Maki, "maki-0.8.2-bad-plugin", true},
+		{Maki, "maki-0.8.2-dropped", true},
+		{Maki, "maki-0.8.2-not-saved", true},
+		{Maki, "maki-0.8.2-not-saved-stopped", true},
 		{Maki, "maki-0.8.2-stopped", false},
 		{Maki, "maki-0.8.2-error-429", false},
 		{Maki, "maki-0.8.2-turn", false},
@@ -559,7 +563,8 @@ func TestUnsaved(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := Unsaved(c.harness, stream); got != c.want {
+		_, meta := loadFixture(t, c.fixture)
+		if got := Unsaved(c.harness, stream, []byte(meta.Stderr)); got != c.want {
 			t.Errorf("%s: unsaved %v, want %v", c.fixture, got, c.want)
 		}
 	}

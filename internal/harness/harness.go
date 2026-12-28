@@ -143,8 +143,9 @@ type Session interface {
 	// session creates the conversation; every later one resumes it by ID.
 	//
 	// The error is nil only when the harness's stream says that the turn finished:
-	// an exit status does not say. Canceling ctx stops the turn, and Turn then
-	// returns ctx's error. The session stays resumable.
+	// an exit status does not say. A turn that the harness says it could not save is
+	// an error too, because the session would not hold it. Canceling ctx stops the
+	// turn, and Turn then returns ctx's error. The session stays resumable.
 	Turn(ctx context.Context, prompt string, tio TurnIO) (Result, error)
 
 	// ID is the harness's session ID, or "" while it is not known yet (hax reports
@@ -275,11 +276,11 @@ func Valid(p Profile) error {
 }
 
 // Unsaved reports whether a turn that did not finish may be missing from its
-// session, by the turn's stream (TurnIO.Stream), so that the session's next
-// prompt has to repeat the turn's. Only maki is known to save a turn as it ends,
-// and not as it goes.
-func Unsaved(harness string, stream []byte) bool {
-	return harness == Maki && !makiSaved(stream)
+// session, by the turn's output (TurnIO's Stream and Stderr), so that the
+// session's next prompt has to repeat the turn's. Only maki is known to save a
+// turn as it ends, and not as it goes.
+func Unsaved(harness string, stream, stderr []byte) bool {
+	return harness == Maki && !makiSaved(stream, stderr)
 }
 
 func oneOf(v string, allowed []string) bool { return slices.Contains(allowed, v) }
