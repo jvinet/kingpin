@@ -324,6 +324,7 @@ func TestMakiFinishesDespiteAnOutage(t *testing.T) {
 func TestMakiErrorsAreNotTakenForASession(t *testing.T) {
 	for _, stderr := range []string{
 		"✖ load init.lua files\n└─ runtime error: ✖ not found: team_rules",
+		"✖ load init.lua files\n└─ runtime error: ✖ not found: teams", // it could be a session's ID
 		"✖ load init.lua files\n└─ ✖ --session-id names a session that already exists: x",
 		"✖ not found: the rules of the team",
 	} {
@@ -402,6 +403,15 @@ func TestMakiUsage(t *testing.T) {
 	// A turn that did not finish cost what it cost.
 	if res, _, _, err := replay(t, Maki, "maki-0.8.2-max-tokens"); err == nil || res.Usage.OutputTokens != 40 {
 		t.Errorf("a reply that was cut off: usage %+v, %v", res.Usage, err)
+	}
+	// No provider in the recorded streams reports a cache write.
+	lines, _ := loadFixture(t, "maki-0.8.2-turn")
+	p := makiAdapter{}.newParser(func(Event) {}, nil, 0)
+	for _, l := range lines {
+		p.line([]byte(strings.Replace(string(l), `"cache_creation_input_tokens":0`, `"cache_creation_input_tokens":512`, 1)))
+	}
+	if res, err := p.finish(0, ""); err != nil || res.Usage.CacheWriteTokens != 512 {
+		t.Errorf("a cache write of 512: usage %+v, %v", res.Usage, err)
 	}
 }
 
