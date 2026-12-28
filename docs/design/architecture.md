@@ -199,11 +199,17 @@ adapter that treated them as the same would be wrong. All of this was measured o
   request as without them, and says nothing. So kingpin refuses a maki profile that
   sets an effort, in `effort` or in `args`: a person would believe that it applied. The
   thinking level can be set for every maki session, headless ones included, with
-  `always_thinking` in `~/.config/maki/init.lua`.
+  `always_thinking` in `~/.config/maki/init.lua`. Without it, a level that a person
+  picks with `/thinking` in maki's own interface, in a takeover or in a session that has
+  nothing to do with the run, holds for every maki turn from then on, resumed sessions
+  included (measured). It can raise what the maki roles cost, and kingpin does not see
+  it. `always_thinking` wins over that level (measured).
 - **A model names its provider**, as in `opencode/deepseek-v4.1-flash`, and kingpin
-  refuses one that does not. A profile with no model runs on the one that maki used
-  last, so it can change between two runs. When there is none, maki takes the
-  `default_model` of its own config, and then any model it has a key for (its help).
+  refuses one that does not. A profile with no model runs on the one that a person last
+  picked in maki's own interface, which a headless turn never changes. So it can change
+  between two turns of one session (measured), and a profile should name its model. When
+  none was picked, maki takes the `default_model` of its own config, and then any model
+  it has a key for (its help).
 - **The `result` record's text is not the reply.** It runs the model's messages
   together, with nothing between them: what it said before each tool call too, and even
   the half of a message that was lost with its connection and sent again. So the adapter
