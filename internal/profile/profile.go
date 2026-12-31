@@ -56,6 +56,15 @@ type Limits struct {
 	MaxTasks      int      `yaml:"max_tasks" json:"max_tasks"`
 	ChecksSettle  Duration `yaml:"checks_settle" json:"checks_settle"`
 	ChecksWait    Duration `yaml:"checks_wait" json:"checks_wait"`
+	// ReviewDuringChecks starts a review while GitHub's checks still run. It
+	// is nil when it is not set, and then off: see ReviewsDuringChecks.
+	ReviewDuringChecks *bool `yaml:"review_during_checks" json:"review_during_checks,omitempty"`
+}
+
+// ReviewsDuringChecks reports whether a review starts while GitHub's checks
+// still run.
+func (l Limits) ReviewsDuringChecks() bool {
+	return l.ReviewDuringChecks != nil && *l.ReviewDuringChecks
 }
 
 // DefaultLimits are the design's defaults. max_tasks is a first guess.
@@ -97,10 +106,14 @@ func (l Limits) WithDefaults() Limits {
 	if l.ChecksWait > 0 {
 		d.ChecksWait = l.ChecksWait
 	}
+	if l.ReviewDuringChecks != nil {
+		d.ReviewDuringChecks = l.ReviewDuringChecks
+	}
 	return d
 }
 
-// Override returns l with every non-zero field of o applied.
+// Override returns l with every field that o sets applied: every number,
+// severity and duration that is not zero, and ReviewDuringChecks on or off.
 func (l Limits) Override(o Limits) Limits {
 	if o.MaxRounds > 0 {
 		l.MaxRounds = o.MaxRounds
@@ -122,6 +135,9 @@ func (l Limits) Override(o Limits) Limits {
 	}
 	if o.ChecksWait > 0 {
 		l.ChecksWait = o.ChecksWait
+	}
+	if o.ReviewDuringChecks != nil {
+		l.ReviewDuringChecks = o.ReviewDuringChecks
 	}
 	return l
 }

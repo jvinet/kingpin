@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -195,6 +196,7 @@ type limitFlags struct {
 	maxRounds, fullReviews, maxCheckFixes, maxTasks int
 	blockOn                                         string
 	checksSettle, checksWait                        time.Duration
+	reviewDuringChecks                              *bool // nil when the flag is not given
 	unattended                                      bool
 }
 
@@ -206,6 +208,16 @@ func (l *limitFlags) add(fs *flag.FlagSet) {
 	fs.IntVar(&l.maxTasks, "max-tasks", 0, "Stop after n delegations (default 20)")
 	fs.DurationVar(&l.checksSettle, "checks-settle", 0, "Wait for GitHub's checks to start (default 60s)")
 	fs.DurationVar(&l.checksWait, "checks-wait", 0, "Check wait and .kingpin.yaml timeout (default 30m)")
+	// Not a BoolVar: --review-during-checks=false turns off what the config
+	// turns on, and a flag that is not given leaves it.
+	fs.BoolFunc("review-during-checks", "Review while GitHub's checks run (default off)", func(s string) error {
+		on, err := strconv.ParseBool(s)
+		if err != nil {
+			return errors.New("it takes true or false")
+		}
+		l.reviewDuringChecks = &on
+		return nil
+	})
 	fs.BoolVar(&l.unattended, "unattended", false, "The lead decides questions it marks cheap to undo")
 }
 
@@ -216,6 +228,7 @@ func (l *limitFlags) limits() (profile.Limits, error) {
 	o := profile.Limits{
 		MaxRounds: l.maxRounds, BlockOn: l.blockOn, FullReviews: l.fullReviews, MaxCheckFixes: l.maxCheckFixes, MaxTasks: l.maxTasks,
 		ChecksSettle: profile.Duration(l.checksSettle), ChecksWait: profile.Duration(l.checksWait),
+		ReviewDuringChecks: l.reviewDuringChecks,
 	}
 	return o, o.Validate()
 }

@@ -321,11 +321,13 @@ used.
 | `max_tasks` | `20` | Stop after this many delegations to the sidekick. |
 | `checks_settle` | `60s` | In a run with a PR, how long to wait after a push for GitHub's first check and its conflict status. Only GitHub's checks count: `.kingpin.yaml`'s checks start at once and do not end the wait. If no GitHub check appears, the step goes on with `.kingpin.yaml`'s checks, or with none; it counts as merging cleanly when no conflict status appears. It also bounds the wait for GitHub to start a check that kingpin runs again, and the run stops if GitHub has not. |
 | `checks_wait` | `30m` | How long to wait for GitHub's pending checks, and the default `timeout` of every `.kingpin.yaml` check that sets none. |
+| `review_during_checks` | `false` | In a run with a PR, start a round's review while GitHub's checks still run, not after them. The verdict then waits for the checks, for up to `checks_wait` after the review, so that one fix gets the findings and the checks that failed. If a check fails and the review found nothing that blocks, fixing the check takes one more round. The review still waits for the checks when one has already failed, and in the last round (`max_rounds`). It always waits for `.kingpin.yaml`'s checks, which run in the worktree it reads. |
 
 Omitted or `0` values use the default. Durations use Go syntax (`90s`, `5m`,
 `1h30m`). Every limit has a matching CLI flag (`--max-rounds`, etc.) that
 overrides the file for one run or on `kingpin resume` (e.g.
-`kingpin resume --max-rounds 5`).
+`kingpin resume --max-rounds 5`). `--review-during-checks` turns that setting
+on, and `--review-during-checks=false` turns it off.
 
 ### Notify
 

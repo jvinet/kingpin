@@ -206,6 +206,17 @@ func TestFullReviewsFlagInHelp(t *testing.T) {
 	}
 }
 
+// --review-during-checks is a switch, so its help shows no value.
+func TestReviewDuringChecksFlagInHelp(t *testing.T) {
+	t.Setenv("KINGPIN_ROLE", "")
+	for _, name := range []string{"ship", "review", "resume"} {
+		_, out, _ := kingpinStreams(t, "help", name)
+		if !regexp.MustCompile(`(?m)^  --review-during-checks +Review while GitHub's checks run \(default off\)$`).MatchString(out) {
+			t.Errorf("kingpin help %s lacks --review-during-checks:\n%s", name, out)
+		}
+	}
+}
+
 // A flag's own default shows; a flag whose default comes from the config,
 // whose own is the zero value, says so in its description instead.
 func TestFlagDefaults(t *testing.T) {

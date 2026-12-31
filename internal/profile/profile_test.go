@@ -77,6 +77,7 @@ func TestLoadRejects(t *testing.T) {
 		"bad block_on":          "limits:\n  block_on: nit\n",
 		"negative full_reviews": "limits:\n  full_reviews: -1\n",
 		"bad duration":          "limits:\n  checks_wait: soon\n",
+		"bad review_during":     "limits:\n  review_during_checks: maybe\n",
 		"notify string":         "notify: pigeon hook kingpin\n",
 		"notify no prog":        "notify: [\"\", hook, kingpin]\n",
 	} {
@@ -119,6 +120,45 @@ func TestFullReviews(t *testing.T) {
 	}
 	if !strings.Contains(string(b), `"full_reviews":3`) {
 		t.Errorf("JSON %s lacks \"full_reviews\":3", b)
+	}
+}
+
+// review_during_checks is off until it is set. A config sets it either way, a
+// flag's Override replaces it with on or off, and one that is not given
+// leaves it.
+func TestReviewDuringChecks(t *testing.T) {
+	for body, want := range map[string]bool{
+		"":                           false,
+		"limits:\n  max_rounds: 4\n": false,
+		"limits:\n  review_during_checks: false\n": false,
+		"limits:\n  review_during_checks: true\n":  true,
+	} {
+		c, err := Load(writeConfig(t, body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := c.Limits.WithDefaults()
+		if got := l.ReviewsDuringChecks(); got != want {
+			t.Errorf("config %q: %v, want %v", body, got, want)
+		}
+		if got := l.Override(Limits{}).ReviewsDuringChecks(); got != want {
+			t.Errorf("config %q, no flag: %v, want %v", body, got, want)
+		}
+		for _, on := range []bool{true, false} {
+			o := l.Override(Limits{ReviewDuringChecks: &on})
+			if o.ReviewsDuringChecks() != on {
+				t.Errorf("config %q, flag %v: %v", body, on, !on)
+			}
+			// A run keeps its limits in run.json.
+			b, err := json.Marshal(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var back Limits
+			if err := json.Unmarshal(b, &back); err != nil || back.ReviewsDuringChecks() != on {
+				t.Errorf("flag %v reads back from %s as %v, %v", on, b, back.ReviewsDuringChecks(), err)
+			}
+		}
 	}
 }
 

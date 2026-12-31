@@ -1875,6 +1875,10 @@ no stream holds a compaction event.
    alongside GitHub's in a run with a PR: they start after the conflict check and
    progress while kingpin waits for GitHub's, and `--checks-settle` counts
    GitHub's checks only (see [Checks that kingpin runs](#checks-that-kingpin-runs)).
+   With `review_during_checks`, which is off by default, the review can start
+   while GitHub's checks still run, and the verdict then waits for them, whatever
+   the review found (see
+   [A review while the checks run](#a-review-while-the-checks-run)).
    A run with no pull request runs only those checks, if any, and asks git
    whether the branch merges instead of GitHub (see
    [Without a pull request](#without-a-pull-request)).
@@ -2040,6 +2044,63 @@ check fix; the lead's diagnosis held each time, and in all 5 runs the next run o
 the check passed; only a new commit moved each run on: twice an empty commit a
 person asked for, twice a merge of the base branch, and once a change to an
 unrelated test; from the stop to the next push took 10 to 74 minutes.
+
+### A review while the checks run
+
+By default a round's review starts once GitHub's checks have finished, so a check
+that fails is fixed before any review. With `review_during_checks: true` under
+`limits`, or `--review-during-checks`, the review starts while they run, and the
+verdict waits for them. `run.json` keeps the setting, so a resume has it too, and
+`--review-during-checks=false` turns it off. It changes nothing in a run with no
+pull request, which has no GitHub checks.
+
+The conflict check, `--checks-settle` and `.kingpin.yaml`'s checks come first, as
+without the setting. `.kingpin.yaml`'s checks run in the worktree that the reviewer
+reads, and kingpin stops the run when a review changes the worktree. Then the
+review starts if some of GitHub's checks are pending and none has failed. The step
+still waits for GitHub's checks:
+
+- when a check has failed already. The commit needs a fix, so the lead fixes the
+  check before any review. A check that kingpin runs again shows its failed run
+  until GitHub starts the new one, so it holds the review back until then;
+- in the last round, the one at `--max-rounds`. A check that fails after that
+  round's review would stop the run, because no round is left to review its fix.
+  One that fails before the review is fixed within the round;
+- when the round has its review already, after a check fix that pushed nothing.
+
+The reviewer's prompt names the checks that still run, and says that the reviewer
+is not to wait for them and that a running check is no finding. When the review
+ends, kingpin waits for every pending check, for at most `--checks-wait` from then,
+whatever the review found. So one fix gets the findings and the checks that failed,
+and the round's review comment shows how the checks ended.
+
+When a check failed and no finding blocks, the lead gets a check fix. If that fix
+pushes a commit, the next round reviews it, so the failure costs a round that it
+does not cost without the setting. If it rejects the failure, kingpin runs the
+check again in the same round.
+
+`run.json` records that a round's review started early (`early_review`) until the
+review's comment is posted, so a loop killed in between still waits for the checks.
+The count of check fixes in a row goes back to 0 when the checks step sees no check
+fail. Before an early review it stands, and the verdict sets it to 0 when no check
+failed. So a check that fails after every early review still stops the run at
+`--max-check-fixes`.
+
+**Evidence.** Measured on 2026-12-31 over the 37 runs with a PR created from
+2026-12-11, none of which had the setting. They had 124 reviews that followed a
+checks step:
+
+- 90 of those reviews would have started early. Their checks would have run beside
+  the review for a median of 5m53s, 7.4 hours in all, and a median of 13m55s a run.
+  86 of the 90 reviews took longer than the wait for the checks had.
+- A check failed in 11 rounds. Two of them were a run's last round, and neither
+  review there had a finding that blocked, so an early review would have stopped
+  both runs.
+- Eight of the other nine rounds got a review after their check fix, and each of
+  the eight had a finding that blocked. One fix could have taken both, at no cost
+  in rounds.
+
+The setting is off by default because no real run has used it yet.
 
 ### Starting without a GitHub issue
 
@@ -3211,6 +3272,7 @@ limits:
   max_tasks: 20
   checks_settle: 60s
   checks_wait: 30m
+  review_during_checks: false
 notify: ["/home/you/.tmux/plugins/pigeon/bin/pigeon", "hook", "kingpin"]  # optional
 ```
 

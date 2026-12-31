@@ -2,6 +2,7 @@ package review
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -223,6 +224,9 @@ type PromptInput struct {
 	// Guide is GuideFile as the base branch has it, or "" when the base
 	// branch has none.
 	Guide string
+	// Early: the review started while GitHub's checks still ran. kingpin waits
+	// for them before it decides the verdict.
+	Early bool
 	// NoPR: the run has no pull request. The prompt names the branch and the
 	// base, and quotes Title and Description.
 	NoPR bool
@@ -468,6 +472,10 @@ outside the repository.
 		}
 	}
 	fmt.Fprintf(&b, "\nThe issue: %s.\n\nThe checks on %s: %s\n", in.Issue, short, checksLine(in.Checks))
+	if in.Early && slices.ContainsFunc(in.Checks, CheckRun.Pending) {
+		b.WriteString("This review started while they run. Do not wait for them: kingpin waits for\n" +
+			"every check before it decides the verdict. That a check still runs is no finding.\n")
+	}
 	if in.NoPR {
 		desc := "(no description)"
 		if strings.TrimSpace(in.Description) != "" {

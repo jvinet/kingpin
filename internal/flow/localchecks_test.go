@@ -2805,7 +2805,7 @@ func TestTheSettleWaitStopsWhenGitHubCannotBeRead(t *testing.T) {
 					t.Fatal(err)
 				}
 				c.set(w)
-				_, err = l.waitChecks(t.Context())
+				_, _, err = l.waitChecks(t.Context())
 				var stop *Stop
 				if !errors.As(err, &stop) {
 					t.Fatalf("waitChecks = %v, want a *Stop", err)
