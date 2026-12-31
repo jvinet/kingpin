@@ -145,7 +145,7 @@ func (f Finding) Where() string {
 // 11 raised no blocking finding, and their verdicts were ready: one counted
 // 13 untested paths of 55 and raised one finding on a missing test, a low.
 // Why the others were no finding was in the reviewer's notes, when it was
-// anywhere, and the lead that fixed a round's findings never saw the rest.
+// anywhere.
 type Untested struct {
 	Path string `json:"path"`
 	Line int    `json:"line,omitempty"`
@@ -305,18 +305,6 @@ func (r *Reviewed) FindingOf(u Untested) (Finding, bool) {
 		return Finding{}, false
 	}
 	return r.Findings[u.Finding-1], true
-}
-
-// NoFinding returns the untested paths the reviewer raised no finding on,
-// each with its reason.
-func (r *Reviewed) NoFinding() []Untested {
-	var out []Untested
-	for _, u := range r.Untested {
-		if _, ok := r.FindingOf(u); !ok {
-			out = append(out, u)
-		}
-	}
-	return out
 }
 
 // Unstated returns the changes in behavior that are a finding: no text the

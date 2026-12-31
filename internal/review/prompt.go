@@ -650,24 +650,18 @@ func RetryPrompt(problems []string) string {
 		"thing in your reply.\n"
 }
 
-// FixRules are the rules a fix follows. base is what the pull request's whole
-// diff is read against. since is the ready verdict a person reopened the run
-// after, in the fix that reopen starts and in a fix after a review of the
-// change since then; it is nil after a needs-work review of the whole pull
-// request, and in a run whose reopen recorded no ready verdict. With it, a
-// missing test sends the Paths pass over the change since the ready commit
-// instead.
+// FixRules are the rules a fix follows. blockOn is the run's gate.
 //
-// A missing test is the one finding whose fix is not the narrowest change, and
-// a test is a fix that a finding below the gate can have. The rule says what
-// the Paths pass is, because the lead of a `kingpin review` run never saw the
-// passes. Of 12 runs on 2026-12-09 and 12-10, 5 needed a fix. In
-// 2 of them, the second review blocked on an untested path in code that the
-// first review had read and no fix had changed, and each needed a third
-// round. In another, the lead left two low findings alone "because they need
-// a new test or a behavior change".
-func FixRules(base string, since *Ready, blockOn string, noPR bool) string {
-	return fixRules(base, since, noPR,
+// A fix tests the paths its findings say are untested and the paths it adds or
+// changes itself, and no others. From 2026-12-10 to 12-31, a lead that accepted
+// a missing-test finding did the review's Paths pass again over the whole diff,
+// so that the next review would find no other untested path. It still found one:
+// after 17 of 32 such fixes, the next review had a new missing test, at med or
+// above, on a line the review before had read, and in 13 of the 17 nothing else
+// at med or above. Before the rule, it was 2 of 5. The pass and its tests took
+// over half of one fix of 2h13m, after its last bug was fixed.
+func FixRules(blockOn string) string {
+	return fixRules(
 		"A rejection does not close a finding: if\n  the next reviewer still finds the problem in the code, it blocks again.",
 		fmt.Sprintf(`- Findings ranked below %s, and the findings listed as not blocking: fix them
   only when the fix is a text-only edit (a comment, docstring, doc or message)
@@ -676,14 +670,11 @@ func FixRules(base string, since *Ready, blockOn string, noPR bool) string {
 }
 
 // PickedFixRules are the rules for a fix of findings that a person picked
-// from a review whose verdict was ready, though they do not block. since is
-// that ready verdict, which the person reopened the run after, whether or not
-// its review covered the whole pull request; it is nil only in a run whose
-// reopen recorded no ready verdict. The person has decided, so the
-// rule that keeps a finding below the gate to a text-only fix or a test gives
-// way, and every other finding stays as it is.
-func PickedFixRules(base string, since *Ready, noPR bool) string {
-	return fixRules(base, since, noPR,
+// from a review whose verdict was ready, though they do not block. The person
+// has decided, so the rule that keeps a finding below the gate to a text-only
+// fix or a test gives way, and every other finding stays as it is.
+func PickedFixRules() string {
+	return fixRules(
 		"The next reviewer checks each one again\n  against the code.",
 		`- A person read the review and picked these findings, though they do not
   block. The rule that a finding that does not block gets only a text-only fix
@@ -692,41 +683,21 @@ func PickedFixRules(base string, since *Ready, noPR bool) string {
   them.`)
 }
 
-func fixRules(base string, since *Ready, noPR bool, rejection, below string) string {
-	paths := fmt.Sprintf(`over the whole diff
-  (git diff %s...HEAD): list every new or changed code path with the test that`, base)
-	if since != nil {
-		found := "pull request"
-		if noPR {
-			found = "branch"
-		}
-		paths = fmt.Sprintf(`over the change since round %d's
-  review found the %s ready, this fix included
-  (`+"`%s`"+`, and
-  `+"`git show --remerge-diff <merge>`"+` for each merge of the base branch since):
-  list every new or changed code path with the test that`,
-			since.Round, found, changeLogCmd(since.Commit))
-	}
-	owner := "pull request"
-	if noPR {
-		owner = "branch"
-	}
+func fixRules(rejection, below string) string {
 	return fmt.Sprintf(`- Check each finding against the code first. A finding can be wrong: reject it
   with your reason, and the evidence. %s
 - Make the narrowest change that resolves each finding you accept. Do not
   restructure, rename, extend or improve anything the finding does not name,
   and do not act on other observations you make along the way.
-- A missing test is the exception. When you accept a finding that a code path
-  has no test, do the review's Paths pass again %s
-  fails when it is broken, and give each path that has none a test, not only
-  the paths the finding names. The next review does that pass from a fresh
-  session, and a path it then finds untested is a new finding, at the rank of
-  this one. A test for a path the %s adds or changes never widens a
-  fix.
+- Write a test for each path that a finding you accept says has none, its own
+  and any listed under it, and for each path that this fix adds or changes.
+  Each test must fail when its path is broken. Test no other path, even one you
+  see has no test, and do not do the review's Paths pass again: the reviewer
+  has just done it.
 %s
 - Before you commit, re-read every comment, docstring, doc line, message and
   commit-message sentence you added or changed, and check each claim against
-  the code as it now stands.`, rejection, paths, owner, below)
+  the code as it now stands.`, rejection, below)
 }
 
 func checksLine(checks []CheckRun) string {

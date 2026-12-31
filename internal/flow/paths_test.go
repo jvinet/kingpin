@@ -160,26 +160,30 @@ func reviewComments(w *world) []string {
 	return out
 }
 
-// The lead that fixes a round's findings gets every untested path the review
-// lists, not only the ones the reviewer raised as findings: the rest come
-// with the reviewer's reasons, so that one fix can close every gap the review
-// saw. The review comment lists them all, each with its finding or its
-// reason, and so does the round's findings.json.
-func TestAFixIsGivenEveryUntestedPath(t *testing.T) {
+// The lead that fixes a round's findings gets each untested path of a finding
+// it fixes, listed under the finding, whose text may not name every one. It
+// gets no other: not the paths of a finding below the gate, and not a path the
+// reviewer says is no finding, which a fix does not test. The review comment
+// lists them all, each with its finding or its reason, and so does the round's
+// findings.json.
+func TestAFixIsGivenThePathsOfItsFindings(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
 		w.gh.checksFor = passing
 		// The reviewer lists its low finding first: kingpin sorts the med one
-		// ahead of it, so the untested path's "finding": 2 is R1-F1.
+		// ahead of it, so the untested paths' "finding": 2 is R1-F1.
 		w.agent.findings = map[int][]review.Finding{
 			1: {
-				{Severity: "low", Path: "a.go", Line: 9, What: "stale comment"},
+				{Severity: "low", Path: "a.go", Line: 9, What: "nothing tests the log line"},
 				{Severity: "med", Path: "a.go", Line: 3, What: "nothing tests an empty input", Trigger: "empty input", Consequence: "a regression there goes unseen"},
 			},
 			2: {},
 		}
 		w.agent.untested = map[int][]review.Untested{1: {
 			{Path: "a.go", Line: 3, What: "the branch for an empty input", Finding: 2},
+			{Path: "a.go", Line: 9, What: "the log line", Finding: 1},
+			{Path: "a.go", Line: 10, What: "the log line's count", Finding: 1},
+			{Path: "b.go", Line: 14, What: "the branch for\na nil list", Finding: 2},
 			{Path: "a.go", Line: 20, What: "the guard against a closed channel", Why: "no caller\ncloses it"},
 		}}
 		d := w.newRun(nil)
@@ -188,19 +192,20 @@ func TestAFixIsGivenEveryUntestedPath(t *testing.T) {
 			t.Fatalf("%s %q round %d", st.Status, st.Reason, st.Round)
 		}
 		fix := leadPrompt(t, w, "## Step: fix the review's findings")
-		if want := "\nThese findings rank below the gate:\n\n- R1-F2 [low] `a.go:9`: stale comment\n" +
-			"\nThe reviewer lists these code paths as untested, and says why each is not a\n" +
-			"finding. They need no entry in your status. The next reviewer starts fresh and\n" +
-			"may not accept a reason: a test for such a path settles it.\n\n" +
-			"- `a.go:20`: the guard against a closed channel. Not a finding: no caller closes it\n\n"; !strings.Contains(fix, want) {
-			t.Errorf("the fix prompt does not list the untested path that is no finding:\n%s", fix)
-		}
-		if strings.Contains(fix, "the branch for an empty input") {
-			t.Errorf("the fix prompt lists an untested path that is a finding a second time:\n%s", fix)
+		if want := "\n- R1-F1 [med] `a.go:3`: nothing tests an empty input Trigger: empty input Consequence: a regression there goes unseen\n" +
+			"  The paths it says have no test:\n" +
+			"  - `a.go:3`: the branch for an empty input\n" +
+			"  - `b.go:14`: the branch for a nil list\n" +
+			"\nThese findings rank below the gate:\n\n- R1-F2 [low] `a.go:9`: nothing tests the log line\n" +
+			"\n" + review.FixRules("med") + "\n"; !strings.Contains(fix, want) {
+			t.Errorf("the fix prompt does not list the paths of the finding it is for, and only those:\n%s", fix)
 		}
 		posted := reviewComments(w)
 		if want := "\n### Untested paths\n\n" +
 			"- `a.go:3`: the branch for an empty input: R1-F1 [med]\n" +
+			"- `a.go:9`: the log line: R1-F2 [low]\n" +
+			"- `a.go:10`: the log line's count: R1-F2 [low]\n" +
+			"- `b.go:14`: the branch for a nil list: R1-F1 [med]\n" +
 			"- `a.go:20`: the guard against a closed channel: not a finding: no caller closes it\n"; len(posted) != 2 || !strings.Contains(posted[0], want) {
 			t.Errorf("round 1's review comment does not list the untested paths:\n%s", strings.Join(posted, "\n----\n"))
 		}
@@ -211,24 +216,47 @@ func TestAFixIsGivenEveryUntestedPath(t *testing.T) {
 		if err := d.ReadJSON(filepath.Join(d.RoundDir(1), "findings.json"), &saved); err != nil {
 			t.Fatal(err)
 		}
-		if f, ok := saved.FindingOf(saved.Untested[0]); len(saved.Untested) != 2 || !ok || f.ID != "R1-F1" {
+		if f, ok := saved.FindingOf(saved.Untested[0]); len(saved.Untested) != 5 || !ok || f.ID != "R1-F1" {
 			t.Errorf("findings.json: the untested paths %+v, the first's finding %+v", saved.Untested, f)
 		}
 	})
 }
 
-// A fix with nothing untested beside its findings is not told of any.
-func TestAFixWithNoUntestedPathBesideItsFindings(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		w := newWorld(t)
-		w.gh.checksFor = passing
-		w.agent.untested = map[int][]review.Untested{1: {{Path: "a.go", Line: 3, What: "the nil map", Finding: 1}}}
-		d := w.newRun(nil)
-		if st := mustLoop(t, w, d); st.Status != run.Ended {
-			t.Fatalf("%s %q", st.Status, st.Reason)
-		}
-		if fix := leadPrompt(t, w, "## Step: fix the review's findings"); strings.Contains(fix, "The reviewer lists these code paths as untested") {
-			t.Errorf("the fix prompt speaks of untested paths, and the review's only one is a finding:\n%s", fix)
-		}
-	})
+// A finding with no untested path, such as a bug, lists none. One with a single
+// path lists it only when the path is at another place than the finding: at its
+// own, the finding's line has said it.
+func TestAFindingWithOneUntestedPathOrNone(t *testing.T) {
+	const under = "  The paths it says have no test:\n"
+	for _, c := range []struct {
+		name  string
+		paths []review.Untested
+		want  string
+	}{
+		{name: "none", paths: []review.Untested{}},
+		{name: "at the finding's place", paths: []review.Untested{{Path: "a.go", Line: 3, What: "the nil map", Finding: 1}}},
+		{name: "on another line", paths: []review.Untested{{Path: "a.go", Line: 8, What: "the nil map", Finding: 1}},
+			want: under + "  - `a.go:8`: the nil map\n"},
+		{name: "in another file", paths: []review.Untested{{Path: "b.go", Line: 3, What: "the nil map", Finding: 1}},
+			want: under + "  - `b.go:3`: the nil map\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.gh.checksFor = passing
+				w.agent.findings = map[int][]review.Finding{
+					1: {{Severity: "med", Path: "a.go", Line: 3, What: "nothing tests a nil map", Trigger: "a nil map", Consequence: "a regression there goes unseen"}},
+					2: {},
+				}
+				w.agent.untested = map[int][]review.Untested{1: c.paths}
+				d := w.newRun(nil)
+				if st := mustLoop(t, w, d); st.Status != run.Ended {
+					t.Fatalf("%s %q", st.Status, st.Reason)
+				}
+				fix := leadPrompt(t, w, "## Step: fix the review's findings")
+				if want := "Consequence: a regression there goes unseen\n" + c.want + "\n" + review.FixRules("med"); !strings.Contains(fix, want) {
+					t.Errorf("the fix prompt lacks %q:\n%s", want, fix)
+				}
+			})
+		})
+	}
 }

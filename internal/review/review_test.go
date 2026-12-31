@@ -354,8 +354,8 @@ func TestCheckGoodReview(t *testing.T) {
 	if f, ok := rev.FindingOf(rev.Untested[1]); ok {
 		t.Errorf("the second untested path, which gives a reason, is finding %+v", f)
 	}
-	if rest := rev.NoFinding(); len(rest) != 1 || rest[0].Where() != "c.go:7" || rest[0].Why != "no caller closes it" {
-		t.Errorf("the untested paths that are no finding: %+v", rest)
+	if u := rev.Untested[1]; len(rev.Untested) != 2 || u.Where() != "c.go:7" || u.Why != "no caller closes it" {
+		t.Errorf("the untested paths: %+v", rev.Untested)
 	}
 	// The behavior that names the med finding, the second the reviewer listed,
 	// now names the first.
@@ -408,8 +408,8 @@ func TestCheckTheUntestedPaths(t *testing.T) {
 		}
 		// The review's last finding is one a path can name.
 		if c.name == "a finding" {
-			if f, ok := rev.FindingOf(rev.Untested[0]); !ok || f.ID != "R1-F1" || len(rev.NoFinding()) != 0 {
-				t.Errorf("%s: the path's finding is %+v (%v), and %d paths have none", c.name, f, ok, len(rev.NoFinding()))
+			if f, ok := rev.FindingOf(rev.Untested[0]); !ok || f.ID != "R1-F1" {
+				t.Errorf("%s: the path's finding is %+v (%v)", c.name, f, ok)
 			}
 		}
 	}
@@ -901,14 +901,13 @@ func TestABranchReviewPromptNamesNoPR(t *testing.T) {
 		})
 	}
 
-	since := &Ready{Round: 2, Commit: "abcdef1234567890"}
 	for _, c := range []struct {
 		name string
 		text string
 	}{
 		{"LeadBar", LeadBar("origin/main", "med", false, true)},
-		{"FixRules", FixRules("origin/main", since, "med", true)},
-		{"PickedFixRules", PickedFixRules("origin/main", since, true)},
+		{"FixRules", FixRules("med")},
+		{"PickedFixRules", PickedFixRules()},
 		{"Severity", Severity(true)},
 	} {
 		for _, re := range patterns {
@@ -919,12 +918,6 @@ func TestABranchReviewPromptNamesNoPR(t *testing.T) {
 	}
 	if got := flat(LeadBar("origin/main", "med", false, false)); !strings.Contains(got, "PR body") || !strings.Contains(got, "pull request") {
 		t.Error("LeadBar (pr) lost its PR wording")
-	}
-	if got := flat(FixRules("origin/main", since, "med", false)); !strings.Contains(got, "pull request") {
-		t.Error("FixRules (pr) lost its pull request wording")
-	}
-	if got := flat(PickedFixRules("origin/main", since, false)); !strings.Contains(got, "pull request") {
-		t.Error("PickedFixRules (pr) lost its pull request wording")
 	}
 	if got := Severity(false); !strings.Contains(got, "PR body") {
 		t.Error("Severity (pr) lost its PR body wording")
@@ -1357,77 +1350,40 @@ func TestPromptCarriesTheContract(t *testing.T) {
 	}
 }
 
-// A missing test is the one finding whose fix is not the narrowest change:
-// the rule sends the author over the whole diff, read against the run's
-// base, and says what the pass is, for an author that never saw the passes.
-// A test is also a fix that a finding below the gate can have.
-func TestTheFixRulesTakeAMissingTestOverTheWholeDiff(t *testing.T) {
-	rules := FixRules("origin/release", nil, "high", false)
-	want := `  and do not act on other observations you make along the way.
-- A missing test is the exception. When you accept a finding that a code path
-  has no test, do the review's Paths pass again over the whole diff
-  (git diff origin/release...HEAD): list every new or changed code path with the test that
-  fails when it is broken, and give each path that has none a test, not only
-  the paths the finding names. The next review does that pass from a fresh
-  session, and a path it then finds untested is a new finding, at the rank of
-  this one. A test for a path the pull request adds or changes never widens a
-  fix.
-- Findings ranked below high, and the findings listed as not blocking: fix them
+// A fix tests the paths its findings say are untested and the paths it adds or
+// changes, and no others: neither kind of fix sends the lead over the diff for
+// more. A test is also a fix that a finding below the gate can have.
+func TestAFixTestsOnlyThePathsItsFindingsName(t *testing.T) {
+	const paths = `  and do not act on other observations you make along the way.
+- Write a test for each path that a finding you accept says has none, its own
+  and any listed under it, and for each path that this fix adds or changes.
+  Each test must fail when its path is broken. Test no other path, even one you
+  see has no test, and do not do the review's Paths pass again: the reviewer
+  has just done it.
+`
+	for _, c := range []struct{ name, rules, next string }{
+		{"FixRules", FixRules("high"), `- Findings ranked below high, and the findings listed as not blocking: fix them
   only when the fix is a text-only edit (a comment, docstring, doc or message)
   or a test. Leave the ones that would change behavior or structure alone:
   they are for a person to decide.
-`
-	if !strings.Contains(rules, want) {
-		t.Errorf("the fix rules:\n%s", rules)
-	}
-	picked := PickedFixRules("origin/main", nil, false)
-	wantPicked := `- A missing test is the exception. When you accept a finding that a code path
-  has no test, do the review's Paths pass again over the whole diff
-  (git diff origin/main...HEAD): list every new or changed code path with the test that
-  fails when it is broken, and give each path that has none a test, not only
-  the paths the finding names. The next review does that pass from a fresh
-  session, and a path it then finds untested is a new finding, at the rank of
-  this one. A test for a path the pull request adds or changes never widens a
-  fix.
-`
-	if !strings.Contains(picked, wantPicked) {
-		t.Errorf("the picked fix rules lack the missing-test rule over the whole diff:\n%s", picked)
-	}
-	if !strings.Contains(picked, "picked these findings, though they do not\n  block.") {
-		t.Errorf("the picked fix rules:\n%s", picked)
+`},
+		{"PickedFixRules", PickedFixRules(), `- A person read the review and picked these findings, though they do not
+  block. The rule that a finding that does not block gets only a text-only fix
+  or a test does not apply to them: fix each one with the change it needs.
+`},
+	} {
+		if !strings.Contains(c.rules, paths+c.next) {
+			t.Errorf("%s lack the rule on tests, then the rule on the other findings:\n%s", c.name, c.rules)
+		}
+		for _, not := range []string{"whole diff", "git diff", "git log", "every new or changed code path"} {
+			if strings.Contains(c.rules, not) {
+				t.Errorf("%s send the lead over the diff (%q):\n%s", c.name, not, c.rules)
+			}
+		}
 	}
 }
 
 func flat(s string) string { return strings.Join(strings.Fields(s), " ") }
-
-func TestTheFixRulesTakeAMissingTestOverTheChangeSinceReady(t *testing.T) {
-	since := &Ready{Round: 2, Commit: "abcdef1234567890"}
-	missing := "- A missing test is the exception. When you accept a finding that a code path\n" +
-		"  has no test, do the review's Paths pass again over the change since round 2's\n" +
-		"  review found the pull request ready, this fix included\n" +
-		"  (`git log --first-parent --no-merges -p abcdef1234567890..HEAD`, and\n" +
-		"  `git show --remerge-diff <merge>` for each merge of the base branch since):\n" +
-		"  list every new or changed code path with the test that\n" +
-		"  fails when it is broken, and give each path that has none a test, not only\n" +
-		"  the paths the finding names. The next review does that pass from a fresh\n" +
-		"  session, and a path it then finds untested is a new finding, at the rank of\n" +
-		"  this one. A test for a path the pull request adds or changes never widens a\n" +
-		"  fix.\n"
-	for _, tc := range []struct {
-		name  string
-		rules string
-	}{
-		{"FixRules", FixRules("origin/main", since, "med", false)},
-		{"PickedFixRules", PickedFixRules("origin/main", since, false)},
-	} {
-		if !strings.Contains(tc.rules, missing) {
-			t.Errorf("%s lack the missing-test rule over the change:\n%s", tc.name, tc.rules)
-		}
-		if strings.Contains(tc.rules, "git diff origin/main...HEAD") {
-			t.Errorf("%s carry git diff origin/main...HEAD:\n%s", tc.name, tc.rules)
-		}
-	}
-}
 
 // The lead and the reviewer work to one rule for a path with no test: the
 // lead's bar says what makes an untested path no finding in the words the

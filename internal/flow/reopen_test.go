@@ -130,9 +130,15 @@ func TestPickFindings(t *testing.T) {
 func TestReopenFixesThePickedFindings(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
-		w.agent.untested = map[int][]review.Untested{2: {{Path: "a.go", Line: 9, What: "the retry path", Why: "no input reaches it"}}}
+		// The reviewer lists its nit first: its second finding is R2-F1.
+		w.agent.untested = map[int][]review.Untested{2: {
+			{Path: "b.go", Line: 1, What: "the first name", Finding: 1},
+			{Path: "b.go", Line: 2, What: "the second name", Finding: 1},
+			{Path: "a.go", Line: 5, What: "the short flag", Finding: 2},
+			{Path: "a.go", Line: 6, What: "the long flag", Finding: 2},
+			{Path: "a.go", Line: 9, What: "the retry path", Why: "no input reaches it"},
+		}}
 		d, st := readyRun(t, w)
-		readyCommit := st.Reviewed
 		pushes, reviews := w.repo.pushes, len(w.prompts["reviewer"])
 		decisions := len(st.Decisions)
 
@@ -178,14 +184,15 @@ func TestReopenFixesThePickedFindings(t *testing.T) {
 		for _, want := range []string{
 			"picked these\nfindings for you to fix, though they do not block (--block-on med):\n\n- R2-F1 [low] `a.go:5`",
 			"The person left these findings as they are. Do not fix them:\n\n- R2-F2 [nit] `b.go:1`",
-			review.PickedFixRules("origin/main", &review.Ready{Round: 2, Commit: readyCommit}, false),
+			"\n  The paths it says have no test:\n  - `a.go:5`: the short flag\n  - `a.go:6`: the long flag\n\nThe person left",
+			review.PickedFixRules(),
 			"one entry for each finding the person picked",
 		} {
 			if !strings.Contains(fix, want) {
 				t.Errorf("the fix prompt lacks %q:\n%s", want, fix)
 			}
 		}
-		for _, not := range []string{"the retry path", "These findings rank below the gate", "block the merge"} {
+		for _, not := range []string{"the retry path", "the second name", "These findings rank below the gate", "block the merge"} {
 			if strings.Contains(fix, not) {
 				t.Errorf("the fix prompt has %q:\n%s", not, fix)
 			}

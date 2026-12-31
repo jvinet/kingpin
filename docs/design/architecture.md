@@ -983,9 +983,8 @@ after a needs-work verdict in four ways:
   gate, and that rule does not apply here. A request has rules of its own: change
   only what it asks for and what that needs. The lead can still reject a finding or
   a request, with its reason, as it can reject any finding.
-- The other findings, and the untested paths with no finding, are not part of the
-  fix. The person decided against them, and the prompt tells the lead to leave
-  them.
+- The other findings are not part of the fix. The person decided against them, and
+  the prompt tells the lead to leave them.
 - The fix comment's title says that a person picked the findings or asked for the
   fix, or that the fix is a merge of the base branch.
 - Every review after the reopen is told the findings the person picked and the
@@ -1792,7 +1791,9 @@ that fails when it is broken. So, since 2026-12-10, the set has:
   untested were ones the lead's brief had prescribed, with no test named for them;
 - the lead treat a path it leaves untested as the cost of a review round, whatever
   the path's trigger. This took the place of a general "apply the review passes
-  strictly";
+  strictly". It is for the work up to `done`: the set is sent again ahead of each
+  fix, so since 2026-12-31 it also says that the fix of a review tests only the
+  paths the fix's own rules name;
 - the lead give the sidekick the work it finds after the plan's last brief too:
   tests, a new code path, a suite or mutation run, the docs of a piece the sidekick
   wrote, and the tests a review asks for. Of the 34 briefs of those runs, one came
@@ -1897,13 +1898,13 @@ no stream holds a compaction event.
    ([the review contract](#the-review-contract)).
    With no blocking finding but checks still pending, kingpin waits for them as in
    step 5 before it decides.
-7. **Fix.** If any finding blocks: lead turns with those findings, the ones below
-   the gate (including the exempt findings, each with its reason), the findings on
-   older code the reopen rule does not let block, and the untested paths that the
-   reviewer raised no finding on. After a reopen, the fix's Paths pass covers the
-   change since the ready verdict rather than the whole diff, unless the review
-   fell back to the whole PR. The lead checks each
-   finding against the code, fixes it or delegates the fix, and ends with `fixed`.
+7. **Fix.** If any finding blocks: lead turns with those findings, each with the
+   untested paths it is the finding of, the ones below the gate (including the
+   exempt findings, each with its reason), and the findings on older code the
+   reopen rule does not let block. The lead checks each finding against the code,
+   fixes it or delegates the fix, and ends with `fixed`. A fix tests the paths its
+   findings say are untested and the paths it changes itself, and no others (see
+   [the review contract](#the-review-contract)).
    kingpin pushes, and posts the map as the round's fix comment. A `fixed` status
    can also correct the PR's description, which kingpin then writes again (see
    [Correcting the description](#correcting-the-description)).
@@ -2452,9 +2453,8 @@ checked:
   fails when the path is broken. A test that only runs the path does not count.
   Each untested path is a finding, named by its number in the review's findings,
   or carries the reviewer's reason it is not one, and a review whose list says
-  neither is sent back like one with no list. The review comment shows the list,
-  and the lead that fixes the round gets all of it, so that one fix can close
-  every gap the review saw;
+  neither is sent back like one with no list. The review comment shows the whole
+  list, and the lead that fixes the round gets the paths of the findings it fixes;
 - a fifth pass, Behavior, after Paths: it lists each way the change makes the
   program behave differently from the base branch, and checks each one against
   the issue, the PR's description, its Decisions and the code's own comments. A
@@ -2496,12 +2496,10 @@ checked:
   the previous round's review read does not block;
 - severity follows consequence (high, med, low, nit), and a merge gate,
   `--block-on`, defaults to `med`;
-- a fix makes the narrowest change and touches nothing else, except for a missing
-  test. A lead that accepts a finding that a code path has no test does the Paths
-  pass again over the whole diff, or over the change since the ready review in
-  the fix a reopen starts and in a fix after a review of that change, and tests
-  every path that has none, not only the paths the finding names: a test for a
-  path the PR adds or changes never widens a fix. A test is also a fix that a
+- a fix makes the narrowest change and touches nothing else. It tests each path
+  that a finding it accepts says is untested, and each path it adds or changes
+  itself, and no others. The fix prompt lists a finding's untested paths under it,
+  unless its one path is at the finding's own place. A test is also a fix that a
   finding below the gate can have, as a text-only edit is.
 
 The list of untested paths took the place of a count on 2026-12-10. Nothing tied
@@ -2520,17 +2518,46 @@ were a path with no test that fails when it is broken, and some of those paths h
 a test that ran them. The pass now asks for that test by name, of the lead as of
 the reviewer.
 
-The fix rule for a missing test dates from 2026-12-10 too. Of those 12 runs, 5
-needed a fix. The rule was the narrowest change for every finding, and the fixes
-tested the paths their findings named. In 2 of the 5 runs, the next review then
+What a fix tests has changed twice. Of those 12 runs, 5 needed a fix. Each fix
+tested the paths its findings named, and in 2 of the 5 runs the next review then
 blocked on another untested path, in code that the review before it had read and
-no fix had changed, and each run needed a third round. In another, the lead left
-two low findings alone "because they need a new test or a behavior change". The
-rule spells the pass out, because the lead of a `kingpin review` run never saw the
-passes. With a sidekick bound, the prompt of a fix also says that a fix, or the
-tests one needs, can go out on a brief, and where a brief goes: the leads of those
-runs did all 11 fixes themselves, 7 of a review's findings and 4 of failing checks,
-and the prompts had named `delegate` only as a status a turn could end with.
+no fix had changed, and each run needed a third round. So from 2026-12-10, a lead
+that accepted a missing-test finding did the Paths pass again over the whole diff,
+and tested every path that had none. Its prompt also listed the untested paths
+that the reviewer had raised no finding on.
+
+That did not keep the next review from finding one more. Measured on 2026-12-31
+over 119 reviews of runs created from 2026-12-16, which record the commit they read:
+
+- 32 fixes, in 21 runs, accepted a missing-test finding and had a review after
+  them. 17 of those reviews had a new missing-test finding, at med or above, on a
+  line that the review before had read. In 13 of the 17, nothing else ranked med
+  or above.
+- Of 43 new missing-test findings at med or above after round 1, 7 were within 12
+  lines of a path that the review before had listed as no finding. The reviews
+  had listed 329 such paths.
+- In one run, 75 of a fix's 133 minutes came after its last bug was fixed, for the
+  pass, its tests and the lead's check of them. The lead deleted two of the tests.
+
+So since 2026-12-31 a fix again tests only what its findings name, and what it
+changes itself, which the next review reads for the first time. What keeps a
+later review from blocking on an old untested path is the `full_reviews` rule
+below, not the fix. At its default of 2, round 2 can still block on one. At 1, no
+round after the first can, unless kingpin cannot tell what the round before read.
+
+The fix prompt lists a finding's paths because the finding's text does not always
+name them all. Of the 85 missing-test findings of those reviews, 40 were of
+more than one untested path, and in 6 of the 40 the text left out the line of at
+least one of them.
+
+A finding below the gate can have a test as its fix because in one of the first 12
+runs the lead left two low findings alone "because they need a new test or a
+behavior change".
+
+With a sidekick bound, the prompt of a fix also says that a fix, or the tests one
+needs, can go out on a brief, and where a brief goes: the leads of those 12 runs did
+all 11 fixes themselves, 7 of a review's findings and 4 of failing checks, and the
+prompts had named `delegate` only as a status a turn could end with.
 
 The lead's fix can reject a finding, which ship_issue.py's cannot, but a rejection
 does not close it: if the next reviewer still finds the problem in the code, the
@@ -2859,13 +2886,10 @@ rank below the gate, or do not block:", each with its reason. The next ledger
 leaves them out unless a person picks them, and `:fix` and `--fix` can pick them
 after a ready verdict.
 
-The fix rules' Paths pass, for a fix that accepts a missing-test finding, covers
-the change since the ready commit, not the whole diff, in two cases: the
-reopen's own fix, and a fix after a review of the change (`FixRules`). The
-reopen's own fix gets `PickedFixRules` when the person picked findings that do
-not block, and otherwise `FixRules`, when a gate the resume set makes a finding
-of the ready review block. After a whole-PR fallback review, it covers the whole
-diff as before.
+A fix after a reopen tests what any fix does: the paths its findings say are
+untested, and the paths it changes itself. The reopen's own fix gets
+`PickedFixRules` when the person picked findings that do not block, and otherwise
+`FixRules`, when a gate the resume set makes a finding of the ready review block.
 
 The review after a reopen does not read the rest of the PR again. In the
 evidence below, those reviews raised 8 med findings on such lines. A person who

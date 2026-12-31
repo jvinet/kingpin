@@ -158,7 +158,8 @@ func TestTheStrongLeadSetHoldsItsMeasuredRules(t *testing.T) {
 		{"lead.md", ps.Lead, "- Work you find after the last brief goes out on a brief too: tests, a new code path, a suite or mutation run, " +
 			"the docs of a piece the sidekick wrote, and the tests a review asks for. Give the sidekick the facts a doc must state, not its text. -"},
 		{"lead.md", ps.Lead, "- A path with no test that fails when it is broken costs a review round: the reviewer ranks it med whatever its trigger. " +
-			"Have the sidekick test it, or remove it. If you leave it, give the reason in `done` and in your summary. Do not rank it low yourself."},
+			"Have the sidekick test it, or remove it. If you leave it, give the reason in `done` and in your summary. Do not rank it low yourself. " +
+			"This is for the work up to `done`: the fix of a review tests only the paths its own rules name."},
 	} {
 		if !strings.Contains(flat(c.text), c.want) {
 			t.Errorf("strong-lead/%s lacks %q", c.file, c.want)
