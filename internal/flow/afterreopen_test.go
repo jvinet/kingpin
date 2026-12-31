@@ -1357,7 +1357,6 @@ func TestTheFixAfterAReopenListsAnOlderFindingAsNotBlocking(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
 		d, st := readyRun(t, w)
-		ready := st.Reviewed
 		st.Limits.MaxRounds = 5
 		w.agent.findings = map[int][]review.Finding{
 			2: belowTheGate[2],
@@ -1396,8 +1395,8 @@ func TestTheFixAfterAReopenListsAnOlderFindingAsNotBlocking(t *testing.T) {
 		if !strings.HasSuffix(olderLine, wantEnd) {
 			t.Errorf("R3-F2's line = %q, want it to end with %q", olderLine, wantEnd)
 		}
-		if want := review.FixRules("origin/main", &review.Ready{Round: 2, Commit: ready}, "med", false); !strings.Contains(fix, want) {
-			t.Errorf("round 3's fix prompt lacks the fix rules since round 2:\n%s", fix)
+		if want := review.FixRules("med"); !strings.Contains(fix, want) {
+			t.Errorf("round 3's fix prompt lacks the fix rules:\n%s", fix)
 		}
 		if len(w.prompts["reviewer"]) != 4 {
 			t.Fatalf("reviewer prompts = %d, want 4", len(w.prompts["reviewer"]))
@@ -1473,37 +1472,6 @@ func TestTheFixAfterAReopenListsALowFindingOnOlderCodeAsBelowTheGate(t *testing.
 	})
 }
 
-func TestTheFixAfterAFallbackReviewUsesTheWholeDiff(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		w := newWorld(t)
-		d, st := readyRun(t, w)
-		st.Limits.MaxRounds = 5
-		w.agent.findings = map[int][]review.Finding{
-			2: belowTheGate[2],
-			3: {{Severity: "med", Path: "a.go", Line: 3, What: "round three bug",
-				Trigger: "an empty input", Consequence: "it panics"}},
-		}
-		w.agent.untested = map[int][]review.Untested{}
-		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("low"), ""); err != nil {
-			t.Fatal(err)
-		}
-		w.repo.mu.Lock()
-		w.repo.changeErr = errors.New("cannot read the change")
-		w.repo.mu.Unlock()
-		st = mustLoop(t, w, d)
-		if st.Status != run.Ended || !st.Ready || st.Round != 4 {
-			t.Fatalf("status %s ready %v round %d: %s", st.Status, st.Ready, st.Round, st.Reason)
-		}
-		fix := leadPrompt(t, w, "## Step: fix the review's findings (round 3)")
-		if want := review.FixRules("origin/main", nil, "med", false); !strings.Contains(fix, want) {
-			t.Errorf("round 3's fallback fix prompt lacks the whole-diff fix rules:\n%s", fix)
-		}
-		if strings.Contains(fix, "over the change since round 2") {
-			t.Errorf("round 3's fallback fix prompt has the change fix rules:\n%s", fix)
-		}
-	})
-}
-
 func TestAPersonCanPickAFindingOnOlderCode(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
@@ -1528,7 +1496,6 @@ func TestAPersonCanPickAFindingOnOlderCode(t *testing.T) {
 		if len(rev.Findings) != 1 || rev.Findings[0].ID != "R3-F1" || !rev.Findings[0].ExemptReopen || rev.Findings[0].Exempt {
 			t.Fatalf("round 3 findings = %+v, want R3-F1 exempt by the reopen rule", rev.Findings)
 		}
-		round3Commit := st.Reviewed
 		if _, err := Reopen(t.Context(), d, st, w.deps(), SplitPicks("R3-F1"), ""); err != nil {
 			t.Fatal(err)
 		}
@@ -1539,7 +1506,7 @@ func TestAPersonCanPickAFindingOnOlderCode(t *testing.T) {
 		fix := leadPrompt(t, w, "findings for you to fix")
 		for _, want := range []string{
 			"picked these\nfindings for you to fix, though they do not block (--block-on med):\n\n- R3-F1 [med] `a.go:3`: older med",
-			review.PickedFixRules("origin/main", &review.Ready{Round: 3, Commit: round3Commit}, false),
+			review.PickedFixRules(),
 		} {
 			if !strings.Contains(fix, want) {
 				t.Errorf("the picked fix prompt lacks %q:\n%s", want, fix)

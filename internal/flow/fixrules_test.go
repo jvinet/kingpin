@@ -30,9 +30,8 @@ func failingOnce() func(sha string, since time.Duration) []review.CheckRun {
 	}
 }
 
-// A fix's prompt carries the review contract's fix rules, with the base the
-// whole diff is read against, and ends with what else a turn of the fix can
-// end with. With a sidekick bound, that says a fix can go out on a brief, and
+// A fix's prompt carries the review contract's fix rules, with the run's gate,
+// and ends with what else a turn of the fix can end with. With a sidekick bound, that says a fix can go out on a brief, and
 // where a brief goes; with none, it names no delegate.
 func TestAFixPromptSaysAFixCanGoOutOnABrief(t *testing.T) {
 	const onABrief = "\n\nYou can still end with `questions`, or with `delegate`: the sidekick can do a\n" +
@@ -68,8 +67,8 @@ func TestAFixPromptSaysAFixCanGoOutOnABrief(t *testing.T) {
 						t.Errorf("%s's prompt speaks of delegating, and the run has no sidekick:\n%s", name, p)
 					}
 				}
-				if rules := "\n" + review.FixRules("origin/main", nil, "med", false) + "\n\nThen end your turn with `fixed`"; !strings.Contains(fix, rules) {
-					t.Errorf("the fix's prompt lacks the fix rules for this run's base and gate:\n%s", fix)
+				if rules := "\n" + review.FixRules("med") + "\n\nThen end your turn with `fixed`"; !strings.Contains(fix, rules) {
+					t.Errorf("the fix's prompt lacks the fix rules for this run's gate:\n%s", fix)
 				}
 			})
 		})

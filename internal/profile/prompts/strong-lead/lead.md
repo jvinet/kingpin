@@ -37,4 +37,5 @@ delegated to it.
 - A path with no test that fails when it is broken costs a review round: the
   reviewer ranks it med whatever its trigger. Have the sidekick test it, or
   remove it. If you leave it, give the reason in `done` and in your summary.
-  Do not rank it low yourself.
+  Do not rank it low yourself. This is for the work up to `done`: the fix of a
+  review tests only the paths its own rules name.

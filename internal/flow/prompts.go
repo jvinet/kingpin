@@ -867,14 +867,28 @@ func findingLine(f review.Finding) string {
 	return s
 }
 
-// fixSince is the ready review that a fix's Paths pass starts from, or nil
-// for the whole diff: a fix of what a person reopened the run for, or a fix
-// after a review of the change since then.
-func (l *Loop) fixSince(rev *review.Reviewed) *review.Ready {
-	if r := l.st.Reopened; r != nil && (r.Round == l.st.Round || rev.Change != nil) {
-		return r
+// findingPaths lists the untested paths that f is the finding of, under its
+// line. A fix tests only the paths its findings name (review.FixRules), and a
+// finding's text does not always name each one: by 2026-12-31, 40 of 85
+// missing-test findings were the finding of more than one path, and in 6 of the
+// 40 the text left out the line of at least one. It is "" when the finding's
+// own line says it all: it has no such path, or one, at its own place.
+func findingPaths(rev *review.Reviewed, f review.Finding) string {
+	var paths []review.Untested
+	for _, u := range rev.Untested {
+		if of, ok := rev.FindingOf(u); ok && of.ID == f.ID {
+			paths = append(paths, u)
+		}
 	}
-	return nil
+	if len(paths) == 0 || (len(paths) == 1 && paths[0].Where() == f.Where()) {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("  The paths it says have no test:\n")
+	for _, u := range paths {
+		fmt.Fprintf(&b, "  - `%s`: %s\n", u.Where(), oneLine(u.What))
+	}
+	return b.String()
 }
 
 func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
@@ -906,7 +920,7 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 		fmt.Fprintf(&b, "These findings rank %s (--block-on %s), so they block the merge:\n\n",
 			review.GateNames(blockOn), blockOn)
 		for _, f := range v.Blocking {
-			b.WriteString(findingLine(f) + "\n")
+			b.WriteString(findingLine(f) + "\n" + findingPaths(rev, f))
 		}
 	}
 	if len(picked) > 0 {
@@ -916,7 +930,7 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 		fmt.Fprintf(&b, "Its verdict was ready to merge, and a person then read it and picked these\n"+
 			"findings for you to fix, though they do not block (--block-on %s):\n\n", blockOn)
 		for _, f := range picked {
-			b.WriteString(findingLine(f) + "\n")
+			b.WriteString(findingLine(f) + "\n" + findingPaths(rev, f))
 		}
 	}
 	if len(v.Failing) > 0 {
@@ -962,24 +976,12 @@ func (l *Loop) fixPrompt(rev *review.Reviewed, v review.Verdict) string {
 			b.WriteString(line + "\n")
 		}
 	}
-	// The untested paths that are findings are above. The lead gets the rest
-	// too, so that one fix can close every gap the review saw; but not in a
-	// fix that a person decided the scope of.
-	if rest := rev.NoFinding(); len(rest) > 0 && !decided {
-		b.WriteString("\nThe reviewer lists these code paths as untested, and says why each is not a\n" +
-			"finding. They need no entry in your status. The next reviewer starts fresh and\n" +
-			"may not accept a reason: a test for such a path settles it.\n\n")
-		for _, u := range rest {
-			fmt.Fprintf(&b, "- `%s`: %s. Not a finding: %s\n", u.Where(), oneLine(u.What), oneLine(u.Why))
-		}
-	}
 	var rules string
-	since := l.fixSince(rev)
 	switch {
 	case len(picked) > 0:
-		rules = review.PickedFixRules(l.baseRef(), since, l.st.NoPR())
+		rules = review.PickedFixRules()
 	case len(v.Blocking) > 0:
-		rules = review.FixRules(l.baseRef(), since, blockOn, l.st.NoPR())
+		rules = review.FixRules(blockOn)
 	case l.requestNow():
 		rules = requestRules
 	}

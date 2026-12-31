@@ -204,9 +204,8 @@ named in the prompt with `git log --first-parent --no-merges -p` and
 finding blocks when any line it names is on that change; one whose every line is
 older code does not block unless it ranks high or re-lists an earlier finding,
 and a finding that re-lists one a person dismissed does not block at all. A
-fix's Paths pass covers the change too. A person who wants the whole PR
-reviewed again runs `kingpin review <pr>`, or `kingpin review <branch>` in a run
-with no PR.
+person who wants the whole PR reviewed again runs `kingpin review <pr>`, or
+`kingpin review <branch>` in a run with no PR.
 
 A fix that makes no commit either runs its rejected checks again or stops for a
 person: a check fix that pushed nothing asks GitHub to run the failed jobs again
