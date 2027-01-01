@@ -443,7 +443,10 @@ once, so if it counted the settle wait would end before GitHub registered its
 own checks. The step ends when no check of either kind is pending: GitHub's are
 bounded by `--checks-wait` from the end of the settle wait, and kingpin's by
 their own timeouts. kingpin logs one summary over both kinds, such as
-`checks on abc1234: 2 pass, 1 fail (failing: local/lint)`.
+`checks on abc1234: 2 pass, 1 fail (failing: local/lint)`. With
+`review_during_checks`, the step can end while GitHub's still run, once
+kingpin's have passed: the review starts, and kingpin logs that summary after
+it, when the last check ends.
 
 A check is stopped like a worker at its timeout and when the loop exits, and
 leaves no process behind. A process that a check leaves running in the

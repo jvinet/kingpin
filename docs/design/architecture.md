@@ -402,7 +402,7 @@ default `~/.local/state/kingpin/runs/<run-id>/`. There is no daemon, so any `kin
 process can pick a run up from its directory:
 
 ```
-run.json        issue number (none for a local issue), repo, worktree, branch, base (the base branch), PR, publish (pr, branch or local), base_why (for a local run, why kingpin chose the base), title (in a review run of a branch, what the branch is for: its title), role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), the ready review a person last reopened the run after (reopened), the checks kingpin asked GitHub to run again (rerun), the rejections of a fix that made no commit (rejected), a person's dismissals waiting for the review step (dismissal), and the base branch's .kingpin.yaml as the last checks step read it (local_checks)
+run.json        issue number (none for a local issue), repo, worktree, branch, base (the base branch), PR, publish (pr, branch or local), base_why (for a local run, why kingpin chose the base), title (in a review run of a branch, what the branch is for: its title), role bindings, prompt set, harness versions; the loop's step and round, the turn in flight (role, PID, start time), the ready review a person last reopened the run after (reopened), the checks kingpin asked GitHub to run again (rerun), whether the round's review started while the checks ran (early_review), the rejections of a fix that made no commit (rejected), a person's dismissals waiting for the review step (dismissal), and the base branch's .kingpin.yaml as the last checks step read it (local_checks)
 issue.md        the issue's title and body: fetched from GitHub, or as a person wrote it
 description.md  the description of a run with no pull request; in a review run of a branch, issue.md's body with the decisions
 sessions.json   role → harness session ID, and what the session had cost when its last turn finished
@@ -1899,6 +1899,9 @@ no stream holds a compaction event.
    re-lists one a person dismissed does not block at all. kingpin falls back to
    the whole PR with a warning when it cannot work the change out
    ([the review contract](#the-review-contract)).
+   The verdict of a review that started while the checks ran waits for them,
+   whatever the review found (see
+   [A review while the checks run](#a-review-while-the-checks-run)).
    With no blocking finding but checks still pending, kingpin waits for them as in
    step 5 before it decides.
 7. **Fix.** If any finding blocks: lead turns with those findings, the ones below
@@ -2432,7 +2435,11 @@ listed at once, so if it counted the settle wait would end before GitHub's
 appeared. The step ends when no check of either kind is pending: GitHub's are
 bounded by `--checks-wait` from the end of the settle wait, and kingpin's by
 their own timeouts. The step logs one summary over both kinds, such as
-`checks on abc1234: 2 pass, 1 fail (failing: local/lint)`.
+`checks on abc1234: 2 pass, 1 fail (failing: local/lint)`. With
+`review_during_checks`, the step can end while GitHub's checks still run, once
+kingpin's have passed. The review starts then, and the review step logs that
+summary when the last check ends (see
+[A review while the checks run](#a-review-while-the-checks-run)).
 
 ### Reviewing an existing PR or branch: `kingpin review <pr|branch>`
 
@@ -3032,7 +3039,11 @@ criteria, so the lead, the sidekick and the reviewer work to one definition:
    [the loop](#the-loop-kingpin-ship-issue)). A failing check goes back to the lead
    without a review round: ship_issue.py's severity rules, which the review contract
    ports, rank a broken build or a failing test `high`, so a review would block on
-   it anyway. The lead rejects a failure unrelated to the change with its evidence
+   it anyway. With `review_during_checks`, a review can start while the checks run:
+   its verdict waits for them instead, and a check that fails after the review
+   started goes back to the lead with the review's findings, or costs a round when
+   nothing blocks (see
+   [A review while the checks run](#a-review-while-the-checks-run)). The lead rejects a failure unrelated to the change with its evidence
    and commits nothing for it; kingpin then runs the failed jobs again on the same
    commit, and a rejection cannot let a failing check through.
 2. **Every requirement is accounted for.** The lead's `done` status maps each
