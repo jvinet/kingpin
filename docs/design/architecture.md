@@ -877,7 +877,8 @@ A dismissal:
   findings`. It is `DISMISS` in the console. In the view's timeline it starts a
   stretch of its own, labeled `dismissed R1-F1`; the review step's events that
   follow join that stretch, and once the review step logs its verdict, the
-  stretch takes the verdict's label.
+  stretch takes the verdict's label, unless that verdict waited for checks and so
+  has a stretch of its own.
 
 The review step reads the round's findings again and posts a comment,
 `## kingpin: a person dismissed findings of round <n>'s review`. The comment holds
@@ -1412,7 +1413,8 @@ From top to bottom:
   request (Setup, Clarify, Implement, Publish), and a group for each round. A group
   lists its turns, each with its role, how it ended or the brief it worked on, and
   how long it took, and between them the events worth a row of their own: checks,
-  each `.kingpin.yaml` check as it starts and ends, a verdict, a push, the PR (a
+  each `.kingpin.yaml` check as it starts and ends, a verdict (apart from the
+  checks it waited for, so that the list shows how they ended), a push, the PR (a
   branch publish, whose text holds ` is on origin` and
   no pull request number, is labeled `branch on origin`). Each group shows how far
   into the run it began.
@@ -2080,6 +2082,8 @@ runs no rejected check again, so a lead that rejects both as a flake would stop 
 run. When the review ends, kingpin waits for every pending check, for at most
 `--checks-wait` from then, whatever the review found. So one fix gets the findings
 and the checks that failed, and the round's review comment shows how the checks
+ended. In the view's timeline, the row before the review shows how many checks were
+pending, and the verdict has a row of its own after the one that shows how they
 ended.
 
 When a check failed and no finding blocks, the lead gets a check fix. If that fix
