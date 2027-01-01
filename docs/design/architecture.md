@@ -2069,10 +2069,15 @@ still waits for GitHub's checks:
 - when the round has its review already, after a check fix that pushed nothing.
 
 The reviewer's prompt names the checks that still run, and says that the reviewer
-is not to wait for them and that a running check is no finding. When the review
-ends, kingpin waits for every pending check, for at most `--checks-wait` from then,
-whatever the review found. So one fix gets the findings and the checks that failed,
-and the round's review comment shows how the checks ended.
+is not to wait for them. It also says that a check that runs or fails is no finding
+by itself, because kingpin gives the lead each one that failed; a defect in the code
+that makes it fail is one. Without that, a reviewer that reads the checks could file
+a flaky one: the finding and the check would then go to one fix of findings, which
+runs no rejected check again, so a lead that rejects both as a flake would stop the
+run. When the review ends, kingpin waits for every pending check, for at most
+`--checks-wait` from then, whatever the review found. So one fix gets the findings
+and the checks that failed, and the round's review comment shows how the checks
+ended.
 
 When a check failed and no finding blocks, the lead gets a check fix. If that fix
 pushes a commit, the next round reviews it, so the failure costs a round that it

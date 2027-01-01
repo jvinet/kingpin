@@ -86,8 +86,10 @@ func earlyStarts(t *testing.T, d *run.Dir) int {
 // is told not to wait for them, and its verdict comes once they finish.
 // Without it, the review starts once they finish.
 func TestAReviewStartsWhileTheChecksRun(t *testing.T) {
-	const note = "This review started while they run. Do not wait for them: kingpin waits for\n" +
-		"every check before it decides the verdict. That a check still runs is no finding.\n"
+	const note = "This review started while the checks ran. Do not wait for one that still runs:\n" +
+		"kingpin waits for every check before it decides the verdict, and gives the\n" +
+		"author each one that failed. So that a check still runs, or fails, is no\n" +
+		"finding by itself. A defect in the code that makes it fail is one.\n"
 	for _, on := range []bool{true, false} {
 		t.Run(fmt.Sprintf("review_during_checks %v", on), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

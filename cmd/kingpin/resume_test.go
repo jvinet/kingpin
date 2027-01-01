@@ -171,7 +171,7 @@ func TestReviewDuringChecksFlag(t *testing.T) {
 		t.Errorf("resume does not say %q:\n%s", want, out)
 	}
 	prompt, err := os.ReadFile(dir.File("turns", strconv.Itoa(st.Turns), "prompt.md"))
-	if err != nil || !strings.Contains(string(prompt), ": still running: ci.\nThis review started while they run.") {
+	if err != nil || !strings.Contains(string(prompt), ": still running: ci.\nThis review started while the checks ran.") {
 		t.Errorf("the review's prompt does not say that ci runs (%v):\n%s", err, prompt)
 	}
 }
