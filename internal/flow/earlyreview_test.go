@@ -320,25 +320,102 @@ func TestTheRepositorysChecksFinishBeforeAnEarlyReview(t *testing.T) {
 	}
 }
 
-// An early review does not start the count of check fixes again: a check that
-// fails on every commit stops the run at --max-check-fixes, whatever
-// --max-rounds allows.
+// A check that fails on every commit stops the run at --max-check-fixes,
+// whatever --max-rounds allows: an early review does not start the count of
+// check fixes again, and a fix of its findings that has the failing check too
+// counts as one.
 func TestACheckThatKeepsFailingAfterEarlyReviews(t *testing.T) {
+	finding := []review.Finding{{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"}}
+	for _, c := range []struct {
+		name     string
+		findings map[int][]review.Finding
+		rounds   int // --max-rounds
+		reviews  int
+		fixes    int // check fixes, of the two fixes in a row
+	}{
+		{"clean reviews", map[int][]review.Finding{1: {}, 2: {}, 3: {}}, 10, 3, 2},
+		{"a finding in each", map[int][]review.Finding{1: finding, 2: finding, 3: finding}, 10, 3, 0},
+		{"a finding, then clean", map[int][]review.Finding{1: finding, 2: {}, 3: {}}, 10, 3, 1},
+		// The last round waits for the checks, and stops before its review.
+		{"a finding in each, the third round the last", map[int][]review.Finding{1: finding, 2: finding}, 3, 2, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := newWorld(t)
+				w.gh.checksFor = slowCI(3*time.Minute, func(int) string { return review.BucketFail })
+				w.agent.findings = c.findings
+				began := reviewsTake(w, 5*time.Minute)
+				d := w.newRun(func(st *run.State) {
+					earlyReviews(st)
+					st.Limits.MaxRounds = c.rounds
+				})
+				st := mustLoop(t, w, d)
+				if want := "1 check still failing on " + short(st.Pushed) + " after 2 fixes in a row (--max-check-fixes 2)"; st.Status != run.Stopped || st.Reason != want {
+					t.Fatalf("%s: %q, want %q", st.Status, st.Reason, want)
+				}
+				if len(*began) != c.reviews || st.Round != 3 || st.CheckFixSeq != c.fixes {
+					t.Errorf("%d reviews in %d rounds, %d check fixes, want %d in 3 and %d", len(*began), st.Round, st.CheckFixSeq, c.reviews, c.fixes)
+				}
+			})
+		})
+	}
+}
+
+// Without the setting, a fix of findings is no check fix, though a check that
+// outlasted --checks-wait failed during their review: the next check to fail
+// has all of --max-check-fixes.
+func TestAFixOfFindingsCountsOnlyWithReviewDuringChecks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
-		w.gh.checksFor = slowCI(3*time.Minute, func(int) string { return review.BucketFail })
-		w.agent.findings = map[int][]review.Finding{1: {}}
-		began := reviewsTake(w, 5*time.Minute)
+		slow, fast := slowCI(32*time.Minute, failsOn(1)), slowCI(3*time.Minute, failsOn(2))
+		first := ""
+		w.gh.checksFor = func(sha string, since time.Duration) []review.CheckRun {
+			if first == "" {
+				first = sha
+			}
+			s, f := slow(sha, since), fast(sha, since)
+			if sha == first {
+				return s
+			}
+			return f
+		}
+		reviewsTake(w, 5*time.Minute)
+		d := w.newRun(func(st *run.State) { st.Limits.MaxCheckFixes = 1 })
+		st := mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 2 || st.CheckFixSeq != 1 {
+			t.Fatalf("%s ready %v round %d, %d check fixes: %s", st.Status, st.Ready, st.Round, st.CheckFixSeq, st.Reason)
+		}
+		leadPrompt(t, w, "## Step: fix the review's findings", "- R1-F1 [med] ", "- ci (fail)")
+	})
+}
+
+// A run that stopped on a check at --max-check-fixes, and resumes once
+// somebody has made the check pass, starts the count again: after a reopen,
+// the next check to fail has all its fixes.
+func TestAResumeAfterTheCheckPassesEndsTheCount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		passes := false
+		w.gh.checksFor = slowCI(3*time.Minute, func(int) string {
+			if passes {
+				return review.BucketPass
+			}
+			return review.BucketFail
+		})
+		w.agent.findings = map[int][]review.Finding{1: {}, 2: {}}
+		reviewsTake(w, 5*time.Minute)
 		d := w.newRun(func(st *run.State) {
 			earlyReviews(st)
-			st.Limits.MaxRounds = 10
+			st.Limits.MaxCheckFixes = 1
 		})
 		st := mustLoop(t, w, d)
-		if want := "1 check still failing on " + short(st.Pushed) + " after 2 fixes in a row (--max-check-fixes 2)"; st.Status != run.Stopped || st.Reason != want {
-			t.Fatalf("%s: %q, want %q", st.Status, st.Reason, want)
+		if st.Status != run.Stopped || !strings.HasSuffix(st.Reason, "after 1 fix in a row (--max-check-fixes 1)") || st.CheckFixes != 1 {
+			t.Fatalf("%s, %d fixes in a row: %s", st.Status, st.CheckFixes, st.Reason)
 		}
-		if len(*began) != 3 || st.Round != 3 {
-			t.Errorf("%d reviews in %d rounds, want 3 in 3", len(*began), st.Round)
+		passes = true
+		st = mustLoop(t, w, d)
+		if st.Status != run.Ended || !st.Ready || st.Round != 2 || st.CheckFixes != 0 {
+			t.Fatalf("%s ready %v round %d, %d fixes in a row: %s", st.Status, st.Ready, st.Round, st.CheckFixes, st.Reason)
 		}
 	})
 }

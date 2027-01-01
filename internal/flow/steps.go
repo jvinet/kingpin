@@ -760,6 +760,25 @@ func (l *Loop) canReviewEarly() bool {
 // toCheckFix starts a check fix: of the failing checks, and of the conflict
 // with the base branch at commit conflict, when that is not "".
 func (l *Loop) toCheckFix(ctx context.Context, failing []review.CheckRun, conflict string) error {
+	if err := l.checkFixesSpent(failing, conflict); err != nil {
+		return err
+	}
+	head, err := l.git().Head(ctx)
+	if err != nil {
+		return err
+	}
+	l.st.CheckFixes++
+	l.st.CheckFixSeq++
+	l.st.Failing, l.st.Conflict, l.st.FixBase = failing, conflict, head
+	l.st.Step = StepCheckFix
+	l.st.LeadInput = l.withSet(l.checkFixPrompt())
+	return l.save()
+}
+
+// checkFixesSpent is the stop at --max-check-fixes, or nil while the failing
+// checks, and the conflict with the base branch at commit conflict, when that
+// is not "", can have another fix.
+func (l *Loop) checkFixesSpent(failing []review.CheckRun, conflict string) error {
 	if l.st.CheckFixes >= l.st.Limits.MaxCheckFixes {
 		what := plural(len(failing), "check", "checks") + " still failing"
 		switch {
@@ -775,16 +794,7 @@ func (l *Loop) toCheckFix(ctx context.Context, failing []review.CheckRun, confli
 		return stopf("%s on %s after %s in a row (--max-check-fixes %d)",
 			what, short(l.st.Pushed), plural(l.st.CheckFixes, "fix", "fixes"), l.st.Limits.MaxCheckFixes)
 	}
-	head, err := l.git().Head(ctx)
-	if err != nil {
-		return err
-	}
-	l.st.CheckFixes++
-	l.st.CheckFixSeq++
-	l.st.Failing, l.st.Conflict, l.st.FixBase = failing, conflict, head
-	l.st.Step = StepCheckFix
-	l.st.LeadInput = l.withSet(l.checkFixPrompt())
-	return l.save()
+	return nil
 }
 
 // waitChecks waits until the PR's head is the pushed commit and a check is
@@ -1765,8 +1775,11 @@ func (l *Loop) verdict(ctx context.Context, rev *review.Reviewed) ([]review.Chec
 		}
 		v = review.Decide(rev, checks, l.st.Limits.BlockOn)
 	}
-	if l.st.EarlyReview && len(v.Failing) == 0 {
-		l.st.CheckFixes = 0 // as the checks step does when it waits for them
+	if len(v.Failing) == 0 {
+		// As the checks step does when it waits for them. Not only after an
+		// early review: a run that stopped on a check can be resumed once the
+		// check passes, and EarlyReview is cleared by then.
+		l.st.CheckFixes = 0
 	}
 	// The base branch can move while the review runs, and a pull request
 	// that no longer merges is not ready, whatever the review found.
@@ -1795,6 +1808,16 @@ func (l *Loop) decide(ctx context.Context, rev *review.Reviewed, v review.Verdic
 		// Only failing checks, or a conflict: a check fix, and the next
 		// round reviews it.
 		return l.toCheckFix(ctx, v.Failing, v.Conflict)
+	}
+	if len(v.Failing) > 0 && l.st.Limits.ReviewsDuringChecks() {
+		// With the setting, a check that fails goes to this fix when the
+		// review found something, and not to a check fix before the review.
+		// So this fix counts as one, or a check that no fix turns green would
+		// go on until --max-rounds.
+		if err := l.checkFixesSpent(v.Failing, v.Conflict); err != nil {
+			return err
+		}
+		l.st.CheckFixes++
 	}
 	l.st.Failing, l.st.Conflict, l.st.FixBase = v.Failing, v.Conflict, l.st.Reviewed
 	l.st.Step, l.st.LeadInput = StepFix, l.withSet(l.fixPrompt(rev, v))

@@ -2086,10 +2086,15 @@ check again in the same round.
 
 `run.json` records that a round's review started early (`early_review`) until the
 review's comment is posted, so a loop killed in between still waits for the checks.
+
 The count of check fixes in a row goes back to 0 when the checks step sees no check
 fail. Before an early review it stands, and the verdict sets it to 0 when no check
-failed. So a check that fails after every early review still stops the run at
-`--max-check-fixes`.
+failed. With the setting, a fix of a review's findings that has a failing check too
+counts as one, because the check would have had a check fix before the review
+without it. So a check that fails after every early review stops the run at
+`--max-check-fixes`, whatever the reviews find. At the default of 2, such a check
+costs three reviews, or two when the third round is the last, which waits for the
+checks; without the setting it stops the run before any review.
 
 **Evidence.** Measured on 2026-12-31 over the 37 runs with a PR created from
 2026-12-11, none of which had the setting. They had 124 reviews that followed a

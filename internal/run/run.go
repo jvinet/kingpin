@@ -208,7 +208,7 @@ type State struct {
 	// Where the loop is.
 	Step       string             `json:"step"`
 	Round      int                `json:"round"`
-	CheckFixes int                `json:"check_fixes"` // check fixes in a row
+	CheckFixes int                `json:"check_fixes"` // check fixes in a row; with Limits.ReviewDuringChecks, also fixes of findings that had a failing check
 	Tasks      int                `json:"tasks"`       // delegations so far
 	Turns      int                `json:"turns"`       // turns started so far
 	LeadInput  string             `json:"lead_input,omitempty"`
