@@ -208,7 +208,7 @@ type State struct {
 	// Where the loop is.
 	Step       string             `json:"step"`
 	Round      int                `json:"round"`
-	CheckFixes int                `json:"check_fixes"` // check fixes in a row
+	CheckFixes int                `json:"check_fixes"` // check fixes in a row; with Limits.ReviewDuringChecks, also fixes of findings that had a failing check
 	Tasks      int                `json:"tasks"`       // delegations so far
 	Turns      int                `json:"turns"`       // turns started so far
 	LeadInput  string             `json:"lead_input,omitempty"`
@@ -224,7 +224,11 @@ type State struct {
 	Reviewed   string             `json:"reviewed,omitempty"` // the commit the round's review read
 	// The worktree's `git status --porcelain` when the round's review began:
 	// the reviewer must leave it as it was.
-	ReviewStatus  string `json:"review_status,omitempty"`
+	ReviewStatus string `json:"review_status,omitempty"`
+	// EarlyReview: the round's review started while GitHub's checks on its
+	// commit still ran (Limits.ReviewDuringChecks), so its verdict waits for
+	// every one of them. It is cleared once that review is posted.
+	EarlyReview   bool   `json:"early_review,omitempty"`
 	RoundReviewed bool   `json:"round_reviewed,omitempty"` // the round's review comment is posted
 	Verdict       string `json:"verdict,omitempty"`        // the verdict that comment gave
 	// CleanAsked: the lead was given its one turn to commit what it left

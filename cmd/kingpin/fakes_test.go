@@ -674,7 +674,17 @@ func fakeGH(args []string) int {
 		st.pr(args[2]).Body = string(body)
 		st.save()
 	case sub == "pr checks":
-		_ = out.Encode([]map[string]string{{"name": "ci", "bucket": "pass", "link": "https://ci.example/1"}})
+		// $FAKE_CI_PENDING: ci still runs for that many reads of the checks.
+		bucket := "pass"
+		if n, _ := strconv.Atoi(os.Getenv("FAKE_CI_PENDING")); n > 0 {
+			reads := filepath.Join(os.Getenv("FAKE_STATE"), "ci-reads")
+			b, _ := os.ReadFile(reads)
+			if len(b) < n {
+				bucket = "pending"
+			}
+			_ = os.WriteFile(reads, append(b, '.'), 0o600)
+		}
+		_ = out.Encode([]map[string]string{{"name": "ci", "bucket": bucket, "link": "https://ci.example/1"}})
 	case sub == "api --method":
 		m := commentsPath.FindStringSubmatch(args[3])
 		body, _ := os.ReadFile(strings.TrimPrefix(flagValue(args, "-F"), "body=@"))

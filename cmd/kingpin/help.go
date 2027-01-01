@@ -97,7 +97,7 @@ var (
 			"terminal, on one whose $TERM is dumb or unset, or with --plain, it " +
 			"prints one line per event and reads lines at a prompt.",
 	}
-	limitFlagNames = []string{"max-rounds", "block-on", "full-reviews", "max-check-fixes", "max-tasks", "checks-settle", "checks-wait", "unattended"}
+	limitFlagNames = []string{"max-rounds", "block-on", "full-reviews", "max-check-fixes", "max-tasks", "checks-settle", "checks-wait", "review-during-checks", "unattended"}
 	limitsGroup    = group{
 		title: "Limits",
 		flags: limitFlagNames,

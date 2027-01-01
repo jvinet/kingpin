@@ -1978,3 +1978,33 @@ func TestRenderFixPublishesLocally(t *testing.T) {
 		t.Errorf("fix comment:\n%s", other)
 	}
 }
+
+// A review that started while checks ran is told not to wait for one that
+// still runs, and that neither that nor a check that failed since is a finding.
+func TestAnEarlyReviewIsToldNotToWaitForTheChecks(t *testing.T) {
+	const note = "This review started while the checks ran. Do not wait for one that still runs:\n" +
+		"kingpin waits for every check before it decides the verdict, and gives the\n" +
+		"author each one that failed. So that a check still runs, or fails, is no\n" +
+		"finding by itself. A defect in the code that makes it fail is one.\n"
+	pass, runs := CheckRun{Name: "lint", Bucket: BucketPass}, CheckRun{Name: "ci", Bucket: BucketPending}
+	failed := CheckRun{Name: "ci", Bucket: BucketFail}
+	const failing = "FAILING: ci (a failing check is evidence, not noise); 1 passing: lint.\n"
+	for _, c := range []struct {
+		name   string
+		early  bool
+		checks []CheckRun
+		want   string
+		noted  bool
+	}{
+		{"early, one runs", true, []CheckRun{pass, runs}, "still running: ci; 1 passing: lint.\n" + note, true},
+		{"early, one failed since", true, []CheckRun{pass, failed}, failing + note, true},
+		{"early, all passed since", true, []CheckRun{pass}, "1 passing: lint.\n", false},
+		{"not early, one runs", false, []CheckRun{pass, runs}, "still running: ci; 1 passing: lint.\n", false},
+		{"not early, one failed", false, []CheckRun{pass, failed}, failing, false},
+	} {
+		got := Prompt(PromptInput{PR: 7, Round: 1, HeadSHA: "abcdef1234567890", BaseSHA: "origin/main", Checks: c.checks, Early: c.early})
+		if !strings.Contains(got, "The checks on "+short("abcdef1234567890")+": "+c.want) || strings.Contains(got, "This review started while") != c.noted {
+			t.Errorf("%s: the prompt lacks %q, or has the note though it should not:\n%s", c.name, c.want, got)
+		}
+	}
+}

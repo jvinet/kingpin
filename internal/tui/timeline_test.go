@@ -265,6 +265,18 @@ func TestTimelineLabelsACheck(t *testing.T) {
 			},
 			"checks: 1 pass",
 		},
+		{
+			"a review that starts while checks run", []harness.Event{
+				{Kind: flow.KindChecks, Text: "3 pending checks on abc1234: the review starts now, and its verdict waits for the checks"},
+			},
+			"checks: 3 pending",
+		},
+		{
+			"a review that starts while one check runs", []harness.Event{
+				{Kind: flow.KindChecks, Text: "1 pending check on abc1234: the review starts now, and its verdict waits for the checks"},
+			},
+			"checks: 1 pending",
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -275,6 +287,50 @@ func TestTimelineLabelsACheck(t *testing.T) {
 			tl := timelineOf(t, f)
 			if got := outline(tl); len(got) != 1 || got[0] != "round-1: ["+c.want+"]" {
 				t.Errorf("outline = %q, want [round-1: [%s]]", got, c.want)
+			}
+		})
+	}
+}
+
+// A verdict that waited for the checks has a row of its own after theirs, so
+// the list shows how they ended. One that did not wait is in one row with what
+// came before it.
+func TestTheTimelineShowsTheChecksThatAVerdictWaitedFor(t *testing.T) {
+	verdict := harness.Event{Kind: flow.KindVerdict, Text: "round 1: needs-work (1 finding blocking; checks: 7 pass, 3 skipping)"}
+	waiting := harness.Event{Kind: flow.KindChecks, Text: "waiting for 3 pending checks on abc1234 (at most 30m0s)"}
+	for _, c := range []struct {
+		name string
+		then []harness.Event
+		want string
+	}{
+		{
+			"waited", []harness.Event{
+				waiting,
+				{Kind: flow.KindChecks, Text: "checks on abc1234: 7 pass, 3 skipping"},
+				{Kind: flow.KindComment, Text: "https://github.com/o/r/pull/9#issuecomment-1"},
+				verdict,
+			},
+			"[checks: 7 pass, 3 skipping] [verdict: needs-work]",
+		},
+		{"still waiting", []harness.Event{waiting}, "[checks: waiting for 3 pending checks on abc1234 (at most 30m0s)]"},
+		{
+			"did not wait", []harness.Event{
+				{Kind: flow.KindComment, Text: "https://github.com/o/r/pull/9#issuecomment-1"},
+				verdict,
+			},
+			"[verdict: needs-work]",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.in(flow.StepChecks, 1).log(harness.Event{Kind: flow.KindChecks, Text: "3 pending checks on abc1234: the review starts now, and its verdict waits for the checks"})
+			f.in(flow.StepReview, 1).turn(1, profile.Reviewer, "review round 1", "One finding.", "reviewed", 4*time.Minute)
+			for _, e := range c.then {
+				f.log(e)
+			}
+			want := "round-1: [checks: 3 pending] t1 reviewer reviewed " + c.want
+			if got := outline(timelineOf(t, f)); len(got) != 1 || got[0] != want {
+				t.Errorf("outline = %q, want %q", got, want)
 			}
 		})
 	}

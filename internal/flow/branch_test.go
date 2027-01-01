@@ -890,7 +890,7 @@ func TestABranchDescriptionWriteErrors(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(d.RoundDir(1), "checks.json"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := l.waitChecks(context.Background()); err == nil {
+		if _, _, err := l.waitChecks(context.Background()); err == nil {
 			t.Error("waitChecks with an unwritable checks.json returned nil")
 		}
 	})

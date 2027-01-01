@@ -1915,7 +1915,11 @@ func (sc *script) lead(prompt string) string {
 			ids = idRE.FindAllString(picked, -1)
 		}
 		if m := purposeRE.FindStringSubmatch(prompt); m != nil && (strings.Contains(m[1], "findings (") || strings.Contains(m[1], " left (")) {
-			ids = idRE.FindAllString(m[1], -1)
+			// A turn that goes on after a crash or a message names its items
+			// only here: the findings, and the checks that fail.
+			_, items, _ := strings.Cut(m[1], "(")
+			items, _, _ = strings.Cut(items, ")")
+			ids = slices.DeleteFunc(strings.Split(items, ", "), func(it string) bool { return it == ItemRequest || it == ItemConflict })
 		}
 		for _, id := range ids {
 			if !seen[id] {

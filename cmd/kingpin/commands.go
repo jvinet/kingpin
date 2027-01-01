@@ -231,8 +231,12 @@ func showRun(w io.Writer, dir *run.Dir, st *run.State, paint console.Painter, wi
 	}
 	row("prompts", st.Prompts)
 	l := st.Limits
-	row("limits", fmt.Sprintf("max-rounds %d, block-on %s, full-reviews %d, max-check-fixes %d, max-tasks %d, checks-settle %s, checks-wait %s",
-		l.MaxRounds, l.BlockOn, l.FullReviews, l.MaxCheckFixes, l.MaxTasks, l.ChecksSettle, l.ChecksWait))
+	limits := fmt.Sprintf("max-rounds %d, block-on %s, full-reviews %d, max-check-fixes %d, max-tasks %d, checks-settle %s, checks-wait %s",
+		l.MaxRounds, l.BlockOn, l.FullReviews, l.MaxCheckFixes, l.MaxTasks, l.ChecksSettle, l.ChecksWait)
+	if l.ReviewsDuringChecks() {
+		limits += ", review-during-checks"
+	}
+	row("limits", limits)
 	if st.Unattended {
 		row("", "unattended: the lead decides the questions it marks cheap to undo")
 	}

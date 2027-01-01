@@ -288,6 +288,19 @@ func TestStatusShowsFullReviews(t *testing.T) {
 	}
 }
 
+// status names review-during-checks among the limits of a run that has it on.
+func TestStatusShowsReviewDuringChecks(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		d, st := statusRun(t)
+		st.Limits.ReviewDuringChecks = &on
+		var out strings.Builder
+		showRun(&out, d, st, console.Plain, 0)
+		if got := strings.Contains(out.String(), "checks-wait 30m0s, review-during-checks\n"); got != on {
+			t.Errorf("review_during_checks %v: status names it: %v\n%s", on, got, out.String())
+		}
+	}
+}
+
 // The list puts the newest run first, by when each run was created and not
 // by its ID, and gives each one's code: "-" for a run made before codes.
 func TestStatusListsTheNewestRunFirst(t *testing.T) {

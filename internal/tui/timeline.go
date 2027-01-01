@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -154,8 +155,10 @@ func (tl *timeline) add(e harness.Event) int {
 		// A reopen, a dismissal and a merge start a stretch of their own,
 		// apart from the run's end before them. The review step's events
 		// after a dismissal join the dismissal's stretch, and its verdict
-		// then names it.
-		if n := len(g.rows); n > 0 && g.rows[n-1].turn == 0 && e.Kind != flow.KindReopened && e.Kind != flow.KindDismissed && e.Kind != flow.KindMerged {
+		// then names it. A verdict that waited for the checks starts one too,
+		// so that the row before it shows how they ended.
+		if n := len(g.rows); n > 0 && g.rows[n-1].turn == 0 && e.Kind != flow.KindReopened && e.Kind != flow.KindDismissed && e.Kind != flow.KindMerged &&
+			(e.Kind != flow.KindVerdict || !tl.countsChecks(g.rows[n-1])) {
 			r = g.rows[n-1]
 		} else {
 			r = &row{g: g, start: e.Time}
@@ -169,6 +172,14 @@ func (tl *timeline) add(e harness.Event) int {
 	r.g.events = append(r.g.events, i)
 	r.g.end = e.Time
 	return i
+}
+
+// countsChecks says whether a stretch holds the counts of how checks ended.
+func (tl *timeline) countsChecks(r *row) bool {
+	return slices.ContainsFunc(r.events, func(i int) bool {
+		e := tl.events[i]
+		return e.Kind == flow.KindChecks && checkCounts.MatchString(e.Text)
+	})
 }
 
 // closeOpen ends the open turn where it stands: it logged no end, so it was
@@ -296,6 +307,7 @@ var (
 	pullNumber     = regexp.MustCompile(`/pull/(\d+)`)
 	verdictLabel   = regexp.MustCompile(`^round \d+: ([a-z-]+)`)
 	checkCounts    = regexp.MustCompile(`^checks on \S+: ([^(]*)`)
+	earlyReview    = regexp.MustCompile(`^(\d+) pending checks? on \S+: the review starts now`)
 	pushedRange    = regexp.MustCompile(`^pushed (\S+)`)
 	publishedRange = regexp.MustCompile(`^published (\S+)`)
 	questionLine   = regexp.MustCompile(`(?m)^\d+\. `)
@@ -357,6 +369,9 @@ func (tl *timeline) stretchLabel(r *row) string {
 		case flow.KindChecks:
 			if m := checkCounts.FindStringSubmatch(e.Text); m != nil {
 				return "checks: " + strings.TrimSpace(m[1])
+			}
+			if m := earlyReview.FindStringSubmatch(e.Text); m != nil {
+				return "checks: " + m[1] + " pending"
 			}
 			return "checks: " + e.Text
 		case flow.KindCheck:

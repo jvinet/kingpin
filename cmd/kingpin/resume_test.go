@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -142,6 +143,70 @@ func TestFullReviewsFlag(t *testing.T) {
 	}
 	if st.Limits.FullReviews != 5 {
 		t.Errorf("after resume: full_reviews %d, want 5", st.Limits.FullReviews)
+	}
+}
+
+// ship --review-during-checks sets the run's limit, and a resume without the
+// flag keeps it: the next round's review starts while ci runs, and the run
+// still ends on a ready verdict, once ci has passed.
+func TestReviewDuringChecksFlag(t *testing.T) {
+	newEnv(t)
+	dir, st, code, out := shipLocalIssue(t, "--max-rounds", "1", "--review-during-checks")
+	if code != 1 || !st.Limits.ReviewsDuringChecks() {
+		t.Fatalf("ship --review-during-checks: exit %d, limits %+v:\n%s", code, st.Limits, out)
+	}
+	// ci runs as the resumed loop reads round 1's verdict again, at both reads
+	// of round 2's checks step and as its review starts. It has passed when
+	// round 2's verdict reads it.
+	t.Setenv("FAKE_CI_PENDING", "4")
+	code, out = kingpin(t, "resume", "--run", st.Code, "--max-rounds", "3")
+	st, err := dir.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || !st.Ready || st.Round != 2 || !st.Limits.ReviewsDuringChecks() {
+		t.Fatalf("resume: exit %d, ready %v, round %d, limits %+v:\n%s", code, st.Ready, st.Round, st.Limits, out)
+	}
+	if want := "1 pending check on " + st.Pushed[:10] + ": the review starts now, and its verdict waits for the checks"; !strings.Contains(out, want) {
+		t.Errorf("resume does not say %q:\n%s", want, out)
+	}
+	prompt, err := os.ReadFile(dir.File("turns", strconv.Itoa(st.Turns), "prompt.md"))
+	if err != nil || !strings.Contains(string(prompt), ": still running: ci.\nThis review started while the checks ran.") {
+		t.Errorf("the review's prompt does not say that ci runs (%v):\n%s", err, prompt)
+	}
+}
+
+// --review-during-checks turns the config's setting on or off for a run, and
+// without it the config's stands.
+func TestReviewDuringChecksOverridesTheConfig(t *testing.T) {
+	for _, c := range []struct {
+		args     []string
+		off, on  bool // the run's setting, when the config's is off, and on
+		mistaken string
+	}{
+		{args: nil, off: false, on: true},
+		{args: []string{"--review-during-checks"}, off: true, on: true},
+		{args: []string{"--review-during-checks=true"}, off: true, on: true},
+		{args: []string{"--review-during-checks=false"}, off: false, on: false},
+		{args: []string{"--review-during-checks=maybe"}, mistaken: `invalid boolean value "maybe" for -review-during-checks: it takes true or false`},
+	} {
+		var lf limitFlags
+		fs := newFlags("ship")
+		lf.add(fs)
+		if err := fs.Parse(c.args); c.mistaken != "" {
+			if err == nil || err.Error() != c.mistaken {
+				t.Errorf("%v: %v, want %s", c.args, err, c.mistaken)
+			}
+			continue
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		for config, want := range map[bool]bool{false: c.off, true: c.on} {
+			l, err := runLimits(&profile.Config{Limits: profile.Limits{ReviewDuringChecks: &config}}, &lf)
+			if err != nil || l.ReviewsDuringChecks() != want {
+				t.Errorf("%v with the config's %v: %v, %v, want %v", c.args, config, l.ReviewsDuringChecks(), err, want)
+			}
+		}
 	}
 }
 

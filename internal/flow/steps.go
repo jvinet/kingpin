@@ -690,8 +690,9 @@ func (l *Loop) push(ctx context.Context, head string) error {
 }
 
 // checks waits for the pushed commit's checks, and sends failing ones to the
-// lead before any review. In a run with no pull request it writes
-// description.md if a resume came before decisions synced, checks for a
+// lead before any review. With review_during_checks it can go on to the review
+// while GitHub's still run (canReviewEarly). In a run with no pull request it
+// writes description.md if a resume came before decisions synced, checks for a
 // conflict with merge-tree, and runs the base branch's .kingpin.yaml checks if
 // it has any.
 func (l *Loop) checks(ctx context.Context) error {
@@ -724,7 +725,7 @@ func (l *Loop) checks(ctx context.Context) error {
 		}
 		defer l.endLocal()
 	}
-	checks, err := l.waitChecks(ctx)
+	checks, early, err := l.waitChecks(ctx)
 	if err != nil {
 		return err
 	}
@@ -737,14 +738,47 @@ func (l *Loop) checks(ctx context.Context) error {
 	if len(failing) > 0 {
 		return l.toCheckFix(ctx, failing, "")
 	}
-	l.st.CheckFixes = 0
+	l.st.EarlyReview = early
+	if !early {
+		// Before an early review, the count stands until the verdict knows
+		// how the checks ended.
+		l.st.CheckFixes = 0
+	}
 	l.st.Step = StepReview
 	return l.save()
+}
+
+// canReviewEarly reports whether the round's review can start while GitHub's
+// checks still run (review_during_checks). Not in the last round: a check that
+// fails there after the review started would stop the run at --max-rounds, and
+// one that fails before the review is fixed within the round. And not once the
+// round has its review, after a check fix that pushed nothing.
+func (l *Loop) canReviewEarly() bool {
+	return l.st.Limits.ReviewsDuringChecks() && !l.st.RoundReviewed && l.st.Round < l.st.Limits.MaxRounds
 }
 
 // toCheckFix starts a check fix: of the failing checks, and of the conflict
 // with the base branch at commit conflict, when that is not "".
 func (l *Loop) toCheckFix(ctx context.Context, failing []review.CheckRun, conflict string) error {
+	if err := l.checkFixesSpent(failing, conflict); err != nil {
+		return err
+	}
+	head, err := l.git().Head(ctx)
+	if err != nil {
+		return err
+	}
+	l.st.CheckFixes++
+	l.st.CheckFixSeq++
+	l.st.Failing, l.st.Conflict, l.st.FixBase = failing, conflict, head
+	l.st.Step = StepCheckFix
+	l.st.LeadInput = l.withSet(l.checkFixPrompt())
+	return l.save()
+}
+
+// checkFixesSpent is the stop at --max-check-fixes, or nil while the failing
+// checks, and the conflict with the base branch at commit conflict, when that
+// is not "", can have another fix.
+func (l *Loop) checkFixesSpent(failing []review.CheckRun, conflict string) error {
 	if l.st.CheckFixes >= l.st.Limits.MaxCheckFixes {
 		what := plural(len(failing), "check", "checks") + " still failing"
 		switch {
@@ -760,54 +794,50 @@ func (l *Loop) toCheckFix(ctx context.Context, failing []review.CheckRun, confli
 		return stopf("%s on %s after %s in a row (--max-check-fixes %d)",
 			what, short(l.st.Pushed), plural(l.st.CheckFixes, "fix", "fixes"), l.st.Limits.MaxCheckFixes)
 	}
-	head, err := l.git().Head(ctx)
-	if err != nil {
-		return err
-	}
-	l.st.CheckFixes++
-	l.st.CheckFixSeq++
-	l.st.Failing, l.st.Conflict, l.st.FixBase = failing, conflict, head
-	l.st.Step = StepCheckFix
-	l.st.LeadInput = l.withSet(l.checkFixPrompt())
-	return l.save()
+	return nil
 }
 
 // waitChecks waits until the PR's head is the pushed commit and a check is
 // listed for it, or --checks-settle has passed with none; then until no check
-// is pending, for at most --checks-wait. In a run with no pull request it runs
-// the base branch's checks, if any, or records that there are no checks.
-func (l *Loop) waitChecks(ctx context.Context) ([]review.CheckRun, error) {
+// is pending, for at most --checks-wait. It returns the checks, and true when
+// the round's review starts while some of them still run. In a run with no pull
+// request it runs the base branch's checks, if any, or records that there are
+// no checks.
+func (l *Loop) waitChecks(ctx context.Context) ([]review.CheckRun, bool, error) {
 	if l.st.NoPR() {
 		if l.local != nil {
 			local, err := l.waitLocal(ctx)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			l.event(harness.Event{Kind: KindChecks, Text: "checks on " + short(l.st.Pushed) + ": " + checksSummary(local)})
-			return local, l.saveChecks(local)
+			return local, false, l.saveChecks(local)
 		}
 		text := "no checks: the run has no pull request"
 		if l.st.Local() {
 			text = "no checks: the run has no remote"
 		}
 		l.event(harness.Event{Kind: KindChecks, Text: text})
-		return nil, l.saveChecks(nil)
+		return nil, false, l.saveChecks(nil)
 	}
 	listed, err := l.settleChecks(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	from := time.Now() // GitHub's --checks-wait counts from here, as before
+	// .kingpin.yaml's checks run in the worktree, which a review reads and must
+	// not find changed, so they finish before any review.
 	var local []review.CheckRun
 	if l.local != nil {
 		if local, err = l.waitLocal(ctx); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	var checks []review.CheckRun
+	early := false
 	if listed {
-		if checks, err = l.waitPending(ctx, from, local); err != nil {
-			return nil, err
+		if checks, early, err = l.waitPending(ctx, from, local, l.canReviewEarly()); err != nil {
+			return nil, false, err
 		}
 	} else {
 		checks = local
@@ -815,7 +845,7 @@ func (l *Loop) waitChecks(ctx context.Context) ([]review.CheckRun, error) {
 			l.event(harness.Event{Kind: KindChecks, Text: "checks on " + short(l.st.Pushed) + ": " + checksSummary(local)})
 		}
 	}
-	return checks, l.saveChecks(checks)
+	return checks, early, l.saveChecks(checks)
 }
 
 // settleChecks waits until the PR's head is the pushed commit and a GitHub
@@ -887,8 +917,10 @@ func (l *Loop) rerunStale(checks []review.CheckRun) []run.RerunCheck {
 // waitPending waits until no check on the PR is pending, for at most
 // --checks-wait, and returns the checks as they then stand. A check whose
 // link is still a recorded rerun's failed run counts as pending until its new
-// run starts, for at most --checks-settle.
-func (l *Loop) waitPending(ctx context.Context, from time.Time, local []review.CheckRun) ([]review.CheckRun, error) {
+// run starts, for at most --checks-settle. With early, it does not wait for
+// checks that run while none has failed, and returns true: the round's review
+// starts now.
+func (l *Loop) waitPending(ctx context.Context, from time.Time, local []review.CheckRun, early bool) ([]review.CheckRun, bool, error) {
 	gh, n := l.deps.GitHub, l.st.PR.Number
 	wait := l.st.Limits.ChecksWait.D()
 	deadline := from.Add(wait)
@@ -898,7 +930,7 @@ func (l *Loop) waitPending(ctx context.Context, from time.Time, local []review.C
 	for {
 		checks, err := gh.Checks(ctx, n)
 		if err != nil {
-			return nil, stopf("reading the checks on %s: %v", l.prURL(), err)
+			return nil, false, stopf("reading the checks on %s: %v", l.prURL(), err)
 		}
 		all := append(slices.Clone(checks), local...)
 		stale := l.rerunStale(checks)
@@ -909,7 +941,7 @@ func (l *Loop) waitPending(ctx context.Context, from time.Time, local []review.C
 			}
 			l.st.Rerun = nil
 			if err := l.save(); err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			l.event(harness.Event{Kind: KindChecks, Text: "GitHub started the new run of " + strings.Join(started, ", ")})
 		}
@@ -925,14 +957,20 @@ func (l *Loop) waitPending(ctx context.Context, from time.Time, local []review.C
 		}
 		if pending == 0 {
 			l.event(harness.Event{Kind: KindChecks, Text: "checks on " + short(l.st.Pushed) + ": " + checksSummary(all)})
-			return all, nil
+			return all, false, nil
+		}
+		// A check that kingpin runs again shows its failed run until the new
+		// one starts, so it holds the review back until then.
+		if early && !slices.ContainsFunc(all, review.CheckRun.Failed) {
+			l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("%s on %s: the review starts now, and its verdict waits for the checks", plural(pending, "pending check", "pending checks"), short(l.st.Pushed))})
+			return all, true, nil
 		}
 		if len(stale) > 0 && !time.Now().Before(settleBy) {
-			return nil, l.rerunDidNotStart(stale)
+			return nil, false, l.rerunDidNotStart(stale)
 		}
 		if len(stale) == 0 && !time.Now().Before(deadline) {
 			l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("%s still pending after %s: %s", plural(pending, "check", "checks"), wait, checksSummary(all))})
-			return all, nil
+			return all, false, nil
 		}
 		if !announced {
 			l.event(harness.Event{Kind: KindChecks, Text: fmt.Sprintf("waiting for %s on %s (at most %s)", plural(pending, "pending check", "pending checks"), short(l.st.Pushed), wait)})
@@ -943,7 +981,7 @@ func (l *Loop) waitPending(ctx context.Context, from time.Time, local []review.C
 			d = min(settlePoll, time.Until(settleBy))
 		}
 		if err := l.sleep(ctx, d); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 }
@@ -1459,7 +1497,7 @@ func (l *Loop) review(ctx context.Context) error {
 		if err := l.postOnce(ctx, round, review.KindReview, body); err != nil {
 			return err
 		}
-		l.st.RoundReviewed, l.st.Verdict = true, v.Label()
+		l.st.RoundReviewed, l.st.Verdict, l.st.EarlyReview = true, v.Label(), false
 		if err := l.save(); err != nil {
 			return err
 		}
@@ -1592,7 +1630,7 @@ func (l *Loop) runReview(ctx context.Context) (*review.Reviewed, error) {
 	if err != nil {
 		return nil, stopf("reading the checks on %s: %v", l.prURL(), err)
 	}
-	in.Checks = checks
+	in.Checks, in.Early = checks, l.st.EarlyReview
 	var paths []string
 	for _, f := range in.Files {
 		paths = append(paths, f.Path)
@@ -1722,18 +1760,26 @@ func (l *Loop) issueRef() string {
 }
 
 // verdict computes the round's verdict. With no blocking finding but checks
-// still pending, it waits for them first.
+// still pending, it waits for them first. After a review that started while
+// they ran, it waits for them whatever the review found, so that one fix gets
+// the findings and the checks that failed.
 func (l *Loop) verdict(ctx context.Context, rev *review.Reviewed) ([]review.CheckRun, review.Verdict, error) {
 	checks, err := l.readChecks(ctx)
 	if err != nil {
 		return nil, review.Verdict{}, stopf("reading the checks on %s: %v", l.prURL(), err)
 	}
 	v := review.Decide(rev, checks, l.st.Limits.BlockOn)
-	if len(v.Blocking) == 0 && len(v.Failing) == 0 && len(v.Pending) > 0 {
-		if checks, err = l.waitPending(ctx, time.Now(), l.localResults()); err != nil {
+	if len(v.Pending) > 0 && (l.st.EarlyReview || len(v.Blocking) == 0 && len(v.Failing) == 0) {
+		if checks, _, err = l.waitPending(ctx, time.Now(), l.localResults(), false); err != nil {
 			return nil, review.Verdict{}, err
 		}
 		v = review.Decide(rev, checks, l.st.Limits.BlockOn)
+	}
+	if len(v.Failing) == 0 {
+		// As the checks step does when it waits for them. Not only after an
+		// early review: a run that stopped on a check can be resumed once the
+		// check passes, and EarlyReview is cleared by then.
+		l.st.CheckFixes = 0
 	}
 	// The base branch can move while the review runs, and a pull request
 	// that no longer merges is not ready, whatever the review found.
@@ -1762,6 +1808,16 @@ func (l *Loop) decide(ctx context.Context, rev *review.Reviewed, v review.Verdic
 		// Only failing checks, or a conflict: a check fix, and the next
 		// round reviews it.
 		return l.toCheckFix(ctx, v.Failing, v.Conflict)
+	}
+	if len(v.Failing) > 0 && l.st.Limits.ReviewsDuringChecks() {
+		// With the setting, a check that fails goes to this fix when the
+		// review found something, and not to a check fix before the review.
+		// So this fix counts as one, or a check that no fix turns green would
+		// go on until --max-rounds.
+		if err := l.checkFixesSpent(v.Failing, v.Conflict); err != nil {
+			return err
+		}
+		l.st.CheckFixes++
 	}
 	l.st.Failing, l.st.Conflict, l.st.FixBase = v.Failing, v.Conflict, l.st.Reviewed
 	l.st.Step, l.st.LeadInput = StepFix, l.withSet(l.fixPrompt(rev, v))
