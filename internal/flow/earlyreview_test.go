@@ -502,14 +502,16 @@ func TestAnEarlyReviewWaitsForARerunToStart(t *testing.T) {
 }
 
 // A loop killed at any point of a run with early reviews resumes and finishes
-// with nothing done twice: a check that fails during a clean review, and a
-// finding while the checks run.
+// with nothing done twice: a check that fails after a review with a finding,
+// where one fix gets both, and a check that fails after a clean review. The
+// two fixes are all that --max-check-fixes allows, so one that is counted
+// twice stops the run.
 func TestKillAtEveryPointOfAnEarlyReview(t *testing.T) {
 	setup := func(w *world) *run.Dir {
-		w.gh.checksFor = slowCI(8*time.Minute, failsOn(1))
-		w.agent.findings = map[int][]review.Finding{1: {}, 2: {
+		w.gh.checksFor = slowCI(8*time.Minute, failsOn(1, 2))
+		w.agent.findings = map[int][]review.Finding{1: {
 			{Severity: "med", Path: "a.go", Line: 3, What: "nil map write", Trigger: "empty input", Consequence: "panic"},
-		}}
+		}, 2: {}}
 		reviewsTake(w, 5*time.Minute)
 		return w.newRun(func(st *run.State) {
 			earlyReviews(st)
@@ -529,6 +531,25 @@ func TestKillAtEveryPointOfAnEarlyReview(t *testing.T) {
 	finished := func(st *run.State) bool {
 		return st.Status == run.Ended && st.Ready && st.Round == 3 && st.CheckFixSeq == 1 && st.CheckFixes == 0 && !st.EarlyReview
 	}
+	// Every loop that reads round 1's verdict waits for ci first, so each turn
+	// of the fix has the finding and the check. The turn's purpose names both,
+	// in the event of a turn that was cut off too.
+	oneFix := func(t *testing.T, d *run.Dir) {
+		t.Helper()
+		turns := 0
+		for _, e := range eventsOf(t, d, KindTurn) {
+			if !strings.HasPrefix(e.Text, "fix round 1's findings (") {
+				continue
+			}
+			turns++
+			if !strings.Contains(e.Text, " (R1-F1, ci), ") {
+				t.Errorf("turn %d has the finding without the check that failed after the review: %q", e.Turn, e.Text)
+			}
+		}
+		if turns == 0 {
+			t.Error("no turn fixed round 1's findings")
+		}
+	}
 	var baseline *world
 	synctest.Test(t, func(t *testing.T) {
 		w := newWorld(t)
@@ -536,6 +557,8 @@ func TestKillAtEveryPointOfAnEarlyReview(t *testing.T) {
 		if st := mustLoop(t, w, d); !finished(st) || earlyStarts(t, d) != 3 {
 			t.Fatalf("baseline: %s ready %v round %d, %d check fixes, %d early reviews: %s", st.Status, st.Ready, st.Round, st.CheckFixSeq, earlyStarts(t, d), st.Reason)
 		}
+		leadPrompt(t, w, "## Step: fix the review's findings", "- R1-F1 [med] ", "- ci (fail)")
+		oneFix(t, d)
 		baseline = w
 	})
 	if t.Failed() {
@@ -557,6 +580,7 @@ func TestKillAtEveryPointOfAnEarlyReview(t *testing.T) {
 					t.Fatalf("after a crash at %s: %s ready %v round %d, %d check fixes, %d in a row, early %v: %s",
 						crashed, st.Status, st.Ready, st.Round, st.CheckFixSeq, st.CheckFixes, st.EarlyReview, st.Reason)
 				}
+				oneFix(t, d)
 				if got, want := comments(w), comments(baseline); got != want {
 					t.Errorf("after a crash at %s: comments %s, baseline %s", crashed, got, want)
 				}
